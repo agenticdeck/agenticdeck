@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgenticDeck – local-first agentic coding studio</title>
+  <meta name="description" content="One local-first workbench for llama.cpp, Claude Code & Antigravity. Agent Handover, Job Chains and a git safety net on every turn.">
+  <meta name="theme-color" content="#101217">
+  <link rel="canonical" href="https://agenticdeck.github.io/agenticdeck/">
+  <link rel="icon" type="image/png" href="assets/logo.png">
+
+  <!-- OpenGraph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AgenticDeck">
+  <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
+  <meta property="og:description" content="One local-first workbench for llama.cpp, Claude Code & Antigravity. Agent Handover, Job Chains and git safety built in.">
+  <meta property="og:url" content="https://agenticdeck.github.io/agenticdeck/">
+  <meta property="og:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="AgenticDeck – local-first agentic coding studio">
+
+  <!-- Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
+  <meta name="twitter:description" content="One local-first workbench for llama.cpp, Claude Code & Antigravity.">
+  <meta name="twitter:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
+  <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
+
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top" aria-label="AgenticDeck home">
+        <img src="assets/logo.png" alt="" width="28" height="28">
+        <span>AgenticDeck</span>
+      </a>
+      <button class="nav-toggle" aria-expanded="false" aria-controls="nav" aria-label="Open menu">
+        <span></span><span></span><span></span>
+      </button>
+      <nav id="nav" class="nav">
+        <a href="#features">Features</a>
+        <a href="#workflows">Workflows</a>
+        <a href="#security">Security</a>
+        <a href="https://github.com/agenticdeck/agenticdeck" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm js-download" href="https://github.com/agenticdeck/agenticdeck/releases/latest">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">AgenticDeck – local-first agentic coding studio</p>
+          <h1>One local-first workbench for <span class="hl">llama.cpp</span>, <span class="hl">Claude Code</span> &amp; <span class="hl">Antigravity</span>.</h1>
+          <p class="subtitle">
+            Hand a chat from a local model to a cloud agent mid-task with <strong>Agent Handover</strong>, and queue overnight work with <strong>Job Chains</strong>.<br>
+            Every turn gets a <strong>git checkpoint</strong>, per-hunk review and one-click undo, so nothing lands on <code>main</code> by accident.
+          </p>
+
+          <div class="cta">
+            <a id="download-primary" class="btn btn-primary btn-lg" href="https://github.com/agenticdeck/agenticdeck/releases/latest">
+              <span id="download-label">Download AgenticDeck</span>
+              <small id="download-sub">Windows &amp; Linux</small>
+            </a>
+            <a id="version-badge" class="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a>
+          </div>
+          <p class="cta-alt">
+            <a id="download-other" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Linux / Steam Deck (.AppImage)</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/agenticdeck/agenticdeck/releases">All releases</a>
+          </p>
+        </div>
+
+        <div class="hero-media">
+          <video class="hero-video" autoplay muted loop playsinline preload="metadata" poster="assets/hero-poster.png">
+            <!-- Drop a demo clip at docs/assets/hero.mp4 (and optionally hero.webm). -->
+            <source src="assets/hero.webm" type="video/webm">
+            <source src="assets/hero.mp4" type="video/mp4">
+          </video>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pillars -->
+    <section id="features" class="section">
+      <div class="container">
+        <h2>Everything an agent needs, on your machine</h2>
+        <p class="lead">Four pillars, one portable app. Click a screenshot to enlarge it.</p>
+        <div class="cards">
+          <article class="card">
+            <button class="shot" data-full="assets/pillar-agents.png" data-caption="All agents, one workspace">
+              <img src="assets/pillar-agents.png" alt="Agent picker with llama.cpp, Claude Code and Antigravity" loading="lazy" width="800" height="500">
+            </button>
+            <h3>All Agents, One Workspace</h3>
+            <ul>
+              <li>Built-in <strong>llama.cpp</strong> (CUDA, Vulkan or CPU)</li>
+              <li>Hugging Face downloads &amp; LM Studio folders</li>
+              <li>Ollama, OpenRouter, vLLM or any OpenAI-compatible server</li>
+              <li><strong>Agent Handover</strong> with git state</li>
+            </ul>
+          </article>
+          <article class="card">
+            <button class="shot" data-full="assets/pillar-chains.png" data-caption="Unattended Job Chains">
+              <img src="assets/pillar-chains.png" alt="A Job Chain running several jobs in order" loading="lazy" width="800" height="500">
+            </button>
+            <h3>Unattended Workflows</h3>
+            <ul>
+              <li><strong>Job Chains</strong>: one job per chat, in order</li>
+              <li>Pauses on 5-hour or weekly quota limits</li>
+              <li>Resumes automatically when the window resets</li>
+            </ul>
+          </article>
+          <article class="card">
+            <button class="shot" data-full="assets/pillar-git.png" data-caption="Git safety net and Change Review">
+              <img src="assets/pillar-git.png" alt="Per-hunk Change Review with Undo turn" loading="lazy" width="800" height="500">
+            </button>
+            <h3>Git Safety Net &amp; Parallel Work</h3>
+            <ul>
+              <li>Checkpoint on every turn, one-click <strong>Undo turn</strong></li>
+              <li>Per-hunk <strong>Change Review</strong></li>
+              <li>Isolated worktrees with conflict detection</li>
+              <li><strong>Always Push</strong> to <code>work</code>, never <code>main</code></li>
+            </ul>
+          </article>
+          <article class="card">
+            <button class="shot" data-full="assets/pillar-portable.png" data-caption="Portable, with Phone Remote">
+              <img src="assets/pillar-portable.png" alt="Phone Remote pairing QR code" loading="lazy" width="800" height="500">
+            </button>
+            <h3>Portable &amp; Real-World Ready</h3>
+            <ul>
+              <li>Portable exe / AppImage, no installer</li>
+              <li>LAN <strong>Phone Remote</strong> with QR pairing</li>
+              <li>Local voice input via whisper.cpp</li>
+              <li>One-click Godot MCP &amp; Blender MCP</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Workflows -->
+    <section id="workflows" class="section section-alt">
+      <div class="container">
+        <h2>Built for Real Workflows</h2>
+        <div class="tabs" role="tablist" aria-label="Workflows">
+          <button role="tab" id="tab-hybrid" aria-controls="panel-hybrid" aria-selected="true">Hybrid Coding</button>
+          <button role="tab" id="tab-nightly" aria-controls="panel-nightly" aria-selected="false" tabindex="-1">Hands-Off Nightly Runs</button>
+          <button role="tab" id="tab-gamedev" aria-controls="panel-gamedev" aria-selected="false" tabindex="-1">Indie Game Dev &amp; Steam Deck</button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-hybrid" aria-labelledby="tab-hybrid">
+          <div class="panel-copy">
+            <h3>Start local, finish with the big guns</h3>
+            <ol class="steps">
+              <li><strong>Explore on a local LLM.</strong> Run a model through the built-in llama.cpp runtime: free, private, offline.</li>
+              <li><strong>Hand over to Claude Code.</strong> Switch agents mid-chat; the new agent gets the conversation and the current git state.</li>
+              <li><strong>Keep context small.</strong> A repo map and glossary point every agent at the right files, saving tokens and quota.</li>
+            </ol>
+          </div>
+          <button class="shot panel-shot" data-full="assets/workflow-hybrid.png" data-caption="Agent Handover from a local model to Claude Code">
+            <img src="assets/workflow-hybrid.png" alt="Agent Handover screenshot" loading="lazy" width="800" height="500">
+          </button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-nightly" aria-labelledby="tab-nightly" hidden>
+          <div class="panel-copy">
+            <h3>Queue it before bed, review it with coffee</h3>
+            <ol class="steps">
+              <li><strong>Write a Job Chain.</strong> Paste a plan; each job runs in its own fresh chat with its own model and effort.</li>
+              <li><strong>Quota auto-resume.</strong> Hit a 5-hour or weekly limit and the chain waits, then picks up when the window resets.</li>
+              <li><strong>Always Push.</strong> Every turn is committed and pushed to <code>work</code>, so you can review the whole night from any computer.</li>
+            </ol>
+          </div>
+          <button class="shot panel-shot" data-full="assets/workflow-nightly.png" data-caption="A Job Chain waiting for the quota window">
+            <img src="assets/workflow-nightly.png" alt="Job Chain screenshot" loading="lazy" width="800" height="500">
+          </button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-gamedev" aria-labelledby="tab-gamedev" hidden>
+          <div class="panel-copy">
+            <h3>From the desk to the couch</h3>
+            <ol class="steps">
+              <li><strong>Godot MCP &amp; Blender MCP.</strong> One-click setup lets agents edit scenes and build models in your running editors.</li>
+              <li><strong>Steam Deck ready.</strong> The Linux AppImage runs on SteamOS, with chats synced, encrypted, through your own repo.</li>
+              <li><strong>Phone Remote &amp; local voice.</strong> Pair your phone over LAN with a QR code and dictate prompts through whisper.cpp.</li>
+            </ol>
+          </div>
+          <button class="shot panel-shot" data-full="assets/workflow-gamedev.png" data-caption="Godot and Blender MCP in AgenticDeck">
+            <img src="assets/workflow-gamedev.png" alt="Game dev workflow screenshot" loading="lazy" width="800" height="500">
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security -->
+    <section id="security" class="section">
+      <div class="container">
+        <h2>Privacy &amp; Security by Design</h2>
+        <p class="lead">Your code, chats and keys stay on your computer. Every point is checked against the source.</p>
+        <div class="sec-grid">
+          <div class="sec-item"><h3>Zero telemetry</h3><p>No analytics. Chats and settings live in a local SQLite database in your data folder.</p></div>
+          <div class="sec-item"><h3>Encrypted credentials</h3><p>Tokens are stored with AES-256-GCM under a random 256-bit local key.</p></div>
+          <div class="sec-item"><h3>Encrypted Chat Sync</h3><p>AES-256-GCM with a scrypt-derived key; your passphrase never leaves your machine.</p></div>
+          <div class="sec-item"><h3>Locked-down daemon</h3><p>Listens on 127.0.0.1 only and rejects requests from other websites.</p></div>
+          <div class="sec-item"><h3>Paired Phone Remote</h3><p>Off by default; single-use, 10-minute pairing codes and revocable devices.</p></div>
+          <div class="sec-item"><h3>Verifiable builds</h3><p>CI-built from version tags, with <code>SHA256SUMS.txt</code> on every release.</p></div>
+        </div>
+        <p class="sec-links">
+          <a class="btn btn-ghost" href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read SECURITY.md</a>
+          <a class="btn btn-ghost" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">Download checksums</a>
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.png" alt="" width="24" height="24">
+        <span>AgenticDeck – local-first agentic coding studio</span>
+      </div>
+      <nav class="footer-links" aria-label="Project">
+        <a href="https://github.com/agenticdeck/agenticdeck/releases">Releases</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/discussions">Discussions</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Security</a>
+      </nav>
+      <nav class="footer-links" aria-label="Author">
+        <!-- TODO: replace with your profile URLs -->
+        <a href="#" data-placeholder="github-profile">GitHub</a>
+        <a href="#" data-placeholder="linkedin-profile">LinkedIn</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Screenshot">
+    <button class="lightbox-close" aria-label="Close">&times;</button>
+    <figure>
+      <img id="lightbox-img" alt="">
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </div>
+</body>
+</html>
