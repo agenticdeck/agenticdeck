@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgenticDeck – local-first agentic coding studio</title>
-  <meta name="description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively with no third-party app required, alongside Claude Code, Codex and Antigravity in one chat.">
+  <meta name="description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta name="theme-color" content="#101217">
   <link rel="canonical" href="https://agenticdeck.github.io/agenticdeck/">
   <link rel="icon" type="image/png" href="assets/logo.png">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgenticDeck">
   <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta property="og:description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively—no third-party app required—alongside Claude Code, Codex and Antigravity in one chat.">
+  <meta property="og:description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta property="og:url" content="https://agenticdeck.github.io/agenticdeck/">
   <meta property="og:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta name="twitter:description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively—no third-party app required—alongside Claude Code, Codex and Antigravity in one chat.">
+  <meta name="twitter:description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta name="twitter:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
 
@@ -40,10 +40,10 @@
       </a>
       <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
       <nav id="nav" class="nav" aria-label="Main">
-        <a href="#deck">Steam Deck</a>
         <a href="#handover">Handover</a>
-        <a href="#chains">Job chains</a>
         <a href="#local">Local models</a>
+        <a href="#chains">Job chains</a>
+        <a href="#deck">Steam Deck</a>
         <a href="#features">All features</a>
         <a href="https://github.com/agenticdeck/agenticdeck">GitHub</a>
         <a class="nav-download" href="#download">Download</a>
@@ -54,50 +54,31 @@
   <main id="top">
     <section class="hero wrap">
       <div class="hero-copy">
-        <h1>Build an app on Linux by talking to it.</h1>
+        <h1>Agentic development with efficiency in one app, for Linux and Windows.</h1>
         <div class="hero-side">
-          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
+          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
           <div class="downloads">
             <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
             <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
           </div>
-          <p class="fine"><span data-release-note>Free, no installer. The Linux AppImage also runs on Steam Deck.</span> <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
+          <p class="fine"><span data-release-note>Free, portable single binary—no installer, no telemetry. Tested on Steam Deck and Linux.</span> <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
         </div>
       </div>
       <figure class="media media-wide" data-slot="hero-video">
-        <div class="media-frame"><b>Video coming soon</b><span>A spoken idea becomes a running game, start to finish</span></div>
+        <div class="media-frame"><b>Video coming soon</b><span>Native local models, agent handover and voice-to-code in one workflow</span></div>
       </figure>
       <ul class="strengths">
-        <li><a href="#deck"><b>Talk, don't type</b><span>Speech becomes text on your own device.</span></a></li>
-        <li><a href="#handover"><b>One chat, any agent</b><span>Switch mid-task and keep the context.</span></a></li>
-        <li><a href="#chains"><b>Work that outlasts limits</b><span>Queued jobs wait, or change agent.</span></a></li>
-        <li><a href="#computers"><b>PC, Deck and phone</b><span>Pick up your chats where you left them.</span></a></li>
+        <li><a href="#local"><b>Native local models</b><span>Downloads GGUFs and llama.cpp—no Ollama or LM Studio needed.</span></a></li>
+        <li><a href="#handover"><b>One chat, zero lock-in</b><span>Hand over between agents or jump back to the native CLI.</span></a></li>
+        <li><a href="#chains"><b>Outlast usage limits</b><span>Parallel git worktree chains that wait or fall back automatically.</span></a></li>
+        <li><a href="#deck"><b>Steam Deck &amp; local-first</b><span>Portable AppImage, offline voice input and E2EE GitHub sync.</span></a></li>
       </ul>
-    </section>
-
-    <section id="deck" class="section wrap">
-      <div class="head">
-        <h2>From an idea on the couch to a game you can play</h2>
-        <p>The full app runs in the Steam Deck's Desktop Mode. With voice input and Godot connected, you can describe a game, have an agent build it and try it on the same device. Apps and websites work the same way.</p>
-      </div>
-      <div class="deck">
-        <figure class="media" data-slot="deck-voice">
-        <div class="media-frame"><b>Photo coming soon</b><span>AgenticDeck on a Steam Deck, with voice input recording</span></div>
-      </figure>
-        <ol class="steps">
-          <li><h3>Connect Godot</h3><p>Install Godot 4, from Steam if you like. One click finds it and connects it to your agents.</p></li>
-          <li><h3>Hold the mic and talk</h3><p>&ldquo;Make a platformer where the player can swap gravity.&rdquo; Read the text, fix it if needed, then press Send.</p></li>
-          <li><h3>Let an agent build it</h3><p>It creates the scenes and scripts, runs the project and reads the errors.</p></li>
-          <li><h3>Play, then ask for more</h3><p>&ldquo;The jump feels heavy.&rdquo; Keep talking until it feels right, or undo the last turn.</p></li>
-        </ol>
-      </div>
-      <p class="after">Voice input uses whisper.cpp on your device, so recordings aren't sent to a cloud service. On the Deck it runs on the CPU, so start with a small voice model.</p>
     </section>
 
     <section id="handover" class="section wrap">
       <div class="head">
         <h2>Switch agents without starting the chat over</h2>
-        <p>The next agent gets the conversation, the branch, the changed files and recent commits. Use a local model for the small jobs and a cloud agent for the hard ones.</p>
+        <p>The next agent gets the conversation, the branch, the changed files and recent commits. Start on a free local model, hand off to a cloud agent when a task gets hard—or click <strong>Continue in terminal</strong> anytime with zero lock-in.</p>
       </div>
       <figure class="demo-figure">
         <div class="demo">
@@ -132,10 +113,23 @@
       </figure>
     </section>
 
+    <section id="local" class="section wrap">
+      <div class="head">
+        <h2>Local models, downloaded and run natively</h2>
+        <p>No third-party app or external server required. AgenticDeck downloads both the local model and the llama.cpp engine for you—just pick a model in a chat and it loads by itself, with real coding tools built in and no quota to watch.</p>
+      </div>
+      <dl class="facts">
+        <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
+        <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. GPU layers are set automatically, with OOM context fallback.</dd></div>
+        <div><dt>Built for real codebases</dt><dd>Compact repo maps, optional semantic search, LSP error feedback after every edit, subagents and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
+        <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint whenever you prefer.</dd></div>
+      </dl>
+    </section>
+
     <section id="chains" class="section wrap">
       <div class="head">
         <h2>Queue the work, then go to bed</h2>
-        <p>A job chain runs a list of prompts, each in its own new chat with its own agent, model and effort. A job starts only when the ones it depends on are done.</p>
+        <p>A job chain runs a list of prompts, each in its own new chat with its own agent, model and effort. A job starts only when the ones it depends on are done—and every turn gets a git checkpoint.</p>
       </div>
 
       <div class="chain-box">
@@ -167,12 +161,31 @@
           <p>Each one works in its own git worktree, and AgenticDeck merges the results. If two jobs clash, the chain pauses and keeps both versions. Parallel jobs need Always push turned on.</p>
         </div>
         <div class="graph" role="img" aria-label="Diagram: job 1 runs first, jobs 2 and 3 run at the same time, then job 4 runs after both.">
-          <span>1. Game rules</span>
-          <div><span>2. Level design</span><span>3. Menus</span></div>
-          <span>4. Playtest</span>
+          <span>1. Core logic</span>
+          <div><span>2. UI screen</span><span>3. CLI / API</span></div>
+          <span>4. Tests</span>
         </div>
       </div>
       <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a chain runs.</p>
+    </section>
+
+    <section id="deck" class="section wrap">
+      <div class="head">
+        <h2>Tested on Steam Deck, ready for couch coding</h2>
+        <p>The single portable AppImage runs in Desktop Mode without touching immutable SteamOS system files. With offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups, you can build apps or games from a Steam Deck, Steam Machine or any Linux box.</p>
+      </div>
+      <div class="deck">
+        <figure class="media" data-slot="deck-voice">
+        <div class="media-frame"><b>Photo coming soon</b><span>AgenticDeck running on a Steam Deck with local voice input</span></div>
+      </figure>
+        <ol class="steps">
+          <li><h3>Drop the AppImage anywhere</h3><p>No installer, no root, no Flatpak sandbox fights. All data lives beside the file.</p></li>
+          <li><h3>Hold the mic and talk</h3><p>Dictate tasks locally with whisper.cpp—no cloud audio. Review the transcript, tweak if needed and hit Send.</p></li>
+          <li><h3>Connect your tools in one click</h3><p>Auto-detects Godot 4 (including Steam installs), Blender and Playwright so agents can build, run and read errors.</p></li>
+          <li><h3>Ship, test, or undo a turn</h3><p>Accept changes hunk by hunk, preview dev servers in-app, or roll back any turn via its git checkpoint.</p></li>
+        </ol>
+      </div>
+      <p class="after">Voice input uses whisper.cpp on your device, so recordings never leave your machine. On the Steam Deck it runs on the CPU, so start with a small voice model.</p>
     </section>
 
     <section id="quota" class="section wrap split">
@@ -188,32 +201,19 @@
       </div>
     </section>
 
-    <section id="local" class="section wrap">
-      <div class="head">
-        <h2>Local models, downloaded and run natively</h2>
-        <p>No third-party app or external server required. AgenticDeck downloads both the local model and the llama.cpp engine for you—just pick a model in a chat and it loads by itself, with no quota to watch.</p>
-      </div>
-      <dl class="facts">
-        <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
-        <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, other GPUs with Vulkan, or the CPU alone.</dd></div>
-        <div><dt>Fits your GPU</dt><dd>GPU layers are set automatically. If a model runs out of memory, it reloads with a smaller context.</dd></div>
-        <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint if you prefer.</dd></div>
-      </dl>
-    </section>
-
     <section id="computers" class="section wrap">
       <div class="head">
         <h2>Start on the PC, carry on from the Steam Deck</h2>
         <p>Code and chats travel through your own GitHub repository. There is no AgenticDeck account and no server of ours in between.</p>
       </div>
       <div class="route" role="img" aria-label="Diagram: a desktop PC and a Steam Deck exchange code on the work branch and encrypted chats on the localcode-chats branch of your GitHub repository.">
-        <div class="stop"><b>Desktop PC</b><span>Windows</span></div>
+        <div class="stop"><b>Desktop PC</b><span>Windows / Linux</span></div>
         <div class="lanes">
           <p class="lanes-title">Your GitHub repository</p>
           <p class="lane"><span>Code <code>work</code></span></p>
           <p class="lane lane-locked"><span>Encrypted chats <code>localcode-chats</code></span></p>
         </div>
-        <div class="stop"><b>Steam Deck</b><span>Linux</span></div>
+        <div class="stop"><b>Steam Deck</b><span>SteamOS / Linux</span></div>
       </div>
       <div class="columns">
         <div>
@@ -229,6 +229,20 @@
           <p>Scan a QR code and use AgenticDeck from your phone's browser over your home network, with no cloud relay. It is off until you turn it on, and you can revoke a phone at any time.</p>
         </div>
       </div>
+    </section>
+
+    <section id="privacy" class="section wrap split">
+      <div>
+        <h2>Local-first, zero telemetry, no account</h2>
+        <p>AgenticDeck never phones home. It only talks to the local models, CLIs, GitHub repos and MCP servers you explicitly connect—and never traps your sessions inside a proprietary format.</p>
+        <p><a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read the security details</a></p>
+      </div>
+      <ul class="plain">
+        <li>Chats and settings live in a local SQLite database inside your own portable data folder.</li>
+        <li>Saved tokens are encrypted at rest with AES-256-GCM; synced chats are end-to-end encrypted before pushing.</li>
+        <li>The local daemon binds to <code>127.0.0.1</code> only and rejects cross-origin requests from browsers.</li>
+        <li>The optional LAN phone remote accepts paired devices only; one-time pairing codes expire after 10 minutes.</li>
+      </ul>
     </section>
 
     <section id="gallery" class="section wrap">
@@ -353,37 +367,23 @@
       </div>
     </section>
 
-    <section id="privacy" class="section wrap split">
-      <div>
-        <h2>No telemetry, no account</h2>
-        <p>AgenticDeck only talks to the models, CLIs and services you connect. When you use a cloud agent, your prompts go to that provider.</p>
-        <p><a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read the security details</a></p>
-      </div>
-      <ul class="plain">
-        <li>Chats and settings live in a database in your own data folder.</li>
-        <li>Saved tokens are encrypted with AES-256-GCM.</li>
-        <li>The app's server listens on your computer only, and refuses requests from other websites.</li>
-        <li>The optional phone remote accepts paired devices only. Pairing codes work once and expire after 10 minutes.</li>
-      </ul>
-    </section>
-
     <section id="download" class="section wrap">
       <h2>Download AgenticDeck</h2>
       <div class="get">
+        <div>
+          <h3>Linux, Steam Deck &amp; Steam Machine</h3>
+          <p>Portable single-file AppImage—make it executable and run it. Nothing touches immutable SteamOS system files; on Steam Deck, run it in Desktop Mode.</p>
+          <pre><code>chmod +x AgenticDeck-x86_64.AppImage
+./AgenticDeck-x86_64.AppImage</code></pre>
+          <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
+        </div>
         <div>
           <h3>Windows</h3>
           <p>Put the file in its own folder and run it. Your data is saved next to it. If SmartScreen warns about an unrecognised app, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
           <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
         </div>
-        <div>
-          <h3>Linux and Steam Deck</h3>
-          <p>Make the file executable and run it. On the Steam Deck, do this in Desktop Mode.</p>
-          <pre><code>chmod +x AgenticDeck-x86_64.AppImage
-./AgenticDeck-x86_64.AppImage</code></pre>
-          <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
-        </div>
       </div>
-      <p class="fine">Cloud agents need their own CLI installed and your own account. <span data-checksum>Check your file against <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</span></p>
+      <p class="fine">Cloud agents need their own CLI installed and your own account. Local models work out of the box. <span data-checksum>Verify your download against <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</span></p>
     </section>
   </main>
 

@@ -16,7 +16,7 @@ Media must not show personal names, accounts, folder paths or private repositori
 
 | Slot | Kind | Size | Shot |
 |---|---|---|---|
-| `hero-video` | Video, 30–60 s | 1920×1080 | A spoken idea becomes a running game |
+| `hero-video` | Video, 30–60 s | 1920×1080 | Native local models, agent handover and voice-to-code in one workflow |
 | `deck-voice` | Photo | 1600×1000 | AgenticDeck on a Steam Deck, voice input recording |
 | `job-chain` | Video, 15–30 s | 1600×1000 | Two jobs in parallel, then merged |
 | `godot` | Screenshot | 1600×1000 | An agent building a scene in Godot |

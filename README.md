@@ -22,18 +22,18 @@
 
 ---
 
-**Build an app on Linux by talking to it.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
+**Agentic development with efficiency in one app, for Linux and Windows.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
 
 > Screenshots and videos are coming soon.
 
 ## Why AgenticDeck
 
-- **Talk, don't type.** whisper.cpp turns speech into text on your own device. Read it, fix it, press Send.
-- **Make games on the Deck.** The full app runs in Desktop Mode. One click connects Godot, so an agent can create scenes, run the project and read its errors.
-- **One chat, any agent.** Hand a chat over mid-task. The next agent gets the conversation, the branch, the changed files and recent commits.
-- **Work that outlasts usage limits.** Job chains run a list of prompts, side by side where they can. At a limit they wait for the reset or let another agent take over.
-- **PC, Deck and phone.** Encrypted chat sync goes through your own GitHub repository, and your phone connects over your home network.
 - **Local models, ready out of the box.** Pick a model and go—AgenticDeck downloads both the local model and the llama.cpp engine for you and runs them natively, with no third-party app required.
+- **One chat, zero lock-in.** Hand a chat over mid-task with the conversation, branch, changed files and recent commits—or click **Continue in terminal** to drop back into the native CLI anytime.
+- **Work that outlasts usage limits.** Job chains run prompts in parallel git worktrees and merge them back. At a usage limit, they wait for the reset or let another agent take over.
+- **Tested on Steam Deck & Linux.** Portable single-file AppImage that never touches immutable SteamOS system files, with offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups.
+- **PC, Deck and phone.** Encrypted chat sync goes through your own GitHub repository, and your phone connects over your home network with no cloud relay.
+- **Local-first, zero telemetry.** Local SQLite database, AES-256-GCM encrypted tokens, `127.0.0.1`-only daemon and no AgenticDeck account.
 
 ## Everything in AgenticDeck
 
