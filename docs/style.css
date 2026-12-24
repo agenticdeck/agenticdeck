@@ -58,7 +58,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* Hero and handover demo */
 .hero { padding-top: clamp(48px, 7vw, 88px); }
-.hero-copy { display: grid; grid-template-columns: 1.25fr 1fr; gap: 32px 64px; align-items: end; }
+.hero-copy { display: grid; grid-template-columns: 1.25fr 1fr; gap: 32px 64px; align-items: start; }
 .hero-side > p:first-child { color: var(--text-2); font-size: 1.1rem; }
 .downloads { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 14px; }
 
