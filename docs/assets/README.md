@@ -1,15 +1,10 @@
 # Landing page assets
 
-All images here are placeholders generated at the right size. Replace them with real screenshots
-(keep the file names; 16:10, about 1600×1000, PNG):
+The illustrations on the page are plain HTML and CSS in `../index.html`, so only these images are needed:
 
 | File | Used for |
 |---|---|
-| `logo.png` | Top bar, footer, favicon (swap in the app icon) |
-| `hero-poster.png` | Poster frame of the hero video |
-| `hero.mp4` / `hero.webm` | *(add)* Hero demo clip: muted, looping, ideally under 5 MB |
-| `hero.png` | Screenshot shown in the README |
-| `pillar-*.png` | The four feature cards (opened in the lightbox) |
-| `workflow-*.png` | The three "Built for Real Workflows" tabs |
+| `logo.png` | Top bar, favicon, README |
+| `hero.png` | README image: the handover illustration from the page. Retake it when that part changes, or replace it with a real screenshot (no personal names, paths or accounts) |
 
 `../og-image.png` (1200×630) is the social preview for OpenGraph/Twitter.
