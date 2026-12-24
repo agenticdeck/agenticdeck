@@ -31,6 +31,18 @@
     link.hidden = false;
   }
 
+  // No public build yet: direct file links would be 404s, so point at the releases page instead.
+  function showNoRelease() {
+    all('.btn[data-os]').forEach(function (link) {
+      link.href = 'https://github.com/' + REPO + '/releases';
+      link.textContent = link.getAttribute('data-os') === 'windows' ? 'Windows build coming soon' : 'Linux build coming soon';
+    });
+    all('[data-checksum]').forEach(function (el) { el.hidden = true; });
+    all('[data-release-note]').forEach(function (el) {
+      el.textContent = 'The first public build is on its way. It will be free, with no installer.';
+    });
+  }
+
   function setupRelease() {
     var KEY = 'agenticdeck-latest-release';
     try {
@@ -40,6 +52,7 @@
 
     fetch('https://api.github.com/repos/' + REPO + '/releases/latest')
       .then(function (res) {
+        if (res.status === 404) { showNoRelease(); throw new Error('no release'); }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       })

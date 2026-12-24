@@ -22,47 +22,86 @@
 
 ---
 
-**Switch coding agents without starting the chat over.** AgenticDeck runs local models, Claude Code, Antigravity, Codex and Gemini CLI in one desktop app. When one agent gets stuck or hits its limit, another picks up the same chat.
+**Build a game on your Steam Deck by talking to it.** AgenticDeck puts Claude Code, Codex, Antigravity and local models in one desktop app. Say or type what you want, and when one agent hits its limit, another carries on in the same chat.
 
-## What it does
+> Screenshots and videos are coming soon.
 
-### One chat, any agent
-- Hand a chat over mid-task. The new agent gets the conversation, the branch, the changed files, a diff summary and recent commits.
-- If a turn fails, for example at a usage limit, **Continue with …** offers the other agents.
-- Cloud agents run through their own CLIs, with your own accounts.
+## Why AgenticDeck
 
-### Job chains
-- Run a list of prompts in order, each in its own new chat with its own agent, model and effort.
-- At a usage limit, the chain waits and resumes when the window resets, or lets another agent continue.
-- If a job is blocked, fails or can't push, the chain pauses and tells you why.
-- **Run as chain** turns an agent's reply with a list of jobs into a chain. AgenticDeck has to stay open while it runs.
+- **Talk, don't type.** whisper.cpp turns speech into text on your own device. Read it, fix it, press Send.
+- **Make games on the Deck.** The full app runs in Desktop Mode. One click connects Godot, so an agent can create scenes, run the project and read its errors.
+- **One chat, any agent.** Hand a chat over mid-task. The next agent gets the conversation, the branch, the changed files and recent commits.
+- **Work that outlasts usage limits.** Job chains run a list of prompts, side by side where they can. At a limit they wait for the reset or let another agent take over.
+- **PC, Deck and phone.** Encrypted chat sync goes through your own GitHub repository, and your phone connects over your home network.
+- **Local models, engine included.** AgenticDeck downloads and runs llama.cpp for you.
 
-### Usage meter
-- See your Claude Code, Antigravity and Codex plan usage, with reset times. Gemini CLI doesn't report plan usage.
-- Every chat counts its tokens, and its cost when the agent reports one.
+## Everything in AgenticDeck
 
-### Local models, engine included
-- AgenticDeck downloads and runs **llama.cpp** for you, with CUDA, Vulkan or the CPU alone.
-- Download GGUF models from **Hugging Face** in the app. Models you already have in **LM Studio** show up too.
-- Or connect LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.
+### Agents and chats
+- **Four kinds of agent:** Claude Code, Codex, Antigravity and local models, with a model picker for each.
+- **Agent handover:** Switch agents mid-chat, or write a handover prompt you can edit first.
+- **Import CLI history:** Find your existing Claude Code, Codex and Antigravity sessions and carry them on as chats.
+- **Continue in terminal:** Open a cloud agent's chat in its own CLI, then bring the new messages back.
+- **Clear failures:** A failed turn says what went wrong and offers Retry.
+- **Sign-in and CLI updates:** Sign in to the CLIs from the app and hear about new versions. You decide when to update.
+- **Side questions:** `/btw` asks something without disturbing the main task.
 
-### Several computers, and your phone
-- **Always push** brings in the newest commits before each turn, then commits and pushes the changes to a work branch, never to `main`.
-- **Encrypted chat sync** carries your chats between computers through your own GitHub repository.
-- **Phone remote** opens AgenticDeck in your phone's browser over your home network, with no cloud relay. Pair with a QR code; it is off by default.
+### Automation
+- **Job chains:** Run a list of prompts, each in a new chat with its own agent, model and effort.
+- **Parallel jobs:** Independent jobs run side by side in separate git worktrees and merge back.
+- **Usage-limit handling:** Wait for the reset, or let up to three backup agents take over in your order.
+- **Run as chain:** Turn an agent's plan into a chain straight from its reply.
+- **Schedules:** Start a prompt or chain once, daily, on weekdays or every few hours while the app is open.
+- **Message queue:** Line up a message for when another chat finishes in the same folder.
 
-### Set up once, for every agent
-- **Blender and Godot:** one click installs the MCP server and registers it with AgenticDeck and your CLIs.
-- **Voice input:** whisper.cpp turns speech into text on your computer. It works in the desktop app, not over the phone remote.
-- **Project rulesets:** write your working rules once and sync them into each repo's `AGENTS.md`.
+### Writing prompts
+- **Voice input:** Click, hold or press Ctrl+Shift+M to dictate. It can also translate your speech to English.
+- **Attachments:** Drag, drop or paste images and files.
+- **@ mentions:** Point at files, folders, the current diff or a running process's logs.
+- **Slash commands:** Change model or effort, compact, clear or undo, and use your CLI's own skills.
+- **Saved prompts:** Keep reusable prompts in the repo and run them from the `/` menu.
+- **Shared drafts:** Unsent text follows you between the PC and your phone.
 
-### Also in the app
-- **Undo and review:** a git checkpoint for each turn, with undo and per-change accept or reject.
-- **Parallel chats:** give a chat its own branch in a separate git worktree.
-- **Code review:** a read-only review of a branch, pull request or turn.
-- **Browser testing:** one-click Playwright setup, and a button to test your running dev server.
-- **Schedules:** start prompts or job chains at set times while the app is open.
-- **For local models:** code diagnostics, search by meaning, subagents, skills and hooks.
+### Local models
+- **Built-in engine:** llama.cpp on CUDA, Vulkan or the CPU, installed from the app.
+- **Model downloads:** Get GGUF models from Hugging Face, or use the ones LM Studio already has.
+- **Other servers:** LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.
+- **Repo map:** A compact outline of your project, so small models search less.
+- **Search by meaning:** An optional index finds code by what it does.
+- **Code diagnostics:** Errors from your language server go back to the model after each edit.
+- **Subagents, skills and hooks:** Delegate a task, load skills and run hook scripts you trust.
+
+### Git and code review
+- **Undo a turn:** Every turn gets a git checkpoint.
+- **Accept or reject:** Go through changes file by file, or piece by piece.
+- **AI code review:** A read-only review of a branch, pull request or turn, with findings you can post to the PR.
+- **Always push:** Pull before each turn, then commit and push to a work branch, never to `main`.
+- **Worktree chats:** Give a chat its own branch and folder.
+- **File tracking:** Chats sharing a folder don't commit each other's work.
+- **GitHub tools:** Sign in, pick a repo and branch, and open pull requests.
+
+### Games, apps and testing
+- **Godot:** One-click setup lets agents create scenes, run the project and read its errors.
+- **Blender:** One-click setup lets agents work in your open Blender.
+- **Browser testing:** One-click Playwright setup, plus a button that sends an agent to try your running site.
+- **Dev servers and preview:** Start your project, watch its logs and preview it in the app.
+- **MCP servers:** Add your own, or import the ones you set up for Claude.
+
+### Keeping track
+- **Usage meter:** 5-hour and weekly plan limits with reset times.
+- **Tokens and cost:** Counted per turn and per chat. Cost shows when the agent reports it.
+- **Live plan:** The agent's checklist updates above the message box.
+- **Activity board:** Every running chat in one place, including those waiting for you.
+- **Notifications:** A bell in the app and a taskbar alert when an agent needs you.
+- **Organised sidebar:** Chats grouped by project. Drag to reorder, with back and forward buttons.
+
+### Your devices and rules
+- **Encrypted chat sync:** Move chats between computers through your own GitHub repository.
+- **Phone remote:** Use the app from your phone on your home network. Off until you turn it on.
+- **Portable:** One file, with your data saved next to it.
+- **Approvals:** Choose how much agents may do alone. Allow or deny commands and paths per folder.
+- **Project rulesets:** Write your working rules once and sync them into every repo.
+- **Custom instructions:** System prompt presets for the app, and separate settings for each chat.
 
 ## Quick start
 
@@ -86,8 +125,11 @@ AgenticDeck is young and changing fast. For now it is published as closed-source
 **Is there telemetry?**
 No. AgenticDeck sends nothing to us. Network traffic only goes to the providers, CLIs and services you connect yourself (model APIs, Hugging Face, GitHub, etc.).
 
-**Which Gemini accounts work?**
-Gemini CLI needs an API key or a Code Assist Standard or Enterprise licence. With a free, AI Pro or AI Ultra account, use Antigravity.
+**What do I need for the cloud agents?**
+Claude Code, Codex and Antigravity each need their own CLI and your own account. Local models need neither.
+
+**Does voice input work everywhere?**
+It works in the desktop app on Windows and Linux. On Linux and the Steam Deck it runs on the CPU, so start with a small voice model. Phone browsers block the microphone over the phone remote's plain HTTP connection.
 
 **Where is my data stored?**
 Locally: in `local_code_data/` next to the portable exe or AppImage (or in `~/.local_code` if that folder is not used). Chats live in a local SQLite database.

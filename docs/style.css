@@ -62,7 +62,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .hero-side > p:first-child { color: var(--text-2); font-size: 1.1rem; }
 .downloads { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 14px; }
 
-.demo-figure { margin-top: clamp(36px, 5vw, 60px); }
 figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .demo { display: grid; grid-template-columns: 220px 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .agents { padding: 24px 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
@@ -85,8 +84,9 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 
 /* Sections */
 .section { padding-top: var(--gap-section); }
+[id] { scroll-margin-top: var(--bar); }
 .head { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 64px; align-items: start; margin-bottom: 40px; }
-.head p, .split p, .columns p, .rows p, .facts dd, .more dd, .get p, .after { color: var(--text-2); }
+.head p, .split p, .columns p, .rows p, .facts dd, .get p, .after { color: var(--text-2); }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 64px; align-items: center; }
 .split h2 { margin-bottom: 16px; }
 .split p + p { margin-top: 12px; }
@@ -142,11 +142,50 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .rows > div { display: grid; grid-template-columns: 1fr 2fr; gap: 6px 40px; border-top: 1px solid var(--line); padding: 24px 0; }
 .rows h3 { font-size: 1.25rem; letter-spacing: -0.01em; }
 
-/* Secondary features */
-.section-more { margin-top: var(--gap-section); padding-block: 56px; background: var(--surface); border-block: 1px solid var(--line); }
-.section-more h2 { font-size: 1.5rem; margin-bottom: 26px; }
-.more { display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px 32px; font-size: 0.93rem; line-height: 1.5; }
-.more dt { font-size: 0.98rem; margin-bottom: 3px; }
+/* Media slots: swap .media-frame for an <img> or <video> (see assets/README.md) */
+.media-frame { aspect-ratio: 16 / 10; display: grid; place-content: center; gap: 4px; padding: 20px; text-align: center; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 14px; }
+.media-frame b { font-weight: 600; }
+.media-frame span { color: var(--text-2); font-size: 0.93rem; text-wrap: balance; }
+.media img, .media video { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; }
+.media-wide { margin-top: clamp(36px, 5vw, 60px); }
+.media-wide .media-frame { aspect-ratio: 16 / 9; }
+.gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 32px; }
+
+/* Strong points under the hero */
+.strengths { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 32px; margin-top: 36px; }
+.strengths a { display: block; height: 100%; padding: 18px 0; border-top: 1px solid var(--line-strong); color: var(--text); text-decoration: none; }
+.strengths a:hover { border-color: var(--cream); }
+.strengths b, .strengths span { display: block; }
+.strengths b { font-weight: 600; }
+.strengths span { color: var(--text-2); font-size: 0.93rem; }
+
+/* Steam Deck */
+.deck { display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 64px; align-items: center; }
+.steps { list-style: none; counter-reset: step; }
+.steps li { counter-increment: step; position: relative; padding: 16px 0 16px 40px; }
+.steps li + li { border-top: 1px solid var(--line); }
+.steps li::before { content: counter(step); position: absolute; left: 0; color: var(--cream); font-weight: 600; }
+.steps p, .parallel p { color: var(--text-2); }
+
+/* Parallel jobs */
+.parallel { display: grid; grid-template-columns: 1fr 1.3fr; gap: 28px 64px; align-items: center; margin-top: 40px; }
+.parallel h3 { margin-bottom: 6px; }
+.graph { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; align-items: center; font-size: 0.93rem; }
+.graph div { display: grid; gap: 12px; }
+.graph span { position: relative; padding: 12px 10px; text-align: center; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 9px; }
+.graph div span::before, .graph div span::after { content: ''; position: absolute; top: 50%; width: 28px; border-top: 2px solid var(--line-strong); }
+.graph div span::before { right: 100%; }
+.graph div span::after { left: 100%; }
+
+/* Full feature list */
+.section-more { margin-top: var(--gap-section); padding-block: 72px; background: var(--surface); border-block: 1px solid var(--line); }
+.features { margin-top: 20px; }
+.features section { display: grid; grid-template-columns: 220px 1fr; gap: 20px 40px; padding: 32px 0; }
+.features section + section { border-top: 1px solid var(--line); }
+.features h3 { font-size: 1.25rem; letter-spacing: -0.01em; }
+.features dl { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 36px; font-size: 0.95rem; line-height: 1.5; }
+.features dt { font-size: 1rem; }
+.features dd { color: var(--text-2); }
 
 .plain { list-style: none; }
 .plain li { padding: 13px 0; }
@@ -167,7 +206,8 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
 @media (max-width: 900px) {
   .hero-copy, .head, .split { grid-template-columns: 1fr; }
   .columns { grid-template-columns: 1fr; gap: 26px; }
-  .more { grid-template-columns: 1fr 1fr; }
+  .deck, .parallel, .features section { grid-template-columns: 1fr; }
+  .strengths, .gallery { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 760px) {
   body { font-size: 16px; }
@@ -193,7 +233,9 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
   .lane::before { display: none; }
 }
 @media (max-width: 480px) {
-  .more { grid-template-columns: 1fr; gap: 20px; }
+  .strengths, .gallery, .features dl { grid-template-columns: 1fr; }
+  .graph { gap: 16px; font-size: 0.85rem; }
+  .graph div span::before, .graph div span::after { width: 16px; }
   .downloads .btn { width: 100%; text-align: center; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

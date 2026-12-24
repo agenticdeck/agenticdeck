@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgenticDeck – local-first agentic coding studio</title>
-  <meta name="description" content="Local models, Claude Code, Antigravity, Codex and Gemini CLI in one app. Hand a chat from one agent to another, and queue jobs that wait out usage limits.">
+  <meta name="description" content="Build games and apps by voice or text, on a PC or a Steam Deck. Claude Code, Codex, Antigravity and local models share one chat, and job chains keep working past usage limits.">
   <meta name="theme-color" content="#101217">
   <link rel="canonical" href="https://agenticdeck.github.io/agenticdeck/">
   <link rel="icon" type="image/png" href="assets/logo.png">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgenticDeck">
   <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta property="og:description" content="Local models, Claude Code, Antigravity, Codex and Gemini CLI in one app, with handover mid-chat.">
+  <meta property="og:description" content="Build games and apps by voice or text, on a PC or a Steam Deck, with Claude Code, Codex, Antigravity and local models in one chat.">
   <meta property="og:url" content="https://agenticdeck.github.io/agenticdeck/">
   <meta property="og:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta name="twitter:description" content="Local models, Claude Code, Antigravity, Codex and Gemini CLI in one app, with handover mid-chat.">
+  <meta name="twitter:description" content="Build games and apps by voice or text, on a PC or a Steam Deck, with Claude Code, Codex, Antigravity and local models in one chat.">
   <meta name="twitter:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
 
@@ -40,10 +40,10 @@
       </a>
       <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
       <nav id="nav" class="nav" aria-label="Main">
+        <a href="#deck">Steam Deck</a>
+        <a href="#handover">Handover</a>
         <a href="#chains">Job chains</a>
-        <a href="#local">Local models</a>
-        <a href="#computers">Your computers</a>
-        <a href="#privacy">Privacy</a>
+        <a href="#features">All features</a>
         <a href="https://github.com/agenticdeck/agenticdeck">GitHub</a>
         <a class="nav-download" href="#download">Download</a>
       </nav>
@@ -53,17 +53,51 @@
   <main id="top">
     <section class="hero wrap">
       <div class="hero-copy">
-        <h1>Switch coding agents without starting the chat over.</h1>
+        <h1>Build a game on your Steam Deck by talking to it.</h1>
         <div class="hero-side">
-          <p>AgenticDeck runs local models, Claude Code, Antigravity, Codex and Gemini CLI in one desktop app. When one agent gets stuck or hits its limit, another picks up the same chat.</p>
+          <p>AgenticDeck puts Claude Code, Codex, Antigravity and local models in one desktop app. Say what you want, and when one agent hits its limit, another carries on in the same chat.</p>
           <div class="downloads">
             <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
             <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
           </div>
-          <p class="fine">Free, no installer. The Linux AppImage also runs on Steam Deck. <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
+          <p class="fine"><span data-release-note>Free, no installer. The Linux AppImage also runs on Steam Deck.</span> <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
         </div>
       </div>
+      <figure class="media media-wide" data-slot="hero-video">
+        <div class="media-frame"><b>Video coming soon</b><span>A spoken idea becomes a running game, start to finish</span></div>
+      </figure>
+      <ul class="strengths">
+        <li><a href="#deck"><b>Talk, don't type</b><span>Speech becomes text on your own device.</span></a></li>
+        <li><a href="#handover"><b>One chat, any agent</b><span>Switch mid-task and keep the context.</span></a></li>
+        <li><a href="#chains"><b>Work that outlasts limits</b><span>Queued jobs wait, or change agent.</span></a></li>
+        <li><a href="#computers"><b>PC, Deck and phone</b><span>Pick up your chats where you left them.</span></a></li>
+      </ul>
+    </section>
 
+    <section id="deck" class="section wrap">
+      <div class="head">
+        <h2>From an idea on the couch to a game you can play</h2>
+        <p>The full app runs in the Steam Deck's Desktop Mode. With voice input and Godot connected, you can describe a game, have an agent build it and try it on the same device. Apps and websites work the same way.</p>
+      </div>
+      <div class="deck">
+        <figure class="media" data-slot="deck-voice">
+        <div class="media-frame"><b>Photo coming soon</b><span>AgenticDeck on a Steam Deck, with voice input recording</span></div>
+      </figure>
+        <ol class="steps">
+          <li><h3>Connect Godot</h3><p>Install Godot 4, from Steam if you like. One click finds it and connects it to your agents.</p></li>
+          <li><h3>Hold the mic and talk</h3><p>&ldquo;Make a platformer where the player can swap gravity.&rdquo; Read the text, fix it if needed, then press Send.</p></li>
+          <li><h3>Let an agent build it</h3><p>It creates the scenes and scripts, runs the project and reads the errors.</p></li>
+          <li><h3>Play, then ask for more</h3><p>&ldquo;The jump feels heavy.&rdquo; Keep talking until it feels right, or undo the last turn.</p></li>
+        </ol>
+      </div>
+      <p class="after">Voice input uses whisper.cpp on your device, so recordings aren't sent to a cloud service. On the Deck it runs on the CPU, so start with a small voice model.</p>
+    </section>
+
+    <section id="handover" class="section wrap">
+      <div class="head">
+        <h2>Switch agents without starting the chat over</h2>
+        <p>The next agent gets the conversation, the branch, the changed files and recent commits. Use a local model for the small jobs and a cloud agent for the hard ones.</p>
+      </div>
       <figure class="demo-figure">
         <div class="demo">
           <div class="agents" role="group" aria-label="Hand the chat over to">
@@ -71,7 +105,6 @@
             <button type="button" data-agent aria-pressed="true"><b>Claude Code</b></button>
             <button type="button" data-agent aria-pressed="false"><b>Codex</b></button>
             <button type="button" data-agent aria-pressed="false"><b>Antigravity</b></button>
-            <button type="button" data-agent aria-pressed="false"><b>Gemini</b></button>
           </div>
           <div class="chat">
             <p class="msg msg-user">The CSV import drops rows with quoted commas. Find out why and fix it.</p>
@@ -101,7 +134,7 @@
     <section id="chains" class="section wrap">
       <div class="head">
         <h2>Queue the work, then go to bed</h2>
-        <p>A job chain runs a list of prompts in order, each in its own new chat with its own agent, model and effort. The next job starts only when the last one says it is done.</p>
+        <p>A job chain runs a list of prompts, each in its own new chat with its own agent, model and effort. A job starts only when the ones it depends on are done.</p>
       </div>
 
       <div class="chain-box">
@@ -126,14 +159,25 @@
           <li><b>Update the docs</b><span>Local model</span><em>Done 00:46</em></li>
         </ol>
       </div>
-      <p class="after">If a job is blocked, fails or can't push, the chain pauses there and tells you why. Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. AgenticDeck has to stay open while a chain runs.</p>
+
+      <div class="parallel">
+        <div>
+          <h3>Independent jobs run side by side</h3>
+          <p>Each one works in its own git worktree, and AgenticDeck merges the results. If two jobs clash, the chain pauses and keeps both versions. Parallel jobs need Always push turned on.</p>
+        </div>
+        <div class="graph" role="img" aria-label="Diagram: job 1 runs first, jobs 2 and 3 run at the same time, then job 4 runs after both.">
+          <span>1. Game rules</span>
+          <div><span>2. Level design</span><span>3. Menus</span></div>
+          <span>4. Playtest</span>
+        </div>
+      </div>
+      <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a chain runs.</p>
     </section>
 
     <section id="quota" class="section wrap split">
       <div>
         <h2>See what's left before you start</h2>
         <p>The usage meter sits below the message box and shows your Claude Code, Antigravity and Codex plan usage, with reset times. Every chat also counts its tokens, and its cost when the agent reports one.</p>
-        <p class="fine">Gemini CLI doesn't report plan usage, so Gemini chats show tokens only.</p>
       </div>
       <div class="meter" role="img" aria-label="Illustration of the usage meter: Claude Code at 62 percent of its 5-hour window and 31 percent of its weekly window, Antigravity at 45 percent, Codex at 18 percent.">
         <div><b>Claude Code</b><span>5-hour</span><i style="--v:62%"></i><span>62%</span></div>
@@ -146,7 +190,7 @@
     <section id="local" class="section wrap">
       <div class="head">
         <h2>Local models, with the engine included</h2>
-        <p>AgenticDeck downloads and runs llama.cpp for you. Pick a model in a chat and it loads by itself. The model runs on your own computer, with no quota to watch.</p>
+        <p>AgenticDeck downloads and runs llama.cpp for you. Pick a model in a chat and it loads by itself. It runs on your own computer, with no quota to watch.</p>
       </div>
       <dl class="facts">
         <div><dt>Runs on</dt><dd>NVIDIA cards with CUDA, other GPUs with Vulkan, or the CPU alone.</dd></div>
@@ -186,28 +230,125 @@
       </div>
     </section>
 
-    <section id="tools" class="section wrap">
-      <h2>Set up once, for every agent</h2>
-      <div class="rows">
-        <div><h3>Blender and Godot</h3><p>One click installs the MCP server and registers it with AgenticDeck and your CLIs. Agents can then work in Blender, or create Godot scenes, run the project and read its errors.</p></div>
-        <div><h3>Voice input</h3><p>Click the mic or hold it to talk. whisper.cpp turns speech into text on your computer, and nothing is sent until you press Send. The mic works in the desktop app, not over the phone remote.</p></div>
-        <div><h3>Project rulesets</h3><p>Write your working rules once and sync them into each repo's <code>AGENTS.md</code>. The agent compares first and waits for your approval, and a dot marks repos that are out of date.</p></div>
+    <section id="gallery" class="section wrap">
+      <h2>A look inside</h2>
+      <div class="gallery">
+        <figure class="media" data-slot="job-chain">
+        <div class="media-frame"><b>Video coming soon</b><span>A chain running two jobs in parallel, then merging them</span></div>
+      </figure>
+        <figure class="media" data-slot="godot">
+        <div class="media-frame"><b>Screenshot coming soon</b><span>An agent building a scene in Godot</span></div>
+      </figure>
+        <figure class="media" data-slot="chat">
+        <div class="media-frame"><b>Screenshot coming soon</b><span>A finished turn with its plan and changed files</span></div>
+      </figure>
+        <figure class="media" data-slot="review">
+        <div class="media-frame"><b>Screenshot coming soon</b><span>Accepting and rejecting changes piece by piece</span></div>
+      </figure>
+        <figure class="media" data-slot="activity">
+        <div class="media-frame"><b>Screenshot coming soon</b><span>Every running chat on the activity board</span></div>
+      </figure>
+        <figure class="media" data-slot="phone">
+        <div class="media-frame"><b>Screenshot coming soon</b><span>The same chat on a phone</span></div>
+      </figure>
       </div>
     </section>
 
-    <section id="more" class="section-more">
+    <section id="features" class="section-more">
       <div class="wrap">
-        <h2>Also in the app</h2>
-        <dl class="more">
-          <div><dt>Undo and review</dt><dd>A git checkpoint for each turn. Undo it all, or accept and reject changes piece by piece.</dd></div>
-          <div><dt>Parallel chats</dt><dd>Give a chat its own branch in a separate git worktree.</dd></div>
-          <div><dt>Code review</dt><dd>A read-only review of a branch, pull request or turn. Click a finding to open the diff, or post it to the PR.</dd></div>
-          <div><dt>Browser testing</dt><dd>One-click Playwright setup, and a button that has an agent try out your running dev server.</dd></div>
-          <div><dt>Schedules</dt><dd>Start a prompt or a job chain once, daily, on weekdays or every few hours while the app is open.</dd></div>
-          <div><dt>Code diagnostics</dt><dd>Local models see errors from your installed language server right after they edit a file.</dd></div>
-          <div><dt>Search by meaning</dt><dd>An optional index lets local models find code by what it does. It runs on your CPU.</dd></div>
-          <div><dt>Subagents, skills and hooks</dt><dd>Local models can delegate a task, load your skills and run the hook scripts you trust.</dd></div>
-        </dl>
+        <h2>Everything in AgenticDeck</h2>
+        <div class="features">
+          <section>
+            <h3>Agents and chats</h3>
+            <dl>
+              <div><dt>Four kinds of agent</dt><dd>Claude Code, Codex, Antigravity and local models, with a model picker for each.</dd></div>
+              <div><dt>Agent handover</dt><dd>Switch agents mid-chat, or write a handover prompt you can edit first.</dd></div>
+              <div><dt>Import CLI history</dt><dd>Find your existing Claude Code, Codex and Antigravity sessions and carry them on as chats.</dd></div>
+              <div><dt>Continue in terminal</dt><dd>Open a cloud agent's chat in its own CLI, then bring the new messages back.</dd></div>
+              <div><dt>Clear failures</dt><dd>A failed turn says what went wrong and offers Retry.</dd></div>
+              <div><dt>Sign-in and CLI updates</dt><dd>Sign in to the CLIs from the app and hear about new versions. You decide when to update.</dd></div>
+              <div><dt>Side questions</dt><dd><code>/btw</code> asks something without disturbing the main task.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Automation</h3>
+            <dl>
+              <div><dt>Job chains</dt><dd>Run a list of prompts, each in a new chat with its own agent, model and effort.</dd></div>
+              <div><dt>Parallel jobs</dt><dd>Independent jobs run side by side in separate git worktrees and merge back.</dd></div>
+              <div><dt>Usage-limit handling</dt><dd>Wait for the reset, or let up to three backup agents take over in your order.</dd></div>
+              <div><dt>Run as chain</dt><dd>Turn an agent's plan into a chain straight from its reply.</dd></div>
+              <div><dt>Schedules</dt><dd>Start a prompt or chain once, daily, on weekdays or every few hours while the app is open.</dd></div>
+              <div><dt>Message queue</dt><dd>Line up a message for when another chat finishes in the same folder.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Writing prompts</h3>
+            <dl>
+              <div><dt>Voice input</dt><dd>Click, hold or press Ctrl+Shift+M to dictate. It can also translate your speech to English.</dd></div>
+              <div><dt>Attachments</dt><dd>Drag, drop or paste images and files.</dd></div>
+              <div><dt>@ mentions</dt><dd>Point at files, folders, the current diff or a running process's logs.</dd></div>
+              <div><dt>Slash commands</dt><dd>Change model or effort, compact, clear or undo, and use your CLI's own skills.</dd></div>
+              <div><dt>Saved prompts</dt><dd>Keep reusable prompts in the repo and run them from the <code>/</code> menu.</dd></div>
+              <div><dt>Shared drafts</dt><dd>Unsent text follows you between the PC and your phone.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Local models</h3>
+            <dl>
+              <div><dt>Built-in engine</dt><dd>llama.cpp on CUDA, Vulkan or the CPU, installed from the app.</dd></div>
+              <div><dt>Model downloads</dt><dd>Get GGUF models from Hugging Face, or use the ones LM Studio already has.</dd></div>
+              <div><dt>Other servers</dt><dd>LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.</dd></div>
+              <div><dt>Repo map</dt><dd>A compact outline of your project, so small models search less.</dd></div>
+              <div><dt>Search by meaning</dt><dd>An optional index finds code by what it does.</dd></div>
+              <div><dt>Code diagnostics</dt><dd>Errors from your language server go back to the model after each edit.</dd></div>
+              <div><dt>Subagents, skills and hooks</dt><dd>Delegate a task, load skills and run hook scripts you trust.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Git and code review</h3>
+            <dl>
+              <div><dt>Undo a turn</dt><dd>Every turn gets a git checkpoint.</dd></div>
+              <div><dt>Accept or reject</dt><dd>Go through changes file by file, or piece by piece.</dd></div>
+              <div><dt>AI code review</dt><dd>A read-only review of a branch, pull request or turn, with findings you can post to the PR.</dd></div>
+              <div><dt>Always push</dt><dd>Pull before each turn, then commit and push to a work branch, never to <code>main</code>.</dd></div>
+              <div><dt>Worktree chats</dt><dd>Give a chat its own branch and folder.</dd></div>
+              <div><dt>File tracking</dt><dd>Chats sharing a folder don't commit each other's work.</dd></div>
+              <div><dt>GitHub tools</dt><dd>Sign in, pick a repo and branch, and open pull requests.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Games, apps and testing</h3>
+            <dl>
+              <div><dt>Godot</dt><dd>One-click setup lets agents create scenes, run the project and read its errors.</dd></div>
+              <div><dt>Blender</dt><dd>One-click setup lets agents work in your open Blender.</dd></div>
+              <div><dt>Browser testing</dt><dd>One-click Playwright setup, plus a button that sends an agent to try your running site.</dd></div>
+              <div><dt>Dev servers and preview</dt><dd>Start your project, watch its logs and preview it in the app.</dd></div>
+              <div><dt>MCP servers</dt><dd>Add your own, or import the ones you set up for Claude.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Keeping track</h3>
+            <dl>
+              <div><dt>Usage meter</dt><dd>5-hour and weekly plan limits with reset times.</dd></div>
+              <div><dt>Tokens and cost</dt><dd>Counted per turn and per chat. Cost shows when the agent reports it.</dd></div>
+              <div><dt>Live plan</dt><dd>The agent's checklist updates above the message box.</dd></div>
+              <div><dt>Activity board</dt><dd>Every running chat in one place, including those waiting for you.</dd></div>
+              <div><dt>Notifications</dt><dd>A bell in the app and a taskbar alert when an agent needs you.</dd></div>
+              <div><dt>Organised sidebar</dt><dd>Chats grouped by project. Drag to reorder, with back and forward buttons.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h3>Your devices and rules</h3>
+            <dl>
+              <div><dt>Encrypted chat sync</dt><dd>Move chats between computers through your own GitHub repository.</dd></div>
+              <div><dt>Phone remote</dt><dd>Use the app from your phone on your home network. Off until you turn it on.</dd></div>
+              <div><dt>Portable</dt><dd>One file, with your data saved next to it.</dd></div>
+              <div><dt>Approvals</dt><dd>Choose how much agents may do alone. Allow or deny commands and paths per folder.</dd></div>
+              <div><dt>Project rulesets</dt><dd>Write your working rules once and sync them into every repo.</dd></div>
+              <div><dt>Custom instructions</dt><dd>System prompt presets for the app, and separate settings for each chat.</dd></div>
+            </dl>
+          </section>
+        </div>
       </div>
     </section>
 
@@ -241,7 +382,7 @@
           <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
         </div>
       </div>
-      <p class="fine">Cloud agents need their own CLI installed and your own account. Check your file against <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+      <p class="fine">Cloud agents need their own CLI installed and your own account. <span data-checksum>Check your file against <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</span></p>
     </section>
   </main>
 
