@@ -22,7 +22,7 @@
 
 ---
 
-**Build a game on your Steam Deck by talking to it.** AgenticDeck puts Claude Code, Codex, Antigravity and local models in one desktop app. Say or type what you want, and when one agent hits its limit, another carries on in the same chat.
+**Build an app on Linux by talking to it.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
 
 > Screenshots and videos are coming soon.
 
@@ -33,12 +33,12 @@
 - **One chat, any agent.** Hand a chat over mid-task. The next agent gets the conversation, the branch, the changed files and recent commits.
 - **Work that outlasts usage limits.** Job chains run a list of prompts, side by side where they can. At a limit they wait for the reset or let another agent take over.
 - **PC, Deck and phone.** Encrypted chat sync goes through your own GitHub repository, and your phone connects over your home network.
-- **Local models, engine included.** AgenticDeck downloads and runs llama.cpp for you.
+- **Local models, ready out of the box.** Pick a model and go—AgenticDeck downloads both the local model and the llama.cpp engine for you and runs them natively, with no third-party app required.
 
 ## Everything in AgenticDeck
 
 ### Agents and chats
-- **Four kinds of agent:** Claude Code, Codex, Antigravity and local models, with a model picker for each.
+- **Four kinds of agent:** Local models, Claude Code, Codex and Antigravity, with a model picker for each.
 - **Agent handover:** Switch agents mid-chat, or write a handover prompt you can edit first.
 - **Import CLI history:** Find your existing Claude Code, Codex and Antigravity sessions and carry them on as chats.
 - **Continue in terminal:** Open a cloud agent's chat in its own CLI, then bring the new messages back.
@@ -63,7 +63,7 @@
 - **Shared drafts:** Unsent text follows you between the PC and your phone.
 
 ### Local models
-- **Built-in engine:** llama.cpp on CUDA, Vulkan or the CPU, installed from the app.
+- **Built-in engine:** Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.
 - **Model downloads:** Get GGUF models from Hugging Face, or use the ones LM Studio already has.
 - **Other servers:** LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.
 - **Repo map:** A compact outline of your project, so small models search less.

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgenticDeck – local-first agentic coding studio</title>
-  <meta name="description" content="Build games and apps by voice or text, on a PC or a Steam Deck. Claude Code, Codex, Antigravity and local models share one chat, and job chains keep working past usage limits.">
+  <meta name="description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively with no third-party app required, alongside Claude Code, Codex and Antigravity in one chat.">
   <meta name="theme-color" content="#101217">
   <link rel="canonical" href="https://agenticdeck.github.io/agenticdeck/">
   <link rel="icon" type="image/png" href="assets/logo.png">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgenticDeck">
   <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta property="og:description" content="Build games and apps by voice or text, on a PC or a Steam Deck, with Claude Code, Codex, Antigravity and local models in one chat.">
+  <meta property="og:description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively—no third-party app required—alongside Claude Code, Codex and Antigravity in one chat.">
   <meta property="og:url" content="https://agenticdeck.github.io/agenticdeck/">
   <meta property="og:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta name="twitter:description" content="Build games and apps by voice or text, on a PC or a Steam Deck, with Claude Code, Codex, Antigravity and local models in one chat.">
+  <meta name="twitter:description" content="Build apps and games by voice or text on Linux, Windows or Steam Deck. Local models download and run natively—no third-party app required—alongside Claude Code, Codex and Antigravity in one chat.">
   <meta name="twitter:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
 
@@ -43,6 +43,7 @@
         <a href="#deck">Steam Deck</a>
         <a href="#handover">Handover</a>
         <a href="#chains">Job chains</a>
+        <a href="#local">Local models</a>
         <a href="#features">All features</a>
         <a href="https://github.com/agenticdeck/agenticdeck">GitHub</a>
         <a class="nav-download" href="#download">Download</a>
@@ -53,9 +54,9 @@
   <main id="top">
     <section class="hero wrap">
       <div class="hero-copy">
-        <h1>Build a game on your Steam Deck by talking to it.</h1>
+        <h1>Build an app on Linux by talking to it.</h1>
         <div class="hero-side">
-          <p>AgenticDeck puts Claude Code, Codex, Antigravity and local models in one desktop app. Say what you want, and when one agent hits its limit, another carries on in the same chat.</p>
+          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
           <div class="downloads">
             <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
             <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
@@ -189,14 +190,14 @@
 
     <section id="local" class="section wrap">
       <div class="head">
-        <h2>Local models, with the engine included</h2>
-        <p>AgenticDeck downloads and runs llama.cpp for you. Pick a model in a chat and it loads by itself. It runs on your own computer, with no quota to watch.</p>
+        <h2>Local models, downloaded and run natively</h2>
+        <p>No third-party app or external server required. AgenticDeck downloads both the local model and the llama.cpp engine for you—just pick a model in a chat and it loads by itself, with no quota to watch.</p>
       </div>
       <dl class="facts">
-        <div><dt>Runs on</dt><dd>NVIDIA cards with CUDA, other GPUs with Vulkan, or the CPU alone.</dd></div>
-        <div><dt>Get models</dt><dd>Download GGUF files from Hugging Face inside the app. Models you already have in LM Studio show up too.</dd></div>
+        <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
+        <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, other GPUs with Vulkan, or the CPU alone.</dd></div>
         <div><dt>Fits your GPU</dt><dd>GPU layers are set automatically. If a model runs out of memory, it reloads with a smaller context.</dd></div>
-        <div><dt>Your own server</dt><dd>Prefer LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint instead.</dd></div>
+        <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint if you prefer.</dd></div>
       </dl>
     </section>
 
@@ -261,7 +262,7 @@
           <section>
             <h3>Agents and chats</h3>
             <dl>
-              <div><dt>Four kinds of agent</dt><dd>Claude Code, Codex, Antigravity and local models, with a model picker for each.</dd></div>
+              <div><dt>Four kinds of agent</dt><dd>Local models, Claude Code, Codex and Antigravity, with a model picker for each.</dd></div>
               <div><dt>Agent handover</dt><dd>Switch agents mid-chat, or write a handover prompt you can edit first.</dd></div>
               <div><dt>Import CLI history</dt><dd>Find your existing Claude Code, Codex and Antigravity sessions and carry them on as chats.</dd></div>
               <div><dt>Continue in terminal</dt><dd>Open a cloud agent's chat in its own CLI, then bring the new messages back.</dd></div>
@@ -295,7 +296,7 @@
           <section>
             <h3>Local models</h3>
             <dl>
-              <div><dt>Built-in engine</dt><dd>llama.cpp on CUDA, Vulkan or the CPU, installed from the app.</dd></div>
+              <div><dt>Built-in engine</dt><dd>Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.</dd></div>
               <div><dt>Model downloads</dt><dd>Get GGUF models from Hugging Face, or use the ones LM Studio already has.</dd></div>
               <div><dt>Other servers</dt><dd>LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.</dd></div>
               <div><dt>Repo map</dt><dd>A compact outline of your project, so small models search less.</dd></div>
