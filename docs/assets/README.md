@@ -9,7 +9,7 @@
 
 ## Media still to record
 
-Each slot is a `<figure class="media" data-slot="…">` in `../index.html`. Replace its `.media-frame` with an
+Each slot is a `<figure class="media" data-slot="…">` in `../index.html`. Empty slots (and `#gallery` while all its slots are empty) carry `hidden` so visitors don't see unfinished placeholder boxes. When adding real media, remove `hidden` and replace `.media-frame` with an
 `<img>` (with `alt`, `width`, `height`, `loading="lazy"`) or a
 `<video controls muted loop playsinline preload="none" poster="…">`.
 Media must not show personal names, accounts, folder paths or private repositories.

@@ -64,7 +64,7 @@
           <p class="fine"><span data-release-note>Free, portable single binary—no installer, no telemetry. Tested on Steam Deck and Linux.</span> <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
         </div>
       </div>
-      <figure class="media media-wide" data-slot="hero-video">
+      <figure class="media media-wide" data-slot="hero-video" hidden>
         <div class="media-frame"><b>Video coming soon</b><span>Native local models, agent handover and voice-to-code in one workflow</span></div>
       </figure>
       <ul class="strengths">
@@ -175,7 +175,7 @@
         <p>The single portable AppImage runs in Desktop Mode without touching immutable SteamOS system files. With offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups, you can build apps or games from a Steam Deck, Steam Machine or any Linux box.</p>
       </div>
       <div class="deck">
-        <figure class="media" data-slot="deck-voice">
+        <figure class="media" data-slot="deck-voice" hidden>
         <div class="media-frame"><b>Photo coming soon</b><span>AgenticDeck running on a Steam Deck with local voice input</span></div>
       </figure>
         <ol class="steps">
@@ -231,39 +231,59 @@
       </div>
     </section>
 
-    <section id="privacy" class="section wrap split">
-      <div>
-        <h2>Local-first, zero telemetry, no account</h2>
-        <p>AgenticDeck never phones home. It only talks to the local models, CLIs, GitHub repos and MCP servers you explicitly connect—and never traps your sessions inside a proprietary format.</p>
-        <p><a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read the security details</a></p>
+    <section id="privacy" class="section wrap">
+      <div class="split">
+        <div>
+          <h2>Local-first, zero telemetry, no account</h2>
+          <p>AgenticDeck never phones home. It only talks to the local models, CLIs, GitHub repos and MCP servers you explicitly connect—and never traps your sessions inside a proprietary format.</p>
+          <p><a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read the security details</a></p>
+        </div>
+        <ul class="plain">
+          <li>Chats and settings live in a local SQLite database inside your own portable data folder.</li>
+          <li>Saved tokens are encrypted at rest with AES-256-GCM; synced chats are end-to-end encrypted before pushing.</li>
+          <li>The local daemon binds to <code>127.0.0.1</code> only and rejects cross-origin requests from browsers.</li>
+          <li>The optional LAN phone remote accepts paired devices only; one-time pairing codes expire after 10 minutes.</li>
+        </ul>
       </div>
-      <ul class="plain">
-        <li>Chats and settings live in a local SQLite database inside your own portable data folder.</li>
-        <li>Saved tokens are encrypted at rest with AES-256-GCM; synced chats are end-to-end encrypted before pushing.</li>
-        <li>The local daemon binds to <code>127.0.0.1</code> only and rejects cross-origin requests from browsers.</li>
-        <li>The optional LAN phone remote accepts paired devices only; one-time pairing codes expire after 10 minutes.</li>
-      </ul>
+      <dl class="faq" aria-label="Trust and licensing FAQ">
+        <div>
+          <dt>Why is AgenticDeck closed-source freeware?</dt>
+          <dd>The project is young and changing fast, so the source repo is private for now. The binaries are free to use, built directly by GitHub Actions CI from the private repository, and published with <code>SHA256SUMS.txt</code> checksums.</dd>
+        </div>
+        <div>
+          <dt>How do I know it isn't phoning home or stealing keys?</dt>
+          <dd>There is no telemetry, no analytics and no AgenticDeck account or server. The local daemon listens on <code>127.0.0.1</code> only, tokens are encrypted at rest with AES-256-GCM, and you can inspect outbound traffic yourself—it only reaches providers, Hugging Face or GitHub repos you configure.</dd>
+        </div>
+        <div>
+          <dt>Am I locked into AgenticDeck if I stop using it?</dt>
+          <dd>No. Your code stays in plain git repositories on disk, cloud-agent chats can jump back into their native CLI anytime via <strong>Continue in terminal</strong>, and local models are standard GGUF files.</dd>
+        </div>
+        <div>
+          <dt>What's the catch—is it actually free?</dt>
+          <dd>The app itself is freeware. Local models run on your own hardware at zero cost; cloud agents (Claude Code, Codex, Antigravity) use your own existing CLI install and plan.</dd>
+        </div>
+      </dl>
     </section>
 
-    <section id="gallery" class="section wrap">
+    <section id="gallery" class="section wrap" hidden>
       <h2>A look inside</h2>
       <div class="gallery">
-        <figure class="media" data-slot="job-chain">
+        <figure class="media" data-slot="job-chain" hidden>
         <div class="media-frame"><b>Video coming soon</b><span>A chain running two jobs in parallel, then merging them</span></div>
       </figure>
-        <figure class="media" data-slot="godot">
+        <figure class="media" data-slot="godot" hidden>
         <div class="media-frame"><b>Screenshot coming soon</b><span>An agent building a scene in Godot</span></div>
       </figure>
-        <figure class="media" data-slot="chat">
+        <figure class="media" data-slot="chat" hidden>
         <div class="media-frame"><b>Screenshot coming soon</b><span>A finished turn with its plan and changed files</span></div>
       </figure>
-        <figure class="media" data-slot="review">
+        <figure class="media" data-slot="review" hidden>
         <div class="media-frame"><b>Screenshot coming soon</b><span>Accepting and rejecting changes piece by piece</span></div>
       </figure>
-        <figure class="media" data-slot="activity">
+        <figure class="media" data-slot="activity" hidden>
         <div class="media-frame"><b>Screenshot coming soon</b><span>Every running chat on the activity board</span></div>
       </figure>
-        <figure class="media" data-slot="phone">
+        <figure class="media" data-slot="phone" hidden>
         <div class="media-frame"><b>Screenshot coming soon</b><span>The same chat on a phone</span></div>
       </figure>
       </div>
