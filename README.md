@@ -66,6 +66,10 @@
 ### Local models
 - **Built-in engine:** Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.
 - **Model downloads:** Get GGUF models from Hugging Face, or use the ones LM Studio already has.
+- **Models bigger than your VRAM:** Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM: automatic with CUDA, optional with Vulkan.
+- **Fit hints:** See which models fit in your GPU, which will lean on RAM and which will be slow, before you load them.
+- **Speculative decoding:** Optional per model, with no separate draft model. Compare the speeds on your own machine and apply the fastest.
+- **Measured speed:** Each reply shows how fast the model read and wrote, in tokens per second.
 - **Other servers:** LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.
 - **Repo map:** A compact outline of your project, so small models search less.
 - **Search by meaning:** An optional index finds code by what it does.

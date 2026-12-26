@@ -122,6 +122,8 @@
         <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
         <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. GPU layers are set automatically, with OOM context fallback.</dd></div>
         <div><dt>Built for real codebases</dt><dd>Compact repo maps, optional semantic search, LSP error feedback after every edit, repeat-loop protection, subagents and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
+        <div><dt>Bigger than your VRAM</dt><dd>Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM—automatic with CUDA, optional with Vulkan. Fit hints show what your machine can handle.</dd></div>
+        <div><dt>Speed you can check</dt><dd>See tokens per second on every reply. Turn on speculative decoding without a separate draft model, and compare the options on your own machine.</dd></div>
         <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint whenever you prefer.</dd></div>
       </dl>
     </section>
@@ -333,6 +335,10 @@
             <dl>
               <div><dt>Built-in engine</dt><dd>Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.</dd></div>
               <div><dt>Model downloads</dt><dd>Get GGUF models from Hugging Face, or use the ones LM Studio already has.</dd></div>
+              <div><dt>Models bigger than your VRAM</dt><dd>Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM: automatic with CUDA, optional with Vulkan.</dd></div>
+              <div><dt>Fit hints</dt><dd>See which models fit in your GPU, which will lean on RAM and which will be slow, before you load them.</dd></div>
+              <div><dt>Speculative decoding</dt><dd>Optional per model, with no separate draft model. Compare the speeds on your own machine and apply the fastest.</dd></div>
+              <div><dt>Measured speed</dt><dd>Each reply shows how fast the model read and wrote, in tokens per second.</dd></div>
               <div><dt>Other servers</dt><dd>LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.</dd></div>
               <div><dt>Repo map</dt><dd>A compact outline of your project, so small models search less.</dd></div>
               <div><dt>Search by meaning</dt><dd>An optional index finds code by what it does.</dd></div>
