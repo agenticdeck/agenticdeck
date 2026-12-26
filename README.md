@@ -123,7 +123,7 @@ On the Steam Deck, do this in Desktop Mode.
 ## FAQ
 
 **Why is the source private?**
-AgenticDeck is young and changing fast. For now it is published as closed-source freeware; the binaries are built by CI from the private repository and published with checksums.
+AgenticDeck is young and changing fast. For now it is published as closed-source freeware, with the intention to make it open source in the future; the binaries are built by CI from the private repository and published with checksums.
 
 **Is there telemetry?**
 No. AgenticDeck sends nothing to us. Network traffic only goes to the providers, CLIs and services you connect yourself (model APIs, Hugging Face, GitHub, etc.).
