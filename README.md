@@ -45,6 +45,7 @@
 - **Clear failures:** A failed turn says what went wrong and offers Retry.
 - **Sign-in and CLI updates:** Sign in to the CLIs from the app and hear about new versions. You decide when to update.
 - **Side questions:** `/btw` asks something without disturbing the main task.
+- **Plan first:** Keep a chat read-only while the agent asks clarifying questions and proposes a plan, then approve it to start building.
 
 ### Automation
 - **Job chains:** Run a list of prompts, each in a new chat with its own agent, model and effort.
@@ -70,11 +71,12 @@
 - **Search by meaning:** An optional index finds code by what it does.
 - **Code diagnostics:** Errors from your language server go back to the model after each edit.
 - **Subagents, skills and hooks:** Delegate a task, load skills and run hook scripts you trust.
+- **Repeat-loop guard:** Detects when a local model repeats the same call with the same result and prompts a new approach or stops the turn.
 
 ### Git and code review
 - **Undo a turn:** Every turn gets a git checkpoint.
 - **Accept or reject:** Go through changes file by file, or piece by piece.
-- **AI code review:** A read-only review of a branch, pull request or turn, with findings you can post to the PR.
+- **AI code review:** A read-only review of a branch, pull request or turn checked against what you asked for, with PR comments and an optional fix-and-re-review loop.
 - **Always push:** Pull before each turn, then commit and push to a work branch, never to `main`.
 - **Worktree chats:** Give a chat its own branch and folder.
 - **File tracking:** Chats sharing a folder don't commit each other's work.
@@ -82,6 +84,7 @@
 
 ### Games, apps and testing
 - **Godot:** One-click setup lets agents create scenes, run the project and read its errors.
+- **Godot visual check:** Capture a short frame sequence from your running game so an agent can spot flicker, lighting or animation bugs.
 - **Blender:** One-click setup lets agents work in your open Blender.
 - **Browser testing:** One-click Playwright setup, plus a button that sends an agent to try your running site.
 - **Dev servers and preview:** Start your project, watch its logs and preview it in the app.

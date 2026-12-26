@@ -121,7 +121,7 @@
       <dl class="facts">
         <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
         <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. GPU layers are set automatically, with OOM context fallback.</dd></div>
-        <div><dt>Built for real codebases</dt><dd>Compact repo maps, optional semantic search, LSP error feedback after every edit, subagents and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
+        <div><dt>Built for real codebases</dt><dd>Compact repo maps, optional semantic search, LSP error feedback after every edit, repeat-loop protection, subagents and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
         <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint whenever you prefer.</dd></div>
       </dl>
     </section>
@@ -303,6 +303,7 @@
               <div><dt>Clear failures</dt><dd>A failed turn says what went wrong and offers Retry.</dd></div>
               <div><dt>Sign-in and CLI updates</dt><dd>Sign in to the CLIs from the app and hear about new versions. You decide when to update.</dd></div>
               <div><dt>Side questions</dt><dd><code>/btw</code> asks something without disturbing the main task.</dd></div>
+              <div><dt>Plan first</dt><dd>Keep a chat read-only while the agent asks clarifying questions and proposes a plan, then approve it to start building.</dd></div>
             </dl>
           </section>
           <section>
@@ -337,6 +338,7 @@
               <div><dt>Search by meaning</dt><dd>An optional index finds code by what it does.</dd></div>
               <div><dt>Code diagnostics</dt><dd>Errors from your language server go back to the model after each edit.</dd></div>
               <div><dt>Subagents, skills and hooks</dt><dd>Delegate a task, load skills and run hook scripts you trust.</dd></div>
+              <div><dt>Repeat-loop guard</dt><dd>Detects when a local model repeats the same call with the same result and prompts a new approach or stops the turn.</dd></div>
             </dl>
           </section>
           <section>
@@ -344,7 +346,7 @@
             <dl>
               <div><dt>Undo a turn</dt><dd>Every turn gets a git checkpoint.</dd></div>
               <div><dt>Accept or reject</dt><dd>Go through changes file by file, or piece by piece.</dd></div>
-              <div><dt>AI code review</dt><dd>A read-only review of a branch, pull request or turn, with findings you can post to the PR.</dd></div>
+              <div><dt>AI code review</dt><dd>A read-only review of a branch, pull request or turn checked against what you asked for, with PR comments and an optional fix-and-re-review loop.</dd></div>
               <div><dt>Always push</dt><dd>Pull before each turn, then commit and push to a work branch, never to <code>main</code>.</dd></div>
               <div><dt>Worktree chats</dt><dd>Give a chat its own branch and folder.</dd></div>
               <div><dt>File tracking</dt><dd>Chats sharing a folder don't commit each other's work.</dd></div>
@@ -355,6 +357,7 @@
             <h3>Games, apps and testing</h3>
             <dl>
               <div><dt>Godot</dt><dd>One-click setup lets agents create scenes, run the project and read its errors.</dd></div>
+              <div><dt>Godot visual check</dt><dd>Capture a short frame sequence from your running game so an agent can spot flicker, lighting or animation bugs.</dd></div>
               <div><dt>Blender</dt><dd>One-click setup lets agents work in your open Blender.</dd></div>
               <div><dt>Browser testing</dt><dd>One-click Playwright setup, plus a button that sends an agent to try your running site.</dd></div>
               <div><dt>Dev servers and preview</dt><dd>Start your project, watch its logs and preview it in the app.</dd></div>
