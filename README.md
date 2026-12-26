@@ -24,7 +24,7 @@
 
 **Agentic development with efficiency in one app, for Linux and Windows.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
 
-> Screenshots and videos are coming soon.
+> See it in action: [videos and screenshots on the landing page](https://agenticdeck.github.io/agenticdeck/).
 
 ## Why AgenticDeck
 

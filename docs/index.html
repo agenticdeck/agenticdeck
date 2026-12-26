@@ -64,8 +64,9 @@
           <p class="fine"><span data-release-note>Free, portable single binary—no installer, no telemetry. Tested on Steam Deck and Linux.</span> <a id="version-badge" href="https://github.com/agenticdeck/agenticdeck/releases/latest" hidden></a></p>
         </div>
       </div>
-      <figure class="media media-wide" data-slot="hero-video" hidden>
-        <div class="media-frame"><b>Video coming soon</b><span>Native local models, agent handover and voice-to-code in one workflow</span></div>
+      <figure class="media media-wide" data-slot="hero-video">
+        <video controls muted loop playsinline preload="none" width="1920" height="1080" poster="assets/hero-video-poster.jpg" src="assets/hero-video.mp4" aria-label="Silent video with captions: a local model edits a small game, Claude Code takes over in the same chat, then a plan runs as a job chain with two parallel jobs."></video>
+        <figcaption>A local model, a handover and a job chain in 51 seconds. Recorded with demo data.</figcaption>
       </figure>
       <ul class="strengths">
         <li><a href="#local"><b>Native local models</b><span>Downloads GGUFs and llama.cpp—no Ollama or LM Studio needed.</span></a></li>
@@ -118,6 +119,10 @@
         <h2>Local models, downloaded and run natively</h2>
         <p>No third-party app or external server required. AgenticDeck downloads both the local model and the llama.cpp engine for you—just pick a model in a chat and it loads by itself, with real coding tools built in and no quota to watch.</p>
       </div>
+      <figure class="media media-section" data-slot="local-models">
+        <video controls muted loop playsinline preload="none" width="1920" height="1080" poster="assets/local-models-poster.jpg" src="assets/local-models.mp4" aria-label="Silent video: a local model is picked in the top bar, gets a request, then reads and edits the game code."></video>
+        <figcaption>Picking a local model and letting it edit the code. Recorded with demo data.</figcaption>
+      </figure>
       <dl class="facts">
         <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
         <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. GPU layers are set automatically, with OOM context fallback.</dd></div>
@@ -177,9 +182,6 @@
         <p>The single portable AppImage runs in Desktop Mode without touching immutable SteamOS system files. With offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups, you can build apps or games from a Steam Deck, Steam Machine or any Linux box.</p>
       </div>
       <div class="deck">
-        <figure class="media" data-slot="deck-voice" hidden>
-        <div class="media-frame"><b>Photo coming soon</b><span>AgenticDeck running on a Steam Deck with local voice input</span></div>
-      </figure>
         <ol class="steps">
           <li><h3>Drop the AppImage anywhere</h3><p>No installer, no root, no Flatpak sandbox fights. All data lives beside the file.</p></li>
           <li><h3>Hold the mic and talk</h3><p>Dictate tasks locally with whisper.cpp—no cloud audio. Review the transcript, tweak if needed and hit Send.</p></li>
@@ -267,27 +269,34 @@
       </dl>
     </section>
 
-    <section id="gallery" class="section wrap" hidden>
+    <section id="gallery" class="section wrap">
       <h2>A look inside</h2>
+      <p class="fine">Recorded with demo data. Select a screenshot to see it full size.</p>
       <div class="gallery">
-        <figure class="media" data-slot="job-chain" hidden>
-        <div class="media-frame"><b>Video coming soon</b><span>A chain running two jobs in parallel, then merging them</span></div>
-      </figure>
-        <figure class="media" data-slot="godot" hidden>
-        <div class="media-frame"><b>Screenshot coming soon</b><span>An agent building a scene in Godot</span></div>
-      </figure>
-        <figure class="media" data-slot="chat" hidden>
-        <div class="media-frame"><b>Screenshot coming soon</b><span>A finished turn with its plan and changed files</span></div>
-      </figure>
-        <figure class="media" data-slot="review" hidden>
-        <div class="media-frame"><b>Screenshot coming soon</b><span>Accepting and rejecting changes piece by piece</span></div>
-      </figure>
-        <figure class="media" data-slot="activity" hidden>
-        <div class="media-frame"><b>Screenshot coming soon</b><span>Every running chat on the activity board</span></div>
-      </figure>
-        <figure class="media" data-slot="phone" hidden>
-        <div class="media-frame"><b>Screenshot coming soon</b><span>The same chat on a phone</span></div>
-      </figure>
+        <figure class="media" data-slot="job-chain">
+          <video controls muted loop playsinline preload="none" width="1600" height="1000" poster="assets/job-chain-poster.jpg" src="assets/job-chain.mp4" aria-label="Silent video: a reply with three jobs is started as a chain, two jobs run in parallel, and the third runs after both are merged."></video>
+          <figcaption>Two jobs run in parallel, then merge</figcaption>
+        </figure>
+        <figure class="media" data-slot="godot">
+          <a href="assets/godot.png"><img src="assets/godot.png" alt="A chat where the agent rendered a Godot scene: a courier spaceship towing three parcels past a ringed planet, with the changed files in the Git panel." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>An agent building a scene in Godot</figcaption>
+        </figure>
+        <figure class="media" data-slot="chat">
+          <a href="assets/chat.png"><img src="assets/chat.png" alt="A finished chat turn: a summary, the list of changed files and a plan with all four steps ticked." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>A finished turn with its plan and changed files</figcaption>
+        </figure>
+        <figure class="media" data-slot="review">
+          <a href="assets/review.png"><img src="assets/review.png" alt="The Review changes window: a diff with Accept and Reject buttons for each file and each change." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>Accepting and rejecting changes piece by piece</figcaption>
+        </figure>
+        <figure class="media" data-slot="activity">
+          <a href="assets/activity.png"><img src="assets/activity.png" alt="The activity board: four running chats with different agents, one of them waiting for approval." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>Every running chat on the activity board</figcaption>
+        </figure>
+        <figure class="media" data-slot="phone">
+          <a href="assets/phone.png"><img src="assets/phone.png" alt="The same finished chat in the phone layout, with the plan above the message box." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>The same chat on a phone</figcaption>
+        </figure>
       </div>
     </section>
 

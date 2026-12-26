@@ -38,6 +38,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .wrap { width: min(1120px, 100% - 40px); margin-inline: auto; }
 .fine { font-size: 0.9rem; color: var(--text-2); }
+/* Keeps its line before the release is known, so the page below doesn't jump */
+#version-badge { display: block !important; width: fit-content; min-height: 1.6em; }
+#version-badge[hidden] { visibility: hidden; }
 .skip { position: absolute; left: -999px; z-index: 20; background: var(--cream); color: var(--ink); padding: 8px 14px; }
 .skip:focus { left: 8px; top: 8px; }
 
@@ -142,14 +145,11 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .rows > div { display: grid; grid-template-columns: 1fr 2fr; gap: 6px 40px; border-top: 1px solid var(--line); padding: 24px 0; }
 .rows h3 { font-size: 1.25rem; letter-spacing: -0.01em; }
 
-/* Media slots: swap .media-frame for an <img> or <video> (see assets/README.md) */
-.media-frame { aspect-ratio: 16 / 10; display: grid; place-content: center; gap: 4px; padding: 20px; text-align: center; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 14px; }
-.media-frame b { font-weight: 600; }
-.media-frame span { color: var(--text-2); font-size: 0.93rem; text-wrap: balance; }
+/* Screenshots and videos (see assets/README.md) */
 .media img, .media video { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; }
+.media-section { margin-bottom: 40px; }
 .media-wide { margin-top: clamp(36px, 5vw, 60px); }
-.media-wide .media-frame { aspect-ratio: 16 / 9; }
-.gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 32px; }
+.gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 24px; margin-top: 32px; }
 
 /* Strong points under the hero */
 .strengths { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 32px; margin-top: 36px; }
@@ -160,10 +160,8 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .strengths span { color: var(--text-2); font-size: 0.93rem; }
 
 /* Steam Deck */
-.deck { display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 64px; align-items: center; }
-.deck:has(> .media[hidden]) { grid-template-columns: 1fr; }
-.deck:has(> .media[hidden]) .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; }
-.deck:has(> .media[hidden]) .steps li { border-top: 1px solid var(--line); }
+.deck .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; }
+.deck .steps li { border-top: 1px solid var(--line); }
 .steps { list-style: none; counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding: 16px 0 16px 40px; }
 .steps li + li { border-top: 1px solid var(--line); }
@@ -215,8 +213,8 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
 @media (max-width: 900px) {
   .hero-copy, .head, .split { grid-template-columns: 1fr; }
   .columns { grid-template-columns: 1fr; gap: 26px; }
-  .deck, .parallel, .features section { grid-template-columns: 1fr; }
-  .strengths, .gallery { grid-template-columns: 1fr 1fr; }
+  .parallel, .features section { grid-template-columns: 1fr; }
+  .strengths { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 760px) {
   body { font-size: 16px; }
@@ -233,8 +231,8 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
   .chain li { grid-template-columns: 20px 1fr auto; }
   .chain span { grid-column: 2; grid-row: 2; }
   .chain em { grid-column: 3; grid-row: 1; }
-  .facts, .faq, .get, .rows > div { grid-template-columns: 1fr; }
-  .deck:has(> .media[hidden]) .steps { grid-template-columns: 1fr; }
+  .gallery, .facts, .faq, .get, .rows > div { grid-template-columns: 1fr; }
+  .deck .steps { grid-template-columns: 1fr; }
   .meter { padding: 18px 16px; }
   .meter div { grid-template-columns: 92px 52px 1fr 38px; gap: 8px; }
   .route { grid-template-columns: 1fr; }
@@ -243,7 +241,7 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
   .lane::before { display: none; }
 }
 @media (max-width: 480px) {
-  .strengths, .gallery, .features dl { grid-template-columns: 1fr; }
+  .strengths, .features dl { grid-template-columns: 1fr; }
   .graph { gap: 16px; font-size: 0.85rem; }
   .graph div span::before, .graph div span::after { width: 16px; }
   .downloads .btn { width: 100%; text-align: center; }
