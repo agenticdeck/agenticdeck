@@ -1,0 +1,23 @@
+{
+  "name": "@local-code/desktop",
+  "version": "0.13.0",
+  "private": true,
+  "author": "AgenticDeck",
+  "description": "Native desktop GUI for AgenticDeck – local-first agentic coding studio (Windows portable .exe and Linux / Steam Deck AppImage)",
+  "license": "AGPL-3.0-or-later",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node scripts/prepare-desktop.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "pnpm build && electron .",
+    "pack:linux": "pnpm build && electron-builder --linux AppImage --config electron-builder.yml",
+    "pack:win": "pnpm build && node scripts/pack-win.mjs"
+  },
+  "devDependencies": {
+    "@local-code/core": "workspace:*",
+    "@local-code/daemon": "workspace:*",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0"
+  }
+}

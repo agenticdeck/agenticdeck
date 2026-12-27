@@ -2,33 +2,94 @@
 
 This document describes how AgenticDeck – local-first agentic coding studio protects your data. Every point below is checked against the application source.
 
-## Zero telemetry, local storage
-- AgenticDeck has no telemetry and no analytics. It only talks to the providers, CLIs and services you connect yourself.
-- Chats and settings are stored locally in a SQLite database (`state.db`) inside the data folder: `local_code_data/` next to the portable exe/AppImage, or `~/.local_code`.
+## Trust model
+- AgenticDeck runs on your computer and can run commands there. Whoever can use its local API can do what you can do.
+- The daemon listens on `127.0.0.1` only. It has no login of its own: programs already running on the computer are trusted, web pages and other computers are not.
+- Agents act with your user rights. [Approval modes](#approval-modes) and permission rules limit what they do without asking; they are not an operating system sandbox. Open only repositories you trust.
 
-## Stored credentials
-- Tokens (e.g. GitHub) are kept in `credentials.enc.json`, encrypted with **AES-256-GCM** (random 12-byte IV per write, authentication tag checked on read).
-- The 256-bit key is generated randomly on first use and stored as a separate file in the data folder (written with `0600` permissions where the OS supports it). Protect the data folder as you would a password store.
+## Approval modes
+Each chat has an approval mode. What it means depends on the agent, because Codex and Antigravity can't ask you anything while AgenticDeck runs them:
 
-## Encrypted Chat Sync
-- Chat Sync encrypts every chat file and the manifest with **AES-256-GCM**; the key is derived from your passphrase with **scrypt** (default N = 2^15).
-- File layout: magic `LCS1`, format version, scrypt parameters, 16-byte salt, 12-byte nonce, ciphertext of the gzipped data, 16-byte auth tag. The header is authenticated as GCM additional data, so tampering makes decryption fail.
-- Encrypted files are written to the `localcode-chats` branch of your own repository using git plumbing (`hash-object`, `commit-tree`), without touching your working tree or other branches. Your passphrase never leaves your computer.
+| Mode | Local models, Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| **Ask** | Asks in the chat before editing files or running commands | Read-only sandbox | Edits and commands that aren't already approved are denied |
+| **Auto-Edit** | Edits files, asks before running commands | Codex's workspace sandbox: edits and commands in the folder | Edits files; commands that aren't already approved are denied |
+| **Auto-All** | Never asks | No sandbox, never asks | Never asks |
 
-## Daemon origin protection
-- The local daemon listens on `127.0.0.1` only.
-- HTTP and WebSocket requests pass `isAllowedOrigin`: requests with no Origin (CLI, Electron), the daemon's own origin and localhost origins are accepted; browser requests from any other website are rejected, so a web page cannot drive the daemon.
+**Auto-All removes the safety checks.** Claude Code and Antigravity are started with `--dangerously-skip-permissions`, and Codex with `--dangerously-bypass-approvals-and-sandbox`. The agent can then run any command your user account can, also outside the project folder.
 
-## LAN Phone Remote
-- Off by default. When enabled, a separate LAN listener is opened and **every request needs a paired device**; the local 127.0.0.1 listener never goes through it.
-- Pairing codes are random, valid for **10 minutes**, **single use**, compared in constant time, and discarded after **5 wrong attempts**.
-- A successful pairing gives the device a random 256-bit token; only its SHA-256 hash is stored. Paired devices can be revoked from the PC.
+**Defaults**
+- A new chat starts in **Ask**. If you start it while another chat is open, it copies that chat's mode.
+- **Job chains and schedules start in Auto-All**, so that they don't stop to wait for an approval while you are away. This is also the case when the chat you start them from is in Ask.
+- The separate git worktrees of parallel jobs keep their file changes apart. They are not a sandbox.
 
-## Electron permission limits
-- `restrictPermissions` replaces Electron's allow-all default: only the microphone (voice input, audio only — no camera or screen capture) and clipboard writes are allowed, and only for the app's own origin. Every other permission and origin is denied.
+**How to change it**
+- **Chat:** the shield menu below the message box.
+- **Job chain:** before you start it, open the settings of a job in the chain window and choose **Ask** or **Auto-Edit**. Each job has its own mode.
+- **Schedule:** choose the mode in the schedule's agent settings.
+
+In Ask, a chain with a local model or Claude Code waits at every approval until you answer it in the job's chat. Codex and Antigravity can't change files in Ask.
+
+**Limits worth knowing**
+- **Allow All (Auto-All)** on an approval card switches the whole chat to Auto-All.
+- Permission settings you made in Claude Code or Antigravity themselves still apply, including looser ones.
+- Per-folder permission rules (Chat settings → Permission rules) work with local models and Claude Code. Their deny rules also apply in Auto-All. Codex and Antigravity don't use them. Command rules compare the text of a command, so they prevent accidents rather than stop a determined program.
+- For code you don't trust, or for unattended Auto-All runs, use a virtual machine, a container or a separate user account.
+
+## No telemetry, local storage
+- There is no telemetry, analytics or AgenticDeck server.
+- AgenticDeck makes these connections without a click:
+  - **Fonts:** the interface loads its fonts from Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`), so Google sees your IP address. Offline, it uses your system's fonts.
+  - **Agent CLI versions:** a check at start and then daily for the CLIs you have installed. You can turn it off under Settings → Agents.
+  - **GitHub:** if you are signed in, in the app or through `gh`, it checks that login with GitHub.
+  - **Claude model list:** read from Anthropic's public documentation about once a day while a Claude Code chat is open, or when you set up a job chain.
+  - **Spell checking:** Electron, which the desktop app is built on, may download a dictionary for your language from Google.
+- Everything else comes from what you use or turn on: agent CLIs, model servers, MCP servers, GitHub, chat sync and downloads. Agent CLIs also make connections of their own, which their vendors document.
+- Chats and settings are stored in a SQLite database inside the data folder: `local_code_data/` next to the portable exe or AppImage, or `~/.local_code`.
+
+## Requests to the local API
+- An `Origin`, when sent, must be exactly the address the request went to. `null`, `file:` and other local ports are refused, over HTTP and WebSocket.
+- `Host` must be `localhost`, `127.0.0.1` or `[::1]` (or the address the daemon was started on), which stops DNS rebinding.
+- API requests that a browser marks as coming from another site are refused, also without an `Origin`.
+- The app can't be shown in a frame.
+
+## Phone remote
+- Off by default. It is a separate listener on the local network, and every page, API call and WebSocket needs a paired device.
+- Pairing codes have 8 characters, last 10 minutes, work once and are dropped after 5 wrong tries.
+- A device gets a random 256-bit token in an `HttpOnly`, `SameSite=Strict` cookie. Only its SHA-256 hash is stored.
+- Revoking a device also closes its open connections.
+- Pairing, device management, token protection and CLI installs can only be changed on the PC.
+- The connection is plain HTTP: use it on a network you trust, or through a VPN such as Tailscale. [Tailscale Serve](README.md#phone-remote-over-tailscale) adds HTTPS.
+
+## Saved tokens
+- GitHub tokens, the OpenAI-compatible API key and the chat sync passphrase are in `credentials.enc.json`, encrypted with AES-256-GCM.
+- In the desktop app the key is protected by the system keychain (Windows DPAPI, macOS Keychain, KWallet or GNOME Keyring). Files from older versions move to it on first use, with a new key.
+- Without a keychain, or when you turn on **Portable data folder**, the key is in `.key` in the same folder. Whoever can read that folder can then open the tokens. Settings → About shows which protection is active.
+- Where the keychain isn't available, protected tokens are neither read nor overwritten. Files from another computer are kept under an `.unreadable-…` name.
+- Agent CLIs (Claude Code, Antigravity, Codex) keep their own logins in their own places. AgenticDeck doesn't copy or store them.
+- To show whether you are signed in, AgenticDeck asks the CLI. For older Claude Code versions without `claude auth status`, it opens `~/.claude/.credentials.json` and only checks whether a login is in it. The content isn't kept, shown or sent.
+- The GitHub CLI (`gh`) is different, because AgenticDeck shares its login. If you haven't signed in to GitHub in the app, it asks `gh` for its token when it needs one. The one-click GitHub setup signs `gh` in with the token you gave AgenticDeck and makes `gh` git's sign-in helper for `github.com`.
+
+## Git
+- The GitHub token reaches git through the environment, and only for `https://github.com`. Other hosts never get it. It is not written to `.git/config` or process arguments. This needs git 2.31 or newer.
+- Branch names, bases and URLs that git would read as options are refused.
+
+## Encrypted chat sync
+- Chats are encrypted on your computer (scrypt, AES-256-GCM) before they are pushed. GitHub sees the number, size and dates of chats, and computer names, not their text.
+
+## Downloads
+- llama.cpp, whisper.cpp and the GitHub CLI are checked against the SHA-256 that GitHub publishes for the release file, and Node.js against its `SHASUMS256.txt`. Without a checksum, or with a different one, nothing is unpacked.
+- Speech models and the search model have fixed SHA-256 hashes in the source. Other Hugging Face models are checked against the hash Hugging Face lists.
+- These checks find damaged or swapped files. They don't protect against a publisher whose own account was taken over.
+- Agent CLIs are installed with their vendors' official install commands over HTTPS, and only after a click.
+
+## Content shown in the app
+- Chat text is shown without raw HTML. Images from the internet appear as links, so showing a reply contacts no other server.
+- Links open in the system browser only for `http`, `https` and `mailto`.
+- File tools of local models refuse paths, and links inside the folder, that lead out of the workspace.
 
 ## Verifying downloads
-Release binaries are **CI-built** by GitHub Actions from a version tag, and each release includes `SHA256SUMS.txt`.
+Release files are built by GitHub Actions from a version tag, and each release includes `SHA256SUMS.txt`.
 
 **Windows (PowerShell):**
 ```powershell
@@ -40,6 +101,11 @@ The hash must match the line for `AgenticDeck-win-x64.exe` (case does not matter
 **Linux / Steam Deck:**
 ```bash
 sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+**Build provenance:** releases built by this repository's release workflow also have a signed attestation, checked with the GitHub CLI:
+```bash
+gh attestation verify <file> --repo agenticdeck/agenticdeck
 ```
 
 ## Reporting a vulnerability

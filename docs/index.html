@@ -190,6 +190,19 @@
         </ol>
       </div>
       <p class="after">Voice input uses whisper.cpp on your device, so recordings never leave your machine. On the Steam Deck it runs on the CPU, so start with a small voice model.</p>
+      <h3 class="after"><strong>Steam Deck real-world notes</strong></h3>
+      <p class="after">Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.</p>
+      <dl class="facts">
+        <div><dt>App memory, idle</dt><dd>326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.</dd></div>
+        <div><dt>Voice input</dt><dd>The Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.</dd></div>
+        <div><dt>1280×800</dt><dd>The start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.</dd></div>
+        <div><dt>Chat model</dt><dd>Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.</dd></div>
+        <div><dt>Gaming Mode (as a Non-Steam Game)</dt><dd>Not tested.</dd></div>
+      </dl>
+      <figure class="media">
+        <img src="assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="1280" height="800" loading="lazy">
+        <figcaption>AgenticDeck 0.12.2 on a Steam Deck in Desktop Mode, in a simulated 1280×800 window with an empty data folder.</figcaption>
+      </figure>
     </section>
 
     <section id="quota" class="section wrap split">
@@ -239,7 +252,7 @@
       <div class="split">
         <div>
           <h2>Local-first, zero telemetry, no account</h2>
-          <p>AgenticDeck never phones home. It only talks to the local models, CLIs, GitHub repos and MCP servers you explicitly connect—and never traps your sessions inside a proprietary format.</p>
+          <p>AgenticDeck has no telemetry. It works with the local models, CLIs, GitHub repos and MCP servers you choose, loads its fonts from Google Fonts, checks daily for new agent CLI versions (you can switch that off)—and never traps your sessions inside a proprietary format.</p>
           <p><a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Read the security details</a></p>
         </div>
         <ul class="plain">
@@ -251,12 +264,36 @@
       </div>
       <dl class="faq" aria-label="Trust and licensing FAQ">
         <div>
-          <dt>Why is AgenticDeck closed-source freeware?</dt>
-          <dd>The project is young and changing fast, so the source repo is private for now, with the intention to make it open source in the future. The binaries are free to use, built directly by GitHub Actions CI from the private repository, and published with <code>SHA256SUMS.txt</code> checksums.</dd>
+          <dt>Is AgenticDeck open source?</dt>
+          <dd>Yes, under <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE">AGPL-3.0-or-later</a>. Anyone can read, change and share the code; modified versions that are distributed or offered over a network must share their source too. Forks use <a href="https://github.com/agenticdeck/agenticdeck/blob/main/TRADEMARKS.md">another name and logo</a>.</dd>
         </div>
         <div>
           <dt>How do I know it isn't phoning home or stealing keys?</dt>
-          <dd>There is no telemetry, no analytics and no AgenticDeck account or server. The local daemon listens on <code>127.0.0.1</code> only, tokens are encrypted at rest with AES-256-GCM, and you can inspect outbound traffic yourself—it only reaches providers, Hugging Face or GitHub repos you configure.</dd>
+          <dd>There is no telemetry, no analytics and no AgenticDeck account or server. You can read the source and watch the traffic yourself, for example with <code>sudo ss -tunp</code> or OpenSnitch on Linux and Resource Monitor on Windows. The <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#no-telemetry-local-storage">security page</a> lists every connection the app makes on its own, such as loading its fonts from Google Fonts.</dd>
+        </div>
+        <div>
+          <dt>What happens with my Claude Code, Codex and Antigravity logins?</dt>
+          <dd>They stay with the CLIs. AgenticDeck runs the CLI’s own login and asks the CLI whether you are signed in; it doesn’t copy or store the login. Only for older Claude Code versions does it open Claude Code’s credentials file, to check whether a login is there.</dd>
+        </div>
+        <div>
+          <dt>Can agents run commands without asking me?</dt>
+          <dd>Yes, if you let them. New chats start in <strong>Ask</strong>, or copy the mode of the chat you have open. Job chains and schedules start in <strong>Auto-All</strong>, which skips the permission checks; you can change that for each job. <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#approval-modes">What each mode does</a>.</dd>
+        </div>
+        <div>
+          <dt>Can I try it offline, without any account?</dt>
+          <dd>Yes, with a local model. Download the engine and a model once under <strong>Settings → Local models</strong>, disconnect from the network and start a chat.</dd>
+        </div>
+        <div>
+          <dt>Does using it put my code under the AGPL?</dt>
+          <dd>No. The license covers AgenticDeck itself, not the projects you work on with it or what the agents write for you.</dd>
+        </div>
+        <div>
+          <dt>Can the license be taken back later?</dt>
+          <dd>Not for a version that is already published. A future version could come under other terms, but every published one stays AGPL and can be forked.</dd>
+        </div>
+        <div>
+          <dt>Why one commit per release, and no code pull requests?</dt>
+          <dd>Development happens in a private repository, and each release is exported to the public one as a single commit with its full source. A pull request merged there would be overwritten by the next release. Bug reports and ideas are welcome in <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>.</dd>
         </div>
         <div>
           <dt>Am I locked into AgenticDeck if I stop using it?</dt>
@@ -264,7 +301,19 @@
         </div>
         <div>
           <dt>What's the catch—is it actually free?</dt>
-          <dd>The app itself is freeware. Local models run on your own hardware at zero cost; cloud agents (Claude Code, Codex, Antigravity) use your own existing CLI install and plan.</dd>
+          <dd>The app is free and open source. Local models run on your own hardware at zero cost; cloud agents (Claude Code, Codex, Antigravity) use your own existing CLI install and plan.</dd>
+        </div>
+        <div>
+          <dt>Why an AppImage and not a Flatpak?</dt>
+          <dd>It is one portable file that keeps its data next to itself, and it runs your own git, shell commands, agent CLIs and downloaded engines directly. A sandboxed Flatpak would have to reach outside for all of that. There is no Flatpak build.</dd>
+        </div>
+        <div>
+          <dt>Is there a macOS version?</dt>
+          <dd>No. Releases cover Windows and Linux only. Some of the code handles macOS, but it isn’t built or tested there, and voice input is unavailable on macOS.</dd>
+        </div>
+        <div>
+          <dt>How does it use Claude Code, Codex and Antigravity?</dt>
+          <dd>It runs the official CLI installed on your computer. You sign in through the CLI’s own login with your own account, and the vendor’s terms and limits apply. AgenticDeck is not affiliated with Anthropic, OpenAI or Google.</dd>
         </div>
       </dl>
     </section>
@@ -413,6 +462,7 @@
           <p>Portable single-file AppImage—make it executable and run it. Nothing touches immutable SteamOS system files; on Steam Deck, run it in Desktop Mode.</p>
           <pre><code>chmod +x AgenticDeck-x86_64.AppImage
 ./AgenticDeck-x86_64.AppImage</code></pre>
+          <p>If <code>libfuse.so.2</code> is missing, add <code>--appimage-extract-and-run</code>. For an app menu entry, see <a href="https://github.com/agenticdeck/agenticdeck#linux--steam-deck">the Gear Lever notes</a>.</p>
           <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
         </div>
         <div>
@@ -422,6 +472,26 @@
         </div>
       </div>
       <p class="fine">Cloud agents need their own CLI installed and your own account. Local models work out of the box. <span data-checksum>Verify your download against <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</span></p>
+      <div class="get source">
+        <div>
+          <h3>Verify a release</h3>
+          <p>Check the file against <code>SHA256SUMS.txt</code>:</p>
+          <pre><code>sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre>
+          <p>On Windows, compare the output of:</p>
+          <pre><code>Get-FileHash .\AgenticDeck-win-x64.exe</code></pre>
+          <p>Releases built by the public repository’s workflow also have signed build provenance:</p>
+          <pre><code>gh attestation verify &lt;file&gt; --repo agenticdeck/agenticdeck</code></pre>
+        </div>
+        <div>
+          <h3>Build from source</h3>
+          <p>With git, Node.js 22 or newer and pnpm 9 or newer:</p>
+          <pre><code>git clone https://github.com/agenticdeck/agenticdeck.git
+cd agenticdeck
+pnpm install
+pnpm pack:desktop:linux</code></pre>
+          <p>On Windows, end with <code>pnpm pack:desktop:win</code>. The app is written to <code>releases/</code>.</p>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -432,7 +502,10 @@
         <a href="https://github.com/agenticdeck/agenticdeck/releases">Releases</a>
         <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>
         <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Security</a>
-        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE.md">License</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE">License (AGPL)</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/TRADEMARKS.md">Trademarks</a>
+        <a href="https://github.com/agenticdeck/agenticdeck/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
       </nav>
     </div>
   </footer>

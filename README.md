@@ -8,7 +8,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/agenticdeck/agenticdeck?label=latest%20release)](https://github.com/agenticdeck/agenticdeck/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue)
-![License](https://img.shields.io/badge/license-closed--source%20freeware-lightgrey)
+![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
 
 <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe"><img src="https://img.shields.io/badge/Download%20for-Windows-0078D6?style=for-the-badge&logo=windows" alt="Download for Windows" height="48"></a>
 &nbsp;
@@ -115,22 +115,127 @@
 ### Windows
 1. Download `AgenticDeck-win-x64.exe` and put it in **its own folder** (e.g. `C:\Tools\AgenticDeck\`).
 2. Run it. Your data is stored in `local_code_data\` next to the exe.
-3. **SmartScreen** may warn about an unrecognised app: click **More info → Run anyway**. You can check the file against `SHA256SUMS.txt` first (see [SECURITY.md](SECURITY.md)).
+3. **SmartScreen** may warn about an unrecognised app: click **More info → Run anyway**. You can [verify the download](#verify-a-download) first.
 
 ### Linux / Steam Deck
 ```bash
 chmod +x AgenticDeck-x86_64.AppImage
 ./AgenticDeck-x86_64.AppImage
 ```
-On the Steam Deck, do this in Desktop Mode.
+On the Steam Deck, do this in Desktop Mode. Your data is stored in `local_code_data/` next to the AppImage.
+
+> **Steam Deck real-world notes**
+>
+> Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.
+>
+> - **App memory, idle:** 326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.
+> - **Voice input:** the Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.
+> - **1280×800:** the start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.
+> - **Chat model:** Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.
+> - **Gaming Mode (as a Non-Steam Game):** not tested.
+>
+> <img src="docs/assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="640">
+>
+> AgenticDeck 0.12.2 on a Steam Deck in Desktop Mode, in a simulated 1280×800 window with an empty data folder.
+
+**If it says `libfuse.so.2` is missing** or that AppImages need FUSE, start it without FUSE:
+```bash
+./AgenticDeck-x86_64.AppImage --appimage-extract-and-run
+```
+This unpacks the app to a temporary folder on every start, so it starts more slowly. Your data stays next to the AppImage. Installing your distribution's FUSE 2 package (often `libfuse2`, `libfuse2t64` or `fuse2`) avoids it.
+
+**To get an app menu entry**, you can use [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever), a separate app for managing AppImages. By default it moves the AppImage to `~/AppImages`, and AgenticDeck looks for its data next to the AppImage. So add it to Gear Lever before the first start, or close AgenticDeck and move `local_code_data/` to the same folder.
+
+### Phone remote over Tailscale
+On your home network, turn on **Settings → Phone & remote** and scan the code. To reach your PC from elsewhere, over HTTPS, you can put [Tailscale Serve](https://tailscale.com/kb/1312/serve) in front of it:
+
+1. Install Tailscale on the PC and the phone, and turn on MagicDNS and HTTPS certificates for your tailnet. The certificate puts your PC's name in public certificate logs.
+2. Turn on the phone remote, then run this on the PC, with the port shown in Settings:
+   ```bash
+   tailscale serve --bg 4112
+   ```
+3. Create a pairing code. On the phone, type the `https://…ts.net` address that Tailscale printed, followed by `/pair`, and enter the code. The QR code won't work here because it holds the home network address. A phone you already paired at home needs to be paired again for this address.
+
+`tailscale serve --https=443 off` stops it. Don't use Tailscale Funnel, which would put the pairing page on the public internet. The phone remote also stays reachable on your local network while it is on.
+
+## Build from source
+
+You need git, Node.js 22 or newer and pnpm 9 or newer.
+
+```bash
+git clone https://github.com/agenticdeck/agenticdeck.git
+cd agenticdeck
+pnpm install
+pnpm pack:desktop:linux   # Linux: releases/AgenticDeck-x86_64.AppImage
+pnpm pack:desktop:win     # Windows: releases/AgenticDeck-win-x64.exe
+```
+
+Build each file on its own operating system. To work on the code, `pnpm dev` starts the daemon and the web interface; run `pnpm build`, then `pnpm typecheck` and `pnpm test` to check it. One-click GitHub sign-in in your own build needs a GitHub OAuth client ID, in the `LOCAL_CODE_GITHUB_CLIENT_ID` variable at build time or in Settings.
+
+## Verify a download
+
+Each release has `SHA256SUMS.txt`. With both files in the same folder:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing    # Linux / Steam Deck
+```
+
+```powershell
+Get-FileHash .\AgenticDeck-win-x64.exe -Algorithm SHA256    # Windows: compare with SHA256SUMS.txt
+```
+
+Releases built by this repository's release workflow also carry signed build provenance, which ties each file to the workflow run that built it. With the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify AgenticDeck-x86_64.AppImage --repo agenticdeck/agenticdeck
+```
 
 ## FAQ
 
-**Why is the source private?**
-AgenticDeck is young and changing fast. For now it is published as closed-source freeware, with the intention to make it open source in the future; the binaries are built by CI from the private repository and published with checksums.
+**Is AgenticDeck open source?**
+Yes, under AGPL-3.0-or-later. You can use, study, change and share it. If you distribute a modified version, or let others use it over a network, you must offer them its source under the same license. Forks need [another name and logo](TRADEMARKS.md).
+
+**Does using AgenticDeck put my code under the AGPL?**
+No. The license covers AgenticDeck itself, not the projects you work on with it or what the agents write for you. It would only matter if you copied parts of AgenticDeck's own source into your project.
+
+**Can the license be taken back later?**
+Not for a version that is already published: the AGPL rights you have for it are irrevocable as long as you follow the license. A future version could come under other terms, but every published one stays AGPL and can be forked.
+
+**Why is there only one commit per release, and why are code pull requests closed?**
+Development happens in a private repository. Each release is exported here as one commit, with the full source it is built from. That commit replaces all the files, so a pull request merged here would be lost with the next release. You can read, build and fork every version, but you can't follow the work between releases. Bug reports and ideas are welcome in [Issues](https://github.com/agenticdeck/agenticdeck/issues), and [CHANGELOG.md](CHANGELOG.md) says what changed.
+
+**Why an AppImage and not a Flatpak?**
+AgenticDeck is one portable file that keeps its data next to itself. It runs your own git, shell commands and agent CLIs and the engines it downloads directly on your system. A Flatpak is sandboxed and would have to reach outside the sandbox for all of that. There is no Flatpak build.
+
+**Is there a macOS version?**
+No. Releases and build settings cover Windows and Linux only. Some of the code handles macOS, but it isn't built or tested there, and voice input is unavailable on macOS.
+
+**How does it use Claude Code, Codex and Antigravity?**
+It runs the official CLI installed on your computer (`claude`, `codex`, `agy`) as a separate program. If one is missing, it can run the vendor's official installer after you click **Install**. You sign in through the CLI's own login, with your own account, and the vendor's terms and usage limits apply. AgenticDeck is not affiliated with Anthropic, OpenAI or Google.
+
+**What happens with my Claude Code, Codex and Antigravity logins?**
+They stay with the CLIs. AgenticDeck starts the CLI's own login command, shows its sign-in link and passes on the code if you have to paste one. It doesn't copy or store the login. To see whether you are signed in, it asks the CLI. Only for older Claude Code versions without `claude auth status` does it open `~/.claude/.credentials.json`, to check whether a login is there. The content isn't kept, shown or sent. The code is in [`packages/core/src/providers`](packages/core/src/providers) (`claude-code-runner.ts`, `cli-auth-manager.ts`). GitHub works differently: AgenticDeck can use the login of the `gh` CLI. [Details](SECURITY.md#saved-tokens)
+
+**Can agents run commands without asking me?**
+Yes, if you let them. New chats start in **Ask**, or copy the mode of the chat you have open. Job chains and schedules start in **Auto-All**, which turns off the CLIs' own permission checks so that nothing waits for you. You can change the mode for each job before you start. [What each mode does](SECURITY.md#approval-modes)
 
 **Is there telemetry?**
-No. AgenticDeck sends nothing to us. Network traffic only goes to the providers, CLIs and services you connect yourself (model APIs, Hugging Face, GitHub, etc.).
+No. There are no analytics and no AgenticDeck server. Most network traffic comes from what you use: model APIs, agent CLIs, Hugging Face, GitHub and MCP servers. On its own, the app loads its fonts from Google Fonts and checks daily for new agent CLI versions (you can switch that check off), among a few others. [All automatic connections](SECURITY.md#no-telemetry-local-storage)
+
+**Can I try it offline, without any account?**
+Yes, with a local model. You need the internet once to get the engine and a model:
+1. Open **Settings → Local models**, install the engine and download a model, or add a folder with GGUF files you already have.
+2. Disconnect from the network.
+3. Open a project folder and start a chat with that local model.
+
+The agent can still run commands that need the network, such as `npm install`. Those will fail while you are offline.
+
+**How can I see what it connects to?**
+Watch it while you use it:
+- **Linux:** `sudo ss -tunp` lists open connections with the program behind each. It misses short ones, so use a firewall such as OpenSnitch or a capture with Wireshark for a full picture.
+- **Windows:** Resource Monitor → Network → TCP Connections.
+
+Look for AgenticDeck and for the programs it starts, such as `llama-server`, `claude`, `codex`, `agy`, `git` and MCP servers. Connections to `127.0.0.1` stay on your computer.
 
 **What do I need for the cloud agents?**
 Claude Code, Codex and Antigravity each need their own CLI and your own account. Local models need neither.
@@ -154,6 +259,10 @@ They come from the project's former name and are kept for compatibility with exi
 | `desktop` | Electron shell that starts the daemon and opens the UI |
 | `cli` | Command-line access to the same local daemon |
 
-## Security & License
+## Project
+- [LICENSE](LICENSE): GNU Affero General Public License v3.0 or later.
 - [SECURITY.md](SECURITY.md): how data is protected and how to report a vulnerability.
-- [LICENSE.md](LICENSE.md): freeware license for the binaries.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release.
+- [CONTRIBUTING.md](CONTRIBUTING.md): issues are welcome; code pull requests aren't accepted yet.
+- [TRADEMARKS.md](TRADEMARKS.md): the AgenticDeck name and logo.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licenses of dependencies and downloaded tools.

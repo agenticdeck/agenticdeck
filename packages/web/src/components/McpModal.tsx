@@ -1,0 +1,743 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Box,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Globe,
+  Loader2,
+  Plug,
+  Plus,
+  Power,
+  Trash2,
+  X,
+  Gamepad2,
+} from 'lucide-react';
+import { api } from '../api';
+import { promptDialog } from '../utils/app-dialog';
+import type { BlenderMcpSetupStep, McpServerStatus, Session } from '../types';
+
+interface McpModalProps {
+  servers: McpServerStatus[];
+  activeWorkspaceId: string | null;
+  activeSession: Session | null;
+  onServersChanged: (servers: McpServerStatus[]) => void;
+  onToggleSessionServer: (serverId: string, enabled: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+export const McpModal: React.FC<McpModalProps> = ({
+  servers,
+  activeWorkspaceId,
+  activeSession,
+  onServersChanged,
+  onToggleSessionServer,
+  onClose,
+}) => {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [installingBlender, setInstallingBlender] = useState(false);
+  const [blenderSteps, setBlenderSteps] = useState<BlenderMcpSetupStep[] | null>(null);
+  const [stepsTitle, setStepsTitle] = useState('Blender MCP Setup Steps');
+  const [installingGodot, setInstallingGodot] = useState(false);
+  const [installingPlaywright, setInstallingPlaywright] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [expandedToolsId, setExpandedToolsId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  // Add-server form state
+  const [name, setName] = useState('');
+  const [transport, setTransport] = useState<'stdio' | 'http'>('stdio');
+  const [command, setCommand] = useState('');
+  const [argsText, setArgsText] = useState('');
+  const [url, setUrl] = useState('');
+  const [adding, setAdding] = useState(false);
+
+  const enabledSet = new Set(activeSession?.enabledMcpServers ?? []);
+
+  // Claude Code loads its own MCP config: show `claude mcp list` (with health checks) for this chat's folder
+  const [cliMcp, setCliMcp] = useState<{ loading: boolean; output: string | null; error: string | null }>({
+    loading: false,
+    output: null,
+    error: null,
+  });
+  const cliSessionId = activeSession?.backend === 'claude-code' ? activeSession.id : null;
+  const loadCliMcp = async () => {
+    if (!cliSessionId) return;
+    setCliMcp((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const { output } = await api.getCliMcpServers(cliSessionId);
+      setCliMcp({ loading: false, output, error: null });
+    } catch (err) {
+      setCliMcp({ loading: false, output: null, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  const [openingTerminal, setOpeningTerminal] = useState(false);
+  const openCliTerminal = async () => {
+    if (!cliSessionId) return;
+    setOpeningTerminal(true);
+    try {
+      const { cwd } = await api.openCliTerminal(cliSessionId);
+      setNotice({ kind: 'success', text: `Opened a terminal running claude in ${cwd}. Type /mcp there.` });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setOpeningTerminal(false);
+    }
+  };
+  useEffect(() => {
+    void loadCliMcp();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cliSessionId]);
+
+  const refreshList = async () => {
+    const res = await api.listMcpServers();
+    onServersChanged(res.servers);
+    return res.servers;
+  };
+
+  const handleImportClaude = async () => {
+    setImporting(true);
+    setNotice(null);
+    try {
+      const res = await api.importClaudeMcp(activeWorkspaceId);
+      onServersChanged(res.servers);
+      if (res.imported.length === 0) {
+        setNotice({
+          kind: 'error',
+          text: 'No MCP servers found in ~/.claude.json, ~/.claude/settings.json, or workspace .mcp.json.',
+        });
+      } else {
+        setNotice({
+          kind: 'success',
+          text: `Imported ${res.imported.length} server${res.imported.length === 1 ? '' : 's'}: ${res.imported.join(', ')}`,
+        });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleQuickAddGodot = async (godotPath?: string) => {
+    setInstallingGodot(true);
+    setNotice(null);
+    setBlenderSteps(null);
+    setStepsTitle('Godot MCP Setup Steps');
+    try {
+      const res = await api.setupGodotMcp(godotPath);
+      setBlenderSteps(res.steps);
+      onServersChanged(res.servers);
+      if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
+        await onToggleSessionServer(res.server.config.id, true);
+      }
+      if (!res.godotPath) {
+        const entered = await promptDialog('Godot was not found. Paste the full path to your Godot 4 executable:');
+        if (entered?.trim()) {
+          setInstallingGodot(false);
+          return handleQuickAddGodot(entered.trim());
+        }
+        setNotice({ kind: 'error', text: 'Godot MCP needs the Godot executable. Install Godot 4 and run setup again.' });
+      } else if (!res.connectError && res.server?.connected) {
+        setNotice({
+          kind: 'success',
+          text: `Godot MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
+        });
+      } else {
+        setNotice({ kind: 'error', text: 'Godot MCP setup finished with warnings: check the steps below.' });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInstallingGodot(false);
+    }
+  };
+
+  const handleQuickAddPlaywright = async () => {
+    setInstallingPlaywright(true);
+    setNotice(null);
+    setBlenderSteps(null);
+    setStepsTitle('Playwright MCP Setup Steps');
+    try {
+      const res = await api.setupPlaywrightMcp();
+      setBlenderSteps(res.steps);
+      onServersChanged(res.servers);
+      if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
+        await onToggleSessionServer(res.server.config.id, true);
+      }
+      if (!res.connectError && res.server?.connected) {
+        setNotice({
+          kind: 'success',
+          text: `Playwright MCP installed with ${res.browser?.label ?? "Playwright's Chromium"}, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
+        });
+      } else {
+        setNotice({ kind: 'error', text: 'Playwright MCP setup finished with warnings: check the steps below.' });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInstallingPlaywright(false);
+    }
+  };
+
+  const handleQuickAddBlender = async () => {
+    setStepsTitle('Blender MCP Setup Steps');
+    setInstallingBlender(true);
+    setNotice(null);
+    setBlenderSteps(null);
+    try {
+      const res = await api.setupBlenderMcp();
+      setBlenderSteps(res.steps);
+      onServersChanged(res.servers);
+      if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
+        await onToggleSessionServer(res.server.config.id, true);
+      }
+      if (!res.connectError && res.server?.connected) {
+        setNotice({
+          kind: 'success',
+          text: `Blender MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
+        });
+      } else if (res.ok) {
+        setNotice({
+          kind: 'success',
+          text: 'Blender MCP installed & configured! Enable "Interface: Blender MCP" in Blender Preferences and click Start MCP Server in the N sidebar.',
+        });
+      } else {
+        setNotice({
+          kind: 'error',
+          text: 'Blender MCP setup completed with warnings — check the step list below.',
+        });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInstallingBlender(false);
+    }
+  };
+
+  const handleAddCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setAdding(true);
+    setNotice(null);
+    try {
+      const parsedArgs = argsText
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const res = await api.saveMcpServer({
+        name: name.trim(),
+        transport,
+        command: transport === 'stdio' ? command.trim() : undefined,
+        args: transport === 'stdio' ? parsedArgs : undefined,
+        url: transport === 'http' ? url.trim() : undefined,
+        autoConnect: true,
+      });
+      await refreshList();
+      if (activeSession && res.server.config.id) {
+        await onToggleSessionServer(res.server.config.id, true);
+      }
+      setName('');
+      setCommand('');
+      setArgsText('');
+      setUrl('');
+      setShowAddForm(false);
+      if (res.error) {
+        setNotice({ kind: 'error', text: `Saved ${res.server.config.name}, but connect failed: ${res.error}` });
+      } else {
+        setNotice({
+          kind: 'success',
+          text: `Connected ${res.server.config.name} (${res.server.tools.length} tools).`,
+        });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleConnectToggle = async (server: McpServerStatus) => {
+    const id = server.config.id;
+    setBusyId(id);
+    setNotice(null);
+    try {
+      if (server.connected) {
+        await api.disconnectMcpServer(id);
+      } else {
+        const res = await api.connectMcpServer(id);
+        setNotice({
+          kind: 'success',
+          text: `Connected ${res.server.config.name} (${res.server.tools.length} tools ready).`,
+        });
+      }
+      await refreshList();
+    } catch (err) {
+      await refreshList().catch(() => undefined);
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleForChat = async (server: McpServerStatus) => {
+    if (!activeSession) return;
+    const id = server.config.id;
+    const nextEnabled = !enabledSet.has(id);
+    setBusyId(id);
+    setNotice(null);
+    try {
+      await onToggleSessionServer(id, nextEnabled);
+      if (nextEnabled && !server.connected) {
+        try {
+          await api.connectMcpServer(id);
+        } catch (err) {
+          setNotice({
+            kind: 'error',
+            text: `Enabled for chat, but connection failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+        await refreshList();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (server: McpServerStatus) => {
+    const id = server.config.id;
+    setBusyId(id);
+    setNotice(null);
+    try {
+      if (activeSession && enabledSet.has(id)) {
+        await onToggleSessionServer(id, false);
+      }
+      await api.deleteMcpServer(id);
+      await refreshList();
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const hasGodotAlready = servers.some((s) => s.config.name.toLowerCase() === 'godot');
+  const hasPlaywrightAlready = servers.some((s) => s.config.name.toLowerCase() === 'playwright');
+  const hasBlenderAlready = servers.some(
+    (s) =>
+      s.config.name.toLowerCase().includes('blender') ||
+      (s.config.args ?? []).some((a) => a.includes('blender-mcp'))
+  );
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-header-title">
+            <Plug size={16} />
+            <h3>MCP Servers &amp; Tools</h3>
+          </div>
+          <button type="button" className="btn-icon" title="Close" aria-label="Close" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="modal-content mcp-modal-body">
+          {notice && <div className={`toast-banner ${notice.kind}`}>{notice.text}</div>}
+
+          <p className="field-help">
+            Connect local MCP servers (such as <strong>Blender MCP</strong>) so your local LM Studio
+            models can inspect scenes, run Blender Python scripts, and view rendered viewport screenshots
+            inline. Toggle servers per chat to keep 32B prompts lean.
+          </p>
+
+          {activeSession?.backend === 'claude-code' && (
+            <div className="panel-block panel-block-compact">
+              <span className="field-help">
+                This chat uses <strong>Claude Code CLI</strong>, which loads its own MCP servers (from{' '}
+                <code>~/.claude.json</code>, <code>.mcp.json</code> and your claude.ai connectors). AgenticDeck runs
+                it in print mode, where Claude Code's interactive <code>/mcp</code> menu can't open, so use a
+                terminal to turn its servers on or off.
+              </span>
+              <div className="row-wrap-8 mt-2">
+                <button
+                  type="button"
+                  id="btn-open-cli-terminal"
+                  className="btn btn-primary btn-sm"
+                  disabled={openingTerminal}
+                  onClick={() => void openCliTerminal()}
+                  title="Opens a terminal window in this chat's folder running claude; type /mcp there"
+                >
+                  {openingTerminal ? <Loader2 size={12} className="spin" /> : null}
+                  Open Claude Code's /mcp in a terminal
+                </button>
+                <span className="field-help">
+                  Type <code>/mcp</code> in the window. Changes apply from this chat's next turn. To turn off all
+                  claude.ai connectors, set <code>ENABLE_CLAUDEAI_MCP_SERVERS=false</code>.
+                </span>
+              </div>
+              <div className="cli-mcp-list">
+                <div className="row-gap-8 mt-2">
+                  <strong className="cli-mcp-heading">Servers Claude Code sees in this folder (read-only)</strong>
+                  <button
+                    type="button"
+                    id="btn-refresh-cli-mcp"
+                    className="btn btn-secondary btn-sm"
+                    disabled={cliMcp.loading}
+                    onClick={() => void loadCliMcp()}
+                  >
+                    {cliMcp.loading ? <Loader2 size={12} className="spin" /> : null}
+                    {cliMcp.loading ? 'Checking…' : 'Check again'}
+                  </button>
+                </div>
+                {cliMcp.error ? (
+                  <div className="field-help field-help-error">{cliMcp.error}</div>
+                ) : cliMcp.output ? (
+                  <pre className="cli-mcp-output">{cliMcp.output}</pre>
+                ) : null}
+              </div>
+            </div>
+          )}
+
+          {/* Quick action bar */}
+          <div className="mcp-action-bar">
+            <button
+              type="button"
+              id="btn-add-blender-mcp"
+              className="btn btn-primary"
+              disabled={installingBlender || importing}
+              onClick={() => void handleQuickAddBlender()}
+              title="Automatically installs uv/uvx, copies the Blender MCP addon into Blender, and registers Blender MCP in AgenticDeck, Claude Code, Antigravity, Codex and Gemini"
+            >
+              {installingBlender ? (
+                <Loader2 size={13} className="streaming-pulse" />
+              ) : (
+                <Box size={13} />
+              )}
+              {installingBlender
+                ? 'Installing Blender MCP...'
+                : hasBlenderAlready
+                  ? 'Re-run Blender MCP Setup'
+                  : 'Quick Setup Blender MCP (Auto-Install)'}
+            </button>
+
+            <button
+              type="button"
+              id="btn-add-godot-mcp"
+              className="btn btn-primary"
+              disabled={installingGodot || installingBlender || importing}
+              onClick={() => void handleQuickAddGodot()}
+              title="Finds Godot 4, installs the Godot MCP server (with its own Node.js if needed) and registers it in AgenticDeck, Claude Code, Antigravity, Codex and Gemini"
+            >
+              {installingGodot ? <Loader2 size={13} className="streaming-pulse" /> : <Gamepad2 size={13} />}
+              {installingGodot ? 'Installing Godot MCP...' : hasGodotAlready ? 'Re-run Godot MCP Setup' : 'Quick Setup Godot MCP'}
+            </button>
+
+            <button
+              type="button"
+              id="btn-add-playwright-mcp"
+              className="btn btn-primary"
+              disabled={installingPlaywright || installingGodot || installingBlender || importing}
+              onClick={() => void handleQuickAddPlaywright()}
+              title="Installs the official Playwright MCP server for browser testing (uses Edge, Chrome or Chromium if installed, else downloads its own) and registers it in AgenticDeck, Claude Code, Antigravity, Codex and Gemini"
+            >
+              {installingPlaywright ? <Loader2 size={13} className="streaming-pulse" /> : <Globe size={13} />}
+              {installingPlaywright
+                ? 'Installing Playwright MCP...'
+                : hasPlaywrightAlready
+                  ? 'Re-run Browser Testing Setup'
+                  : 'Quick Setup Browser Testing (Playwright)'}
+            </button>
+
+            <button
+              type="button"
+              id="btn-import-claude-mcp"
+              className="btn btn-secondary"
+              disabled={importing || installingBlender}
+              onClick={() => void handleImportClaude()}
+            >
+              {importing ? <Loader2 size={13} className="streaming-pulse" /> : <Download size={13} />}
+              {importing ? 'Scanning...' : 'Import from Claude Code'}
+            </button>
+
+            <button
+              type="button"
+              id="btn-toggle-add-mcp"
+              className="btn btn-secondary"
+              disabled={installingBlender}
+              onClick={() => setShowAddForm((v) => !v)}
+            >
+              <Plus size={13} />
+              Custom Server
+            </button>
+          </div>
+
+          {installingBlender && (
+            <div className="panel-block">
+              <div className="setup-running-row">
+                <Loader2 size={14} className="streaming-pulse tone-amber" />
+                <span>
+                  Running automated setup: installing <code>uv/uvx</code>, downloading &amp; copying{' '}
+                  <code>blender_mcp.py</code> to Blender, and configuring Claude Code, Antigravity, Codex &amp;{' '}
+                  <code>AgenticDeck</code>...
+                </span>
+              </div>
+            </div>
+          )}
+
+          {blenderSteps && blenderSteps.length > 0 && (
+            <div className="panel-block">
+              <div className="panel-block-title">
+                <span>{stepsTitle}</span>
+                <button
+                  type="button"
+                  className="btn-icon btn-icon-xs"
+                  onClick={() => setBlenderSteps(null)}
+                  title="Dismiss checklist"
+                  aria-label="Dismiss checklist"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="setup-steps-list">
+                {blenderSteps.map((step) => (
+                  <div key={step.id} className="setup-step-row">
+                    {step.status === 'ok' ? (
+                      <CheckCircle2 size={14} className="setup-step-icon tone-emerald" />
+                    ) : (
+                      <AlertTriangle
+                        size={14}
+                        className={`setup-step-icon ${step.status === 'error' ? 'tone-coral' : 'tone-amber'}`}
+                      />
+                    )}
+                    <div className="flex-1">
+                      <div className="setup-step-title">{step.label}</div>
+                      <div className="field-help break-word">
+                        {step.detail}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Add custom MCP server form */}
+          {showAddForm && (
+            <form className="panel-block" onSubmit={(e) => void handleAddCustom(e)}>
+              <div className="panel-block-title">
+                <span>Add Custom MCP Server</span>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={transport === 'stdio' ? 'active' : ''}
+                    onClick={() => setTransport('stdio')}
+                  >
+                    stdio (local)
+                  </button>
+                  <button
+                    type="button"
+                    className={transport === 'http' ? 'active' : ''}
+                    onClick={() => setTransport('http')}
+                  >
+                    HTTP
+                  </button>
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="mcp-name">Server Name</label>
+                <input
+                  id="mcp-name"
+                  className="input-control"
+                  placeholder="blender"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
+
+              {transport === 'stdio' ? (
+                <div className="mcp-form-row">
+                  <div className="field-group flex-1">
+                    <label htmlFor="mcp-cmd">Command</label>
+                    <input
+                      id="mcp-cmd"
+                      className="input-control"
+                      placeholder="uvx"
+                      value={command}
+                      onChange={(e) => setCommand(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field-group flex-2">
+                    <label htmlFor="mcp-args">Arguments (space-separated)</label>
+                    <input
+                      id="mcp-args"
+                      className="input-control"
+                      placeholder="blender-mcp"
+                      value={argsText}
+                      onChange={(e) => setArgsText(e.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="field-group">
+                  <label htmlFor="mcp-url">Server URL</label>
+                  <input
+                    id="mcp-url"
+                    className="input-control"
+                    placeholder="http://localhost:8000/mcp"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+
+              <div className="row-end-8">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowAddForm(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={adding}>
+                  {adding ? 'Connecting...' : 'Save & Connect'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Configured servers list */}
+          {servers.length === 0 ? (
+            <div className="panel-block panel-block-empty">
+              <span className="panel-empty-title">
+                No MCP servers configured yet.
+              </span>
+              <span className="field-help">
+                Click <strong>Import from Claude Code</strong> to pull in your Steam Deck Blender MCP
+                config automatically, or use <strong>Quick Add Blender MCP</strong>.
+              </span>
+            </div>
+          ) : (
+            <div className="mcp-server-list">
+              {servers.map((srv) => {
+                const isBusy = busyId === srv.config.id;
+                const isEnabledInChat = enabledSet.has(srv.config.id);
+                const toolsExpanded = expandedToolsId === srv.config.id;
+                const endpointLabel =
+                  srv.config.transport === 'stdio'
+                    ? `${srv.config.command ?? ''} ${(srv.config.args ?? []).join(' ')}`.trim()
+                    : srv.config.url ?? '';
+
+                return (
+                  <div key={srv.config.id} className="mcp-server-card">
+                    <div className="mcp-server-top">
+                      <div className="mcp-server-info">
+                        <div className="mcp-server-title-row">
+                          <span
+                            className={`status-dot ${
+                              srv.connected ? 'online' : srv.error ? 'error' : ''
+                            }`}
+                          />
+                          <span className="mcp-server-name">{srv.config.name}</span>
+                          <span className="badge">{srv.config.transport}</span>
+                          {srv.connected && (
+                            <span className="badge emerald">{srv.tools.length} tools</span>
+                          )}
+                        </div>
+                        <div className="mcp-server-cmd" title={endpointLabel}>
+                          {endpointLabel}
+                        </div>
+                        {srv.error && <div className="mcp-server-error">{srv.error}</div>}
+                      </div>
+
+                      <div className="mcp-server-actions">
+                        {activeSession && (
+                          <button
+                            type="button"
+                            className={`mcp-chat-toggle${isEnabledInChat ? ' active' : ''}`}
+                            disabled={isBusy}
+                            onClick={() => void handleToggleForChat(srv)}
+                            title="Enable or disable this MCP server's tools in the current chat"
+                          >
+                            {isEnabledInChat ? 'Active in chat' : 'Enable in chat'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={isBusy}
+                          onClick={() => void handleConnectToggle(srv)}
+                          title={srv.connected ? 'Disconnect MCP server' : 'Connect MCP server'}
+                        >
+                          {isBusy ? (
+                            <Loader2 size={12} className="streaming-pulse" />
+                          ) : (
+                            <Power size={12} />
+                          )}
+                          {srv.connected ? 'Disconnect' : 'Connect'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          disabled={isBusy}
+                          onClick={() => void handleDelete(srv)}
+                          title="Remove MCP server"
+                          aria-label="Remove MCP server"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {srv.tools.length > 0 && (
+                      <div className="mcp-tools-section">
+                        <button
+                          type="button"
+                          className="mcp-tools-toggle"
+                          onClick={() =>
+                            setExpandedToolsId(toolsExpanded ? null : srv.config.id)
+                          }
+                        >
+                          {toolsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          <span>
+                            {toolsExpanded ? 'Hide' : 'Show'} {srv.tools.length} discovered tools
+                          </span>
+                        </button>
+                        {toolsExpanded && (
+                          <div className="mcp-tool-chips">
+                            {srv.tools.map((t) => (
+                              <span
+                                key={t.qualifiedName}
+                                className="mcp-tool-chip"
+                                title={t.description || t.name}
+                              >
+                                {t.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,1643 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_SETTINGS,
+  normalizeVoiceLanguage,
+  getLocalCodeHome,
+  type CodeIndexStore,
+  normalizePromptSettings,
+  normalizeRulesetSettings,
+  type ThinkingMode,
+  type ApprovalMode,
+  type CliAuthProvider,
+  type AppSettings,
+  type CheckpointInfo,
+  type MessageAttachment,
+  type MessageImage,
+  type PermissionRule,
+  type PlanItem,
+  type Session,
+  type SessionBackend,
+  type StoredMessage,
+  type TerminalHandoff,
+  type TurnFailure,
+  type TurnFailureDetails,
+  type TurnUsage,
+  type TurnUsageRecord,
+  type Workspace,
+} from '@local-code/core';
+import { MAX_RUN_SAMPLES, runSamplesFromChains, type RunSample } from '../runtime/run-samples.js';
+
+const THINKING_MODES: ThinkingMode[] = ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function loadNodeSqlite(): typeof import('node:sqlite') {
+  if (typeof require === 'function') {
+    return require('node:sqlite') as typeof import('node:sqlite');
+  }
+  return createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+}
+
+const { DatabaseSync } = loadNodeSqlite();
+
+export class LocalCodeDatabase {
+  private readonly db: NodeDatabaseSync;
+
+  constructor(dbPath?: string) {
+    const resolvedPath =
+      dbPath ?? path.join(getLocalCodeHome(), 'state.db');
+
+    if (resolvedPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+    }
+
+    this.db = new DatabaseSync(resolvedPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.migrate();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_opened_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        model_id TEXT,
+        approval_mode TEXT NOT NULL DEFAULT 'ask',
+        plan_json TEXT NOT NULL DEFAULT '[]',
+        compacted_summary TEXT,
+        worktree_path TEXT,
+        worktree_branch TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        thinking TEXT,
+        tool_calls_json TEXT,
+        tool_call_id TEXT,
+        tool_name TEXT,
+        is_error INTEGER NOT NULL DEFAULT 0,
+        diff TEXT,
+        file_path TEXT,
+        compacted INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_session_created
+        ON messages(session_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS checkpoints (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_checkpoints_session_created
+        ON checkpoints(session_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS turn_usage (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL,
+        estimated INTEGER NOT NULL DEFAULT 0,
+        prompt_tps REAL,
+        output_tps REAL,
+        draft_acceptance REAL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, turn_id)
+      );
+
+      -- Failed turns, shown under their prompt. A turn has a 'running' row while it runs, so one
+      -- cut off by a crash is found at the next start; it is removed when the turn ends well.
+      CREATE TABLE IF NOT EXISTS turn_failures (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        error TEXT NOT NULL DEFAULT '',
+        details_json TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, turn_id)
+      );
+
+      -- Chats whose CLI conversation is open in a terminal; mark = where its history ended then
+      CREATE TABLE IF NOT EXISTS terminal_handoffs (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        conversation_id TEXT,
+        mark INTEGER,
+        handoff_json TEXT NOT NULL
+      );
+
+      -- Job chains: one row per chain, its jobs and their states in chain_json (Job chains)
+      CREATE TABLE IF NOT EXISTS job_chains (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        chain_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_chains_workspace
+        ON job_chains(workspace_id, created_at);
+
+      -- Run samples: how long each turn / chain job took and the quota it used (Forecast)
+      CREATE TABLE IF NOT EXISTS run_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_key TEXT NOT NULL UNIQUE,
+        backend TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        thinking_mode TEXT NOT NULL DEFAULT 'default',
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER NOT NULL,
+        waited_ms INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL,
+        quota_json TEXT NOT NULL DEFAULT '[]'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_run_samples_ended
+        ON run_samples(ended_at);
+
+      -- Schedules: one row per schedule, stored whole in schedule_json
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        schedule_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
+
+    // Idempotent column migrations for existing databases
+    const cols = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('worktree_path')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT;');
+    }
+    if (!colNames.has('worktree_branch')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_branch TEXT;');
+    }
+    if (!colNames.has('backend')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN backend TEXT NOT NULL DEFAULT 'lmstudio';");
+    }
+    if (!colNames.has('enabled_mcp_json')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN enabled_mcp_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!colNames.has('claude_session_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN claude_session_id TEXT;');
+    }
+    if (!colNames.has('antigravity_conversation_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN antigravity_conversation_id TEXT;');
+    }
+    if (!colNames.has('claude_model')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN claude_model TEXT;');
+    }
+    if (!colNames.has('antigravity_model')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN antigravity_model TEXT;');
+    }
+    if (!colNames.has('codex_thread_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN codex_thread_id TEXT;');
+    }
+    if (!colNames.has('codex_model')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN codex_model TEXT;');
+    }
+    // The Gemini CLI backend was removed: its chats, chains, schedules and auto-review move to
+    // Antigravity (the chat continues from its transcript). The gemini_* columns stay, unused.
+    this.db.exec("UPDATE sessions SET backend = 'antigravity' WHERE backend = 'gemini'");
+    for (const [table, column] of [
+      ['job_chains', 'chain_json'],
+      ['schedules', 'schedule_json'],
+      ['settings', 'value_json'],
+    ] as const) {
+      this.db.exec(
+        `UPDATE ${table} SET ${column} = replace(${column}, '"backend":"gemini"', '"backend":"antigravity"')`
+      );
+    }
+    if (!colNames.has('system_prompt_preset_id')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN system_prompt_preset_id TEXT;');
+    }
+    if (!colNames.has('system_prompt_override')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN system_prompt_override TEXT;');
+    }
+    if (!colNames.has('thinking_mode')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN thinking_mode TEXT NOT NULL DEFAULT 'default';");
+    }
+    if (!colNames.has('include_project_instructions')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN include_project_instructions INTEGER NOT NULL DEFAULT 1;');
+    }
+    // Chat sync: last-synced state per chat (sync_hash = remote manifest hash, sync_local_hash =
+    // this machine's export hash at that moment), where an imported chat came from, recap choice
+    for (const [col, type] of [
+      ['sync_hash', 'TEXT'],
+      ['sync_local_hash', 'TEXT'],
+      ['synced_at', 'INTEGER'],
+      ['origin_machine', 'TEXT'],
+      ['chat_sync_full_history', 'INTEGER NOT NULL DEFAULT 0'],
+      // Plan first switch and whether a plan was proposed since it was turned on (per machine)
+      ['plan_first', 'INTEGER NOT NULL DEFAULT 0'],
+      ['plan_proposed', 'INTEGER NOT NULL DEFAULT 0'],
+    ] as const) {
+      if (!colNames.has(col)) this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type};`);
+    }
+    const usageCols = new Set(
+      (this.db.prepare('PRAGMA table_info(turn_usage)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    for (const col of ['prompt_tps', 'output_tps', 'draft_acceptance']) {
+      if (!usageCols.has(col)) this.db.exec(`ALTER TABLE turn_usage ADD COLUMN ${col} REAL;`);
+    }
+    if (!colNames.has('sort_order')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
+      // Keep the order the sidebar showed until now (most recently updated chat first, per workspace)
+      const wsRows = this.db
+        .prepare('SELECT DISTINCT workspace_id FROM sessions')
+        .all() as Array<{ workspace_id: string }>;
+      for (const { workspace_id } of wsRows) {
+        const rows = this.db
+          .prepare('SELECT id FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC')
+          .all(workspace_id) as Array<{ id: string }>;
+        this.reorderSessions(rows.map((r) => r.id));
+      }
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_sync_deletions (
+        session_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        sync_hash TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS chat_sync_repo_keys (
+        workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+        repo_key TEXT,
+        checked_at INTEGER NOT NULL
+      );
+    `);
+
+    // Search by meaning: indexed files and their chunk vectors, keyed by folder (workspace or worktree)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS code_index_roots (
+        root TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        indexed_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS code_index_files (
+        root TEXT NOT NULL,
+        path TEXT NOT NULL,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        mtime_ms REAL NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        model TEXT NOT NULL,
+        PRIMARY KEY (root, path)
+      );
+      CREATE INDEX IF NOT EXISTS code_index_files_hash ON code_index_files(hash, model);
+      CREATE TABLE IF NOT EXISTS code_index_chunks (
+        root TEXT NOT NULL,
+        path TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        FOREIGN KEY (root, path) REFERENCES code_index_files(root, path) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS code_index_chunks_file ON code_index_chunks(root, path);
+    `);
+
+    const wsCols = new Set(
+      (this.db.prepare('PRAGMA table_info(workspaces)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (!wsCols.has('auto_push')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN auto_push INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!wsCols.has('work_branch')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN work_branch TEXT;');
+    }
+    if (!wsCols.has('display_name')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN display_name TEXT;');
+    }
+    if (!wsCols.has('permission_rules_json')) {
+      this.db.exec("ALTER TABLE workspaces ADD COLUMN permission_rules_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!wsCols.has('trusted_hooks_hash')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN trusted_hooks_hash TEXT;');
+    }
+    if (!wsCols.has('check_command')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN check_command TEXT;');
+    }
+    if (!wsCols.has('code_search')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN code_search INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!wsCols.has('sort_order')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;');
+      // Keep the order the sidebar showed until now (most recent chat first)
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM workspaces ORDER BY COALESCE(
+             (SELECT MAX(updated_at) FROM sessions WHERE workspace_id = workspaces.id), last_opened_at) DESC`
+        )
+        .all() as Array<{ id: string }>;
+      this.reorderWorkspaces(rows.map((r) => r.id));
+    }
+
+    const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+    const msgColNames = new Set(msgCols.map((c) => c.name));
+    if (!msgColNames.has('images_json')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN images_json TEXT;');
+    }
+    if (!msgColNames.has('attachments_json')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN attachments_json TEXT;');
+    }
+    if (!msgColNames.has('subagent_json')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN subagent_json TEXT;');
+    }
+
+    this.backfillRunSamples();
+  }
+
+  // ---- Settings ----
+
+  getSettings(): AppSettings {
+    const rows = this.db
+      .prepare('SELECT key, value_json FROM settings')
+      .all() as Array<{ key: string; value_json: string }>;
+
+    const result: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      lmStudioUrl: process.env.LOCAL_CODE_LM_STUDIO_URL || DEFAULT_SETTINGS.lmStudioUrl,
+      githubClientId: process.env.LOCAL_CODE_GITHUB_CLIENT_ID || DEFAULT_SETTINGS.githubClientId,
+    };
+
+    for (const row of rows) {
+      try {
+        const val = JSON.parse(row.value_json);
+        if (row.key in result) {
+          (result as unknown as Record<string, unknown>)[row.key] = val;
+        }
+      } catch {
+        // Ignore malformed setting row
+      }
+    }
+    if (typeof result.chatSyncMachineName !== 'string' || !result.chatSyncMachineName.trim()) {
+      result.chatSyncMachineName = os.hostname() || 'this computer';
+    }
+    result.chatSyncMachineName = result.chatSyncMachineName.trim().slice(0, 80);
+    const voiceDevice = result.voiceDevice;
+    result.voiceLanguage = normalizeVoiceLanguage(result.voiceLanguage);
+    result.voiceDevice = voiceDevice === 'gpu' || voiceDevice === 'cpu' ? voiceDevice : 'auto';
+    return normalizeRulesetSettings(normalizePromptSettings(result));
+  }
+
+  /** Internal app state kept in the settings table under keys that aren't user settings. */
+  getMeta<T>(key: string): T | null {
+    const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get(`meta:${key}`) as
+      | { value_json: string }
+      | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  setMeta(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        'INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json'
+      )
+      .run(`meta:${key}`, JSON.stringify(value));
+  }
+
+  deleteMeta(key: string): void {
+    this.db.prepare('DELETE FROM settings WHERE key = ?').run(`meta:${key}`);
+  }
+
+  /** Every stored value whose key starts with `prefix`. */
+  listMeta<T>(prefix: string): T[] {
+    const start = `meta:${prefix}`;
+    const rows = this.db
+      .prepare('SELECT value_json FROM settings WHERE substr(key, 1, ?) = ?')
+      .all(start.length, start) as Array<{ value_json: string }>;
+    return rows.flatMap((r) => {
+      try {
+        return [JSON.parse(r.value_json) as T];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const stmt = this.db.prepare(
+      'INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json'
+    );
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) {
+        stmt.run(k, JSON.stringify(v));
+      }
+    }
+    return this.getSettings();
+  }
+
+  // ---- Workspaces ----
+
+  listWorkspaces(): Workspace[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces ORDER BY last_opened_at DESC'
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkspace(r));
+  }
+
+  getWorkspace(id: string): Workspace | null {
+    const row = this.db
+      .prepare('SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkspace(row) : null;
+  }
+
+  createOrOpenWorkspace(workspacePath: string, customName?: string): Workspace {
+    const absPath = path.resolve(workspacePath);
+    const now = Date.now();
+    const existing = this.db
+      .prepare('SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces WHERE path = ?')
+      .get(absPath) as Record<string, unknown> | undefined;
+
+    if (existing) {
+      this.db.prepare('UPDATE workspaces SET last_opened_at = ? WHERE id = ?').run(now, String(existing.id));
+      return { ...this.mapWorkspace(existing), lastOpenedAt: now };
+    }
+
+    const id = `ws_${crypto.randomUUID().slice(0, 10)}`;
+    const name = (customName && customName.trim()) || path.basename(absPath) || absPath;
+    this.db
+      .prepare(
+        // New groups go to the top of the sidebar
+        `INSERT INTO workspaces (id, name, path, created_at, last_opened_at, sort_order)
+         VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM workspaces))`
+      )
+      .run(id, name, absPath, now, now);
+
+    return this.getWorkspace(id)!;
+  }
+
+  /** Workspace allow / deny permission rules (see core `permissions/permission-rules.ts`). */
+  getTrustedHooksHash(workspaceId: string): string | null {
+    const row = this.db.prepare('SELECT trusted_hooks_hash FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { trusted_hooks_hash?: string | null }
+      | undefined;
+    return row?.trusted_hooks_hash ? String(row.trusted_hooks_hash) : null;
+  }
+
+  setTrustedHooksHash(workspaceId: string, hash: string | null): void {
+    this.db.prepare('UPDATE workspaces SET trusted_hooks_hash = ? WHERE id = ?').run(hash, workspaceId);
+  }
+
+  getPermissionRules(workspaceId: string): PermissionRule[] {
+    const row = this.db.prepare('SELECT permission_rules_json FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { permission_rules_json?: string }
+      | undefined;
+    if (!row?.permission_rules_json) return [];
+    try {
+      return JSON.parse(String(row.permission_rules_json)) as PermissionRule[];
+    } catch {
+      return [];
+    }
+  }
+
+  setPermissionRules(workspaceId: string, rules: PermissionRule[]): void {
+    this.db.prepare('UPDATE workspaces SET permission_rules_json = ? WHERE id = ?').run(JSON.stringify(rules), workspaceId);
+  }
+
+  /** Command the local model's `diagnostics` tool runs in this folder (null = none). */
+  getCheckCommand(workspaceId: string): string | null {
+    const row = this.db.prepare('SELECT check_command FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { check_command?: string | null }
+      | undefined;
+    return row?.check_command ? String(row.check_command) : null;
+  }
+
+  setCheckCommand(workspaceId: string, command: string | null): void {
+    this.db.prepare('UPDATE workspaces SET check_command = ? WHERE id = ?').run(command?.trim() || null, workspaceId);
+  }
+
+  /** Sets the sidebar group name; null goes back to the repo/folder name. */
+  renameWorkspace(id: string, displayName: string | null): Workspace | null {
+    this.db.prepare('UPDATE workspaces SET display_name = ? WHERE id = ?').run(displayName?.trim() || null, id);
+    return this.getWorkspace(id);
+  }
+
+  /** Stores the sidebar group order, first id on top. */
+  reorderWorkspaces(ids: string[]): void {
+    const stmt = this.db.prepare('UPDATE workspaces SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, i) => stmt.run(i, id));
+  }
+
+  /**
+   * Points a workspace at another folder in one transaction (workspace relocate): the folder path,
+   * moved worktree chat paths, and CLI conversations dropped for chats whose folder changed (their
+   * next turn replays AgenticDeck's transcript). Chats, display name, sort order and rules stay.
+   */
+  relocateWorkspace(
+    id: string,
+    newPath: string,
+    changes: { worktreePaths?: Array<{ sessionId: string; path: string }>; detachCliSessionIds?: string[] } = {}
+  ): Workspace | null {
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('UPDATE workspaces SET path = ? WHERE id = ?').run(path.resolve(newPath), id);
+      const wt = this.db.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ? AND workspace_id = ?');
+      for (const w of changes.worktreePaths ?? []) wt.run(w.path, w.sessionId, id);
+      const detach = this.db.prepare(
+        'UPDATE sessions SET claude_session_id = NULL, antigravity_conversation_id = NULL, codex_thread_id = NULL WHERE id = ? AND workspace_id = ?'
+      );
+      for (const sid of changes.detachCliSessionIds ?? []) detach.run(sid, id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getWorkspace(id);
+  }
+
+  /** Workspace that already uses this folder (case-insensitive on Windows). */
+  findWorkspaceByPath(folder: string): Workspace | null {
+    const abs = path.resolve(folder);
+    const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    return this.listWorkspaces().find((w) => norm(path.resolve(w.path)) === norm(abs)) ?? null;
+  }
+
+  // ---- Search by meaning ----
+
+  getCodeSearchEnabled(workspaceId: string): boolean {
+    const row = this.db.prepare('SELECT code_search FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { code_search?: number }
+      | undefined;
+    return Number(row?.code_search ?? 0) === 1;
+  }
+
+  setCodeSearchEnabled(workspaceId: string, enabled: boolean): void {
+    this.db.prepare('UPDATE workspaces SET code_search = ? WHERE id = ?').run(enabled ? 1 : 0, workspaceId);
+  }
+
+  private transaction(run: () => void): void {
+    this.db.exec('BEGIN');
+    try {
+      run();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** Vector store of one workspace (its folder and worktrees). */
+  codeIndexStore(workspaceId: string): CodeIndexStore {
+    const toBlob = (v: Float32Array) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    // Copied so the bytes are aligned for Float32Array
+    const toChunk = (r: Record<string, unknown>) => ({
+      startLine: Number(r.start_line),
+      endLine: Number(r.end_line),
+      vector: new Float32Array(new Uint8Array(r.vector as Uint8Array).buffer),
+    });
+    return {
+      files: (root) => {
+        const rows = this.db
+          .prepare('SELECT path, mtime_ms, size, hash, model FROM code_index_files WHERE root = ?')
+          .all(root) as Array<Record<string, unknown>>;
+        return new Map(
+          rows.map((r) => [
+            String(r.path),
+            { mtimeMs: Number(r.mtime_ms), size: Number(r.size), hash: String(r.hash), model: String(r.model) },
+          ])
+        );
+      },
+      putFile: (root, filePath, file, chunks) =>
+        this.transaction(() => {
+          // Deleting the row drops its old chunks (cascade)
+          this.db.prepare('DELETE FROM code_index_files WHERE root = ? AND path = ?').run(root, filePath);
+          this.db
+            .prepare(
+              'INSERT INTO code_index_files (root, path, workspace_id, mtime_ms, size, hash, model) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            )
+            .run(root, filePath, workspaceId, file.mtimeMs, file.size, file.hash, file.model);
+          const insert = this.db.prepare(
+            'INSERT INTO code_index_chunks (root, path, start_line, end_line, vector) VALUES (?, ?, ?, ?, ?)'
+          );
+          for (const c of chunks) insert.run(root, filePath, c.startLine, c.endLine, toBlob(c.vector));
+        }),
+      touchFile: (root, filePath, mtimeMs, size) => {
+        this.db
+          .prepare('UPDATE code_index_files SET mtime_ms = ?, size = ? WHERE root = ? AND path = ?')
+          .run(mtimeMs, size, root, filePath);
+      },
+      deleteFiles: (root, paths) =>
+        this.transaction(() => {
+          const remove = this.db.prepare('DELETE FROM code_index_files WHERE root = ? AND path = ?');
+          for (const p of paths) remove.run(root, p);
+        }),
+      findByHash: (hash, model) => {
+        const file = this.db
+          .prepare('SELECT root, path FROM code_index_files WHERE hash = ? AND model = ? LIMIT 1')
+          .get(hash, model) as { root: string; path: string } | undefined;
+        if (!file) return null;
+        const rows = this.db
+          .prepare('SELECT start_line, end_line, vector FROM code_index_chunks WHERE root = ? AND path = ?')
+          .all(file.root, file.path) as Array<Record<string, unknown>>;
+        return rows.map(toChunk);
+      },
+      chunks: (root, model) => {
+        const rows = this.db
+          .prepare(
+            `SELECT c.path, c.start_line, c.end_line, c.vector FROM code_index_chunks c
+             JOIN code_index_files f ON f.root = c.root AND f.path = c.path
+             WHERE c.root = ? AND f.model = ?`
+          )
+          .all(root, model) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({ path: String(r.path), ...toChunk(r) }));
+      },
+    };
+  }
+
+  /** When the folder's index was last completed with this model (null: not ready). */
+  getCodeIndexedAt(root: string, model: string): number | null {
+    const row = this.db
+      .prepare('SELECT indexed_at FROM code_index_roots WHERE root = ? AND model = ?')
+      .get(root, model) as { indexed_at?: number } | undefined;
+    return row ? Number(row.indexed_at) : null;
+  }
+
+  setCodeIndexed(workspaceId: string, root: string, model: string): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO code_index_roots (root, workspace_id, model, indexed_at) VALUES (?, ?, ?, ?)')
+      .run(root, workspaceId, model, Date.now());
+  }
+
+  getCodeIndexCounts(root: string): { files: number; chunks: number } {
+    const count = (table: string) =>
+      Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE root = ?`).get(root) as { n: number }).n);
+    return { files: count('code_index_files'), chunks: count('code_index_chunks') };
+  }
+
+  /** Forgets one folder's index, or all of a workspace's. */
+  deleteCodeIndex(target: { root: string } | { workspaceId: string }): void {
+    const [column, value] = 'root' in target ? ['root', target.root] : ['workspace_id', target.workspaceId];
+    this.db.prepare(`DELETE FROM code_index_files WHERE ${column} = ?`).run(value);
+    this.db.prepare(`DELETE FROM code_index_roots WHERE ${column} = ?`).run(value);
+  }
+
+  deleteWorkspace(id: string): boolean {
+    // Removing a group is not deleting its chats on other computers: drop its pending deletions
+    this.db.prepare('DELETE FROM chat_sync_deletions WHERE workspace_id = ?').run(id);
+    const res = this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  updateWorkspaceGitSync(id: string, patch: { autoPush?: boolean; workBranch?: string | null }): Workspace | null {
+    const current = this.getWorkspace(id);
+    if (!current) return null;
+    const autoPush = patch.autoPush !== undefined ? patch.autoPush : Boolean(current.autoPush);
+    const workBranch =
+      patch.workBranch !== undefined ? patch.workBranch?.trim() || null : (current.workBranch ?? null);
+    this.db
+      .prepare('UPDATE workspaces SET auto_push = ?, work_branch = ? WHERE id = ?')
+      .run(autoPush ? 1 : 0, workBranch, id);
+    return { ...current, autoPush, workBranch };
+  }
+
+  private mapWorkspace(r: Record<string, unknown>): Workspace {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      path: String(r.path),
+      autoPush: Number(r.auto_push ?? 0) === 1,
+      workBranch: r.work_branch ? String(r.work_branch) : null,
+      displayName: r.display_name ? String(r.display_name) : null,
+      sortOrder: Number(r.sort_order ?? 0),
+      createdAt: Number(r.created_at),
+      lastOpenedAt: Number(r.last_opened_at),
+    };
+  }
+
+  // ---- Sessions ----
+
+  listSessions(workspaceId?: string): Session[] {
+    const rows = workspaceId
+      ? (this.db
+          .prepare('SELECT * FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC')
+          .all(workspaceId) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare('SELECT * FROM sessions ORDER BY updated_at DESC')
+          .all() as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapSession(r));
+  }
+
+  getSession(id: string): Session | null {
+    const row = this.db
+      .prepare('SELECT * FROM sessions WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapSession(row) : null;
+  }
+
+  findSessionByExternalId(
+    provider: CliAuthProvider,
+    externalId: string
+  ): Session | null {
+    const col = {
+      'claude-code': 'claude_session_id',
+      antigravity: 'antigravity_conversation_id',
+      codex: 'codex_thread_id',
+    }[provider];
+    const row = this.db
+      .prepare(`SELECT * FROM sessions WHERE ${col} = ? ORDER BY updated_at DESC LIMIT 1`)
+      .get(externalId) as Record<string, unknown> | undefined;
+    return row ? this.mapSession(row) : null;
+  }
+
+  createSession(input: {
+    id?: string;
+    workspaceId: string;
+    title?: string;
+    backend?: SessionBackend;
+    modelId?: string | null;
+    approvalMode?: ApprovalMode;
+    enabledMcpServers?: string[];
+    claudeSessionId?: string | null;
+    antigravityConversationId?: string | null;
+    codexThreadId?: string | null;
+    worktreePath?: string | null;
+    worktreeBranch?: string | null;
+  }): Session {
+    const id = input.id ?? `sess_${crypto.randomUUID().slice(0, 10)}`;
+    const now = Date.now();
+    const title = (input.title && input.title.trim()) || 'New Chat';
+    const backend: SessionBackend = input.backend ?? 'lmstudio';
+    const approvalMode: ApprovalMode = input.approvalMode ?? 'ask';
+    const enabledMcpServers = input.enabledMcpServers ?? [];
+    const claudeSessionId = input.claudeSessionId ?? null;
+    const antigravityConversationId = input.antigravityConversationId ?? null;
+    const codexThreadId = input.codexThreadId ?? null;
+    // New chats go to the top of their workspace group in the sidebar
+    const sortOrder = this.nextSessionSortOrder(input.workspaceId);
+
+    this.db
+      .prepare(
+        `INSERT INTO sessions (
+          id, workspace_id, title, backend, model_id, approval_mode, plan_json, compacted_summary,
+          enabled_mcp_json, claude_session_id, antigravity_conversation_id, codex_thread_id, worktree_path, worktree_branch,
+          sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, '[]', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.workspaceId,
+        title,
+        backend,
+        input.modelId ?? null,
+        approvalMode,
+        JSON.stringify(enabledMcpServers),
+        claudeSessionId,
+        antigravityConversationId,
+        codexThreadId,
+        input.worktreePath ?? null,
+        input.worktreeBranch ?? null,
+        sortOrder,
+        now,
+        now
+      );
+
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      title,
+      backend,
+      modelId: input.modelId ?? null,
+      approvalMode,
+      plan: [],
+      compactedSummary: null,
+      enabledMcpServers,
+      claudeSessionId,
+      antigravityConversationId,
+      codexThreadId,
+      worktreePath: input.worktreePath ?? null,
+      worktreeBranch: input.worktreeBranch ?? null,
+      claudeModel: null,
+      antigravityModel: null,
+      codexModel: null,
+      systemPromptPresetId: null,
+      systemPromptOverride: null,
+      includeProjectInstructions: true,
+      thinkingMode: 'default',
+      sortOrder,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  private nextSessionSortOrder(workspaceId: string): number {
+    const row = this.db
+      .prepare('SELECT COALESCE(MIN(sort_order), 1) - 1 AS n FROM sessions WHERE workspace_id = ?')
+      .get(workspaceId) as { n: number };
+    return Number(row.n);
+  }
+
+  /** Stores the sidebar chat order, first id on top. */
+  reorderSessions(ids: string[]): void {
+    const stmt = this.db.prepare('UPDATE sessions SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, i) => stmt.run(i, id));
+  }
+
+  updateSession(
+    id: string,
+    patch: Partial<{
+      title: string;
+      backend: SessionBackend;
+      modelId: string | null;
+      approvalMode: ApprovalMode;
+      plan: PlanItem[];
+      compactedSummary: string | null;
+      enabledMcpServers: string[];
+      claudeSessionId: string | null;
+      antigravityConversationId: string | null;
+      codexThreadId: string | null;
+      claudeModel: string | null;
+      antigravityModel: string | null;
+      codexModel: string | null;
+      systemPromptPresetId: string | null;
+      systemPromptOverride: string | null;
+      includeProjectInstructions: boolean;
+      thinkingMode: ThinkingMode;
+      worktreePath: string | null;
+      worktreeBranch: string | null;
+    }>
+  ): Session | null {
+    const current = this.getSession(id);
+    if (!current) return null;
+
+    const nextTitle = patch.title !== undefined ? patch.title : current.title;
+    const nextBackend = patch.backend !== undefined ? patch.backend : current.backend;
+    const nextModel = patch.modelId !== undefined ? patch.modelId : current.modelId;
+    const nextMode = patch.approvalMode !== undefined ? patch.approvalMode : current.approvalMode;
+    const nextPlan = patch.plan !== undefined ? patch.plan : current.plan;
+    const nextSummary =
+      patch.compactedSummary !== undefined ? patch.compactedSummary : current.compactedSummary;
+    const nextMcp =
+      patch.enabledMcpServers !== undefined
+        ? patch.enabledMcpServers
+        : (current.enabledMcpServers ?? []);
+    const nextClaudeId =
+      patch.claudeSessionId !== undefined
+        ? patch.claudeSessionId
+        : (current.claudeSessionId ?? null);
+    const nextAgyId =
+      patch.antigravityConversationId !== undefined
+        ? patch.antigravityConversationId
+        : (current.antigravityConversationId ?? null);
+    const nextCodexId =
+      patch.codexThreadId !== undefined ? patch.codexThreadId : (current.codexThreadId ?? null);
+    const nextCodexModel =
+      patch.codexModel !== undefined ? patch.codexModel || null : (current.codexModel ?? null);
+    const nextClaudeModel =
+      patch.claudeModel !== undefined ? patch.claudeModel || null : (current.claudeModel ?? null);
+    const nextAgyModel =
+      patch.antigravityModel !== undefined
+        ? patch.antigravityModel || null
+        : (current.antigravityModel ?? null);
+    const nextPresetId =
+      patch.systemPromptPresetId !== undefined
+        ? patch.systemPromptPresetId || null
+        : (current.systemPromptPresetId ?? null);
+    const nextOverride =
+      patch.systemPromptOverride !== undefined
+        ? patch.systemPromptOverride?.trim()
+          ? patch.systemPromptOverride
+          : null
+        : (current.systemPromptOverride ?? null);
+    const nextIncludeInstr =
+      patch.includeProjectInstructions !== undefined
+        ? Boolean(patch.includeProjectInstructions)
+        : current.includeProjectInstructions !== false;
+    const nextThinking: ThinkingMode =
+      patch.thinkingMode !== undefined && THINKING_MODES.includes(patch.thinkingMode)
+        ? patch.thinkingMode
+        : (current.thinkingMode ?? 'default');
+    const nextWorktreePath =
+      patch.worktreePath !== undefined ? patch.worktreePath : (current.worktreePath ?? null);
+    const nextWorktreeBranch =
+      patch.worktreeBranch !== undefined ? patch.worktreeBranch : (current.worktreeBranch ?? null);
+    const now = Date.now();
+
+    this.db
+      .prepare(
+        `UPDATE sessions
+         SET title = ?, backend = ?, model_id = ?, approval_mode = ?, plan_json = ?,
+             compacted_summary = ?, enabled_mcp_json = ?, claude_session_id = ?,
+             antigravity_conversation_id = ?, claude_model = ?, antigravity_model = ?,
+             codex_thread_id = ?, codex_model = ?,
+             system_prompt_preset_id = ?, system_prompt_override = ?, include_project_instructions = ?,
+             thinking_mode = ?, worktree_path = ?, worktree_branch = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextTitle,
+        nextBackend,
+        nextModel,
+        nextMode,
+        JSON.stringify(nextPlan),
+        nextSummary,
+        JSON.stringify(nextMcp),
+        nextClaudeId,
+        nextAgyId,
+        nextClaudeModel,
+        nextAgyModel,
+        nextCodexId,
+        nextCodexModel,
+        nextPresetId,
+        nextOverride,
+        nextIncludeInstr ? 1 : 0,
+        nextThinking,
+        nextWorktreePath,
+        nextWorktreeBranch,
+        now,
+        id
+      );
+
+    return {
+      ...current,
+      title: nextTitle,
+      backend: nextBackend,
+      modelId: nextModel,
+      approvalMode: nextMode,
+      plan: nextPlan,
+      compactedSummary: nextSummary,
+      enabledMcpServers: nextMcp,
+      claudeSessionId: nextClaudeId,
+      antigravityConversationId: nextAgyId,
+      claudeModel: nextClaudeModel,
+      worktreePath: nextWorktreePath,
+      worktreeBranch: nextWorktreeBranch,
+      antigravityModel: nextAgyModel,
+      codexThreadId: nextCodexId,
+      codexModel: nextCodexModel,
+      systemPromptPresetId: nextPresetId,
+      systemPromptOverride: nextOverride,
+      includeProjectInstructions: nextIncludeInstr,
+      thinkingMode: nextThinking,
+      updatedAt: now,
+    };
+  }
+
+  /**
+   * Deletes a chat. A chat that was synced before leaves a pending deletion so the next chat sync
+   * removes it on GitHub too (`recordSyncDeletion: false` when the sync itself deletes it).
+   */
+  deleteSession(id: string, options: { recordSyncDeletion?: boolean } = {}): boolean {
+    const loopId = this.getMeta<{ loopId?: string }>(`review:${id}`)?.loopId;
+    this.deleteMeta(`review:${id}`);
+    // A "Fix and re-review" loop goes with the last of its review chats
+    if (loopId) {
+      const loop = this.getMeta<{ reviewSessionIds: string[] }>(`reviewLoop:${loopId}`);
+      if (!loop?.reviewSessionIds.some((s) => s !== id && this.getSession(s))) this.deleteMeta(`reviewLoop:${loopId}`);
+    }
+    if (options.recordSyncDeletion !== false) {
+      const row = this.db.prepare('SELECT workspace_id, sync_hash FROM sessions WHERE id = ?').get(id) as
+        | { workspace_id: string; sync_hash: string | null }
+        | undefined;
+      if (row?.sync_hash) {
+        this.db
+          .prepare(
+            'INSERT OR REPLACE INTO chat_sync_deletions (session_id, workspace_id, deleted_at, sync_hash) VALUES (?, ?, ?, ?)'
+          )
+          .run(id, row.workspace_id, Date.now(), row.sync_hash);
+      }
+    }
+    const res = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // ---- Chat sync ----
+
+  /** Last-synced state of a chat (null when never synced from this machine). */
+  getChatSyncState(id: string): { hash: string; localHash: string | null; syncedAt: number } | null {
+    const r = this.db.prepare('SELECT sync_hash, sync_local_hash, synced_at FROM sessions WHERE id = ?').get(id) as
+      | { sync_hash: string | null; sync_local_hash: string | null; synced_at: number | null }
+      | undefined;
+    if (!r?.sync_hash) return null;
+    return { hash: r.sync_hash, localHash: r.sync_local_hash, syncedAt: Number(r.synced_at ?? 0) };
+  }
+
+  /** Records a successful sync of a chat without touching its updated_at. */
+  setChatSynced(id: string, state: { hash: string; localHash: string; syncedAt: number }): void {
+    this.db
+      .prepare('UPDATE sessions SET sync_hash = ?, sync_local_hash = ?, synced_at = ? WHERE id = ?')
+      .run(state.hash, state.localHash, state.syncedAt, id);
+  }
+
+  /** Per-machine recap choice; not synced and doesn't change updated_at. */
+  setChatSyncFullHistory(id: string, value: boolean): void {
+    this.db.prepare('UPDATE sessions SET chat_sync_full_history = ? WHERE id = ?').run(value ? 1 : 0, id);
+  }
+
+  /**
+   * The Plan first switch; per machine, so it doesn't change updated_at. A change forgets an earlier
+   * plan unless `proposed` says there is one. Returns false when the switch already was that way.
+   */
+  setPlanFirst(id: string, value: boolean, proposed = false): boolean {
+    const { changes } = this.db
+      .prepare('UPDATE sessions SET plan_first = ?, plan_proposed = ? WHERE id = ? AND plan_first != ?')
+      .run(value ? 1 : 0, value && proposed ? 1 : 0, id, value ? 1 : 0);
+    return Number(changes) > 0;
+  }
+
+  /** A plan turn completed. Returns false when the switch is off or a plan was already proposed. */
+  setPlanProposed(id: string): boolean {
+    const { changes } = this.db
+      .prepare('UPDATE sessions SET plan_proposed = 1 WHERE id = ? AND plan_first = 1 AND plan_proposed = 0')
+      .run(id);
+    return Number(changes) > 0;
+  }
+
+  listChatSyncDeletions(workspaceIds: string[]): Array<{ sessionId: string; workspaceId: string; deletedAt: number; hash: string }> {
+    if (workspaceIds.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM chat_sync_deletions WHERE workspace_id IN (${workspaceIds.map(() => '?').join(',')})`
+      )
+      .all(...workspaceIds) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      sessionId: String(r.session_id),
+      workspaceId: String(r.workspace_id),
+      deletedAt: Number(r.deleted_at),
+      hash: String(r.sync_hash),
+    }));
+  }
+
+  clearChatSyncDeletion(sessionId: string): void {
+    this.db.prepare('DELETE FROM chat_sync_deletions WHERE session_id = ?').run(sessionId);
+  }
+
+  getRepoKeyCache(workspaceId: string): { repoKey: string | null; checkedAt: number } | null {
+    const r = this.db.prepare('SELECT repo_key, checked_at FROM chat_sync_repo_keys WHERE workspace_id = ?').get(workspaceId) as
+      | { repo_key: string | null; checked_at: number }
+      | undefined;
+    return r ? { repoKey: r.repo_key ?? null, checkedAt: Number(r.checked_at) } : null;
+  }
+
+  setRepoKeyCache(workspaceId: string, repoKey: string | null): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO chat_sync_repo_keys (workspace_id, repo_key, checked_at) VALUES (?, ?, ?)')
+      .run(workspaceId, repoKey, Date.now());
+  }
+
+  /**
+   * Writes a chat that came from chat sync: creates it (or replaces its fields and messages)
+   * keeping its id, times and message ids, with the CLI session ids cleared (they belong to the
+   * machine that made them). One transaction; updated_at ends as the synced value.
+   */
+  writeSyncedChat(input: {
+    session: Omit<Session, 'claudeSessionId' | 'antigravityConversationId' | 'codexThreadId' | 'geminiSessionId' | 'worktreePath' | 'worktreeBranch'>;
+    messages: StoredMessage[];
+    originMachine: string | null;
+  }): void {
+    const s = input.session;
+    this.db.exec('BEGIN');
+    try {
+      const exists = this.db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(s.id);
+      if (!exists) {
+        const sortOrder = this.nextSessionSortOrder(s.workspaceId);
+        this.db
+          .prepare(
+            `INSERT INTO sessions (id, workspace_id, title, backend, model_id, approval_mode, plan_json, compacted_summary,
+               enabled_mcp_json, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '[]', NULL, '[]', ?, ?, ?)`
+          )
+          .run(s.id, s.workspaceId, s.title, s.backend, s.modelId, s.approvalMode, sortOrder, s.createdAt, s.updatedAt);
+      }
+      this.db
+        .prepare(
+          `UPDATE sessions SET title = ?, backend = ?, model_id = ?, approval_mode = ?, plan_json = ?, compacted_summary = ?,
+             enabled_mcp_json = ?, claude_session_id = NULL, antigravity_conversation_id = NULL, codex_thread_id = NULL, claude_model = ?,
+             antigravity_model = ?, codex_model = ?, system_prompt_preset_id = ?, system_prompt_override = ?, include_project_instructions = ?,
+             thinking_mode = ?, origin_machine = ?, created_at = ? WHERE id = ?`
+        )
+        .run(
+          s.title,
+          s.backend,
+          s.modelId,
+          s.approvalMode,
+          JSON.stringify(s.plan ?? []),
+          s.compactedSummary,
+          JSON.stringify(s.enabledMcpServers ?? []),
+          s.claudeModel ?? null,
+          s.antigravityModel ?? null,
+          s.codexModel ?? null,
+          s.systemPromptPresetId ?? null,
+          s.systemPromptOverride ?? null,
+          s.includeProjectInstructions === false ? 0 : 1,
+          s.thinkingMode ?? 'default',
+          input.originMachine,
+          s.createdAt,
+          s.id
+        );
+      this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(s.id);
+      for (const m of input.messages) this.insertMessage({ ...m, sessionId: s.id });
+      this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(s.updatedAt, s.id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private mapSession(r: Record<string, unknown>): Session {
+    let plan: PlanItem[] = [];
+    try {
+      plan = JSON.parse(String(r.plan_json ?? '[]')) as PlanItem[];
+    } catch {
+      plan = [];
+    }
+    let enabledMcpServers: string[] = [];
+    try {
+      enabledMcpServers = JSON.parse(String(r.enabled_mcp_json ?? '[]')) as string[];
+    } catch {
+      enabledMcpServers = [];
+    }
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      title: String(r.title),
+      backend: (r.backend ? String(r.backend) : 'lmstudio') as SessionBackend,
+      modelId: r.model_id ? String(r.model_id) : null,
+      approvalMode: String(r.approval_mode) as ApprovalMode,
+      plan,
+      compactedSummary: r.compacted_summary ? String(r.compacted_summary) : null,
+      enabledMcpServers,
+      claudeSessionId: r.claude_session_id ? String(r.claude_session_id) : null,
+      antigravityConversationId: r.antigravity_conversation_id
+        ? String(r.antigravity_conversation_id)
+        : null,
+      codexThreadId: r.codex_thread_id ? String(r.codex_thread_id) : null,
+      worktreePath: r.worktree_path ? String(r.worktree_path) : null,
+      worktreeBranch: r.worktree_branch ? String(r.worktree_branch) : null,
+      claudeModel: r.claude_model ? String(r.claude_model) : null,
+      antigravityModel: r.antigravity_model ? String(r.antigravity_model) : null,
+      codexModel: r.codex_model ? String(r.codex_model) : null,
+      systemPromptPresetId: r.system_prompt_preset_id ? String(r.system_prompt_preset_id) : null,
+      systemPromptOverride: r.system_prompt_override ? String(r.system_prompt_override) : null,
+      includeProjectInstructions: r.include_project_instructions === undefined ? true : Number(r.include_project_instructions) !== 0,
+      thinkingMode: THINKING_MODES.includes(r.thinking_mode as ThinkingMode)
+        ? (r.thinking_mode as ThinkingMode)
+        : 'default',
+      originMachine: r.origin_machine ? String(r.origin_machine) : null,
+      syncedAt: r.synced_at == null ? null : Number(r.synced_at),
+      chatSyncFullHistory: Number(r.chat_sync_full_history ?? 0) !== 0,
+      planFirst: Number(r.plan_first ?? 0) !== 0,
+      planProposed: Number(r.plan_proposed ?? 0) !== 0,
+      sortOrder: Number(r.sort_order ?? 0),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // ---- Messages ----
+
+  listMessages(sessionId: string, includeCompacted = true): StoredMessage[] {
+    const sql = includeCompacted
+      ? 'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC'
+      : 'SELECT * FROM messages WHERE session_id = ? AND compacted = 0 ORDER BY created_at ASC, rowid ASC';
+    const rows = this.db.prepare(sql).all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMessage(r));
+  }
+
+  insertMessage(msg: StoredMessage): void {
+    this.db
+      .prepare(
+        `INSERT INTO messages (
+          id, session_id, turn_id, role, content, thinking, tool_calls_json,
+          tool_call_id, tool_name, is_error, diff, file_path, images_json, attachments_json, subagent_json, compacted, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      )
+      .run(
+        msg.id,
+        msg.sessionId,
+        msg.turnId,
+        msg.role,
+        msg.content,
+        msg.thinking ?? null,
+        msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+        msg.toolCallId ?? null,
+        msg.toolName ?? null,
+        msg.isError ? 1 : 0,
+        msg.diff ?? null,
+        msg.filePath ?? null,
+        msg.images && msg.images.length > 0 ? JSON.stringify(msg.images) : null,
+        msg.attachments && msg.attachments.length > 0 ? JSON.stringify(msg.attachments) : null,
+        msg.subagent ? JSON.stringify(msg.subagent) : null,
+        msg.createdAt
+      );
+    this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(Date.now(), msg.sessionId);
+  }
+
+  deleteMessages(messageIds: string[]): number {
+    const stmt = this.db.prepare('DELETE FROM messages WHERE id = ?');
+    let n = 0;
+    for (const id of messageIds) {
+      n += Number(stmt.run(id).changes);
+    }
+    return n;
+  }
+
+  /** Stores (or replaces) one turn's token counts and cost. */
+  saveTurnUsage(sessionId: string, turnId: string, usage: TurnUsage): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO turn_usage
+          (session_id, turn_id, input_tokens, output_tokens, cached_input_tokens, cost_usd, estimated,
+           prompt_tps, output_tps, draft_acceptance, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        sessionId,
+        turnId,
+        Math.round(usage.inputTokens),
+        Math.round(usage.outputTokens),
+        Math.round(usage.cachedInputTokens ?? 0),
+        usage.costUsd ?? null,
+        usage.estimated ? 1 : 0,
+        usage.promptTokensPerSecond ?? null,
+        usage.outputTokensPerSecond ?? null,
+        usage.draftAcceptance ?? null,
+        Date.now()
+      );
+  }
+
+  /** A chat's per-turn usage, oldest first. Kept after messages are deleted: the tokens were spent. */
+  listTurnUsage(sessionId: string): TurnUsageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM turn_usage WHERE session_id = ? ORDER BY created_at ASC')
+      .all(sessionId) as Record<string, unknown>[];
+    return rows.map((r) => {
+      const rec: TurnUsageRecord = {
+        sessionId: String(r.session_id),
+        turnId: String(r.turn_id),
+        inputTokens: Number(r.input_tokens),
+        outputTokens: Number(r.output_tokens),
+        createdAt: Number(r.created_at),
+      };
+      if (Number(r.cached_input_tokens) > 0) rec.cachedInputTokens = Number(r.cached_input_tokens);
+      if (r.cost_usd !== null && r.cost_usd !== undefined) rec.costUsd = Number(r.cost_usd);
+      if (Number(r.estimated)) rec.estimated = true;
+      if (typeof r.prompt_tps === 'number') rec.promptTokensPerSecond = r.prompt_tps;
+      if (typeof r.output_tps === 'number') rec.outputTokensPerSecond = r.output_tps;
+      if (typeof r.draft_acceptance === 'number') rec.draftAcceptance = r.draft_acceptance;
+      return rec;
+    });
+  }
+
+  getTerminalHandoff(sessionId: string): { handoff: TerminalHandoff; mark: number | null } | null {
+    const row = this.db.prepare('SELECT mark, handoff_json FROM terminal_handoffs WHERE session_id = ?').get(sessionId) as
+      | { mark: number | null; handoff_json: string }
+      | undefined;
+    if (!row) return null;
+    return { handoff: JSON.parse(row.handoff_json) as TerminalHandoff, mark: row.mark === null ? null : Number(row.mark) };
+  }
+
+  /** The chat that has this CLI conversation open in a terminal (two chats can share one). */
+  findTerminalHandoffByConversation(conversationId: string): TerminalHandoff | null {
+    const row = this.db.prepare('SELECT handoff_json FROM terminal_handoffs WHERE conversation_id = ?').get(conversationId) as
+      | { handoff_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.handoff_json) as TerminalHandoff) : null;
+  }
+
+  saveTerminalHandoff(handoff: TerminalHandoff, mark: number | null): void {
+    this.db
+      .prepare(
+        'INSERT OR REPLACE INTO terminal_handoffs (session_id, conversation_id, mark, handoff_json) VALUES (?, ?, ?, ?)'
+      )
+      .run(handoff.sessionId, handoff.conversationId, mark, JSON.stringify(handoff));
+  }
+
+  deleteTerminalHandoff(sessionId: string): void {
+    this.db.prepare('DELETE FROM terminal_handoffs WHERE session_id = ?').run(sessionId);
+  }
+
+  /** Remembers that a turn is running, until `saveTurnFailure` or `clearTurnFailure`. */
+  markTurnRunning(sessionId: string, turnId: string): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO turn_failures (session_id, turn_id, state, created_at) VALUES (?, ?, 'running', ?)")
+      .run(sessionId, turnId, Date.now());
+  }
+
+  saveTurnFailure(failure: TurnFailure): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO turn_failures (session_id, turn_id, state, error, details_json, created_at)
+          VALUES (?, ?, 'failed', ?, ?, ?)`
+      )
+      .run(
+        failure.sessionId,
+        failure.turnId,
+        failure.error,
+        failure.details ? JSON.stringify(failure.details) : null,
+        failure.createdAt
+      );
+  }
+
+  /** The turn ended without a failure. */
+  clearTurnFailure(sessionId: string, turnId: string): void {
+    this.db.prepare('DELETE FROM turn_failures WHERE session_id = ? AND turn_id = ?').run(sessionId, turnId);
+  }
+
+  /** Turns still marked as running when the daemon starts were cut off: they become failures. */
+  failInterruptedTurns(error: string): number {
+    const details: TurnFailureDetails = { reason: 'interrupted' };
+    const res = this.db
+      .prepare("UPDATE turn_failures SET state = 'failed', error = ?, details_json = ? WHERE state = 'running'")
+      .run(error, JSON.stringify(details));
+    return Number(res.changes);
+  }
+
+  /** Forgets failures whose whole turn was deleted from the chat. */
+  pruneTurnFailures(sessionId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM turn_failures WHERE session_id = ? AND state = 'failed'
+          AND turn_id NOT IN (SELECT turn_id FROM messages WHERE session_id = ?)`
+      )
+      .run(sessionId, sessionId);
+  }
+
+  listTurnFailures(sessionId: string): TurnFailure[] {
+    const rows = this.db
+      .prepare("SELECT * FROM turn_failures WHERE session_id = ? AND state = 'failed' ORDER BY created_at ASC")
+      .all(sessionId) as Record<string, unknown>[];
+    return rows.map((r) => {
+      const failure: TurnFailure = {
+        sessionId: String(r.session_id),
+        turnId: String(r.turn_id),
+        error: String(r.error),
+        createdAt: Number(r.created_at),
+      };
+      if (r.details_json) {
+        try {
+          failure.details = JSON.parse(String(r.details_json)) as TurnFailureDetails;
+        } catch {
+          // The error text is enough
+        }
+      }
+      return failure;
+    });
+  }
+
+  markMessagesCompacted(messageIds: string[]): void {
+    const stmt = this.db.prepare('UPDATE messages SET compacted = 1 WHERE id = ?');
+    for (const id of messageIds) {
+      stmt.run(id);
+    }
+  }
+
+  private mapMessage(r: Record<string, unknown>): StoredMessage {
+    let toolCalls;
+    if (r.tool_calls_json) {
+      try {
+        toolCalls = JSON.parse(String(r.tool_calls_json));
+      } catch {
+        toolCalls = undefined;
+      }
+    }
+    let images: MessageImage[] | undefined;
+    if (r.images_json) {
+      try {
+        images = JSON.parse(String(r.images_json)) as MessageImage[];
+      } catch {
+        images = undefined;
+      }
+    }
+    let attachments: MessageAttachment[] | undefined;
+    if (r.attachments_json) {
+      try {
+        attachments = JSON.parse(String(r.attachments_json)) as MessageAttachment[];
+      } catch {
+        attachments = undefined;
+      }
+    }
+    let subagent: StoredMessage['subagent'];
+    if (r.subagent_json) {
+      try {
+        subagent = JSON.parse(String(r.subagent_json)) as StoredMessage['subagent'];
+      } catch {
+        subagent = undefined;
+      }
+    }
+    return {
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      turnId: String(r.turn_id),
+      role: String(r.role) as StoredMessage['role'],
+      content: String(r.content),
+      thinking: r.thinking ? String(r.thinking) : undefined,
+      toolCalls,
+      toolCallId: r.tool_call_id ? String(r.tool_call_id) : undefined,
+      toolName: r.tool_name ? String(r.tool_name) : undefined,
+      isError: Number(r.is_error) === 1,
+      diff: r.diff ? String(r.diff) : undefined,
+      filePath: r.file_path ? String(r.file_path) : undefined,
+      images,
+      attachments,
+      subagent,
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  // ---- Checkpoints ----
+
+  listCheckpoints(sessionId: string): CheckpointInfo[] {
+    const rows = this.db
+      .prepare('SELECT * FROM checkpoints WHERE session_id = ? ORDER BY created_at DESC')
+      .all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      turnId: String(r.turn_id),
+      ref: String(r.ref),
+      commitSha: String(r.commit_sha),
+      summary: String(r.summary),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  getCheckpoint(id: string): CheckpointInfo | null {
+    const r = this.db
+      .prepare('SELECT * FROM checkpoints WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      turnId: String(r.turn_id),
+      ref: String(r.ref),
+      commitSha: String(r.commit_sha),
+      summary: String(r.summary),
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  // ---- Job chains (stored as one JSON document per chain) ----
+
+  saveJobChain(chain: { id: string; workspaceId: string; status: string; createdAt: number; updatedAt: number }): void {
+    this.db
+      .prepare(
+        `INSERT INTO job_chains (id, workspace_id, status, chain_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, chain_json = excluded.chain_json, updated_at = excluded.updated_at`
+      )
+      .run(chain.id, chain.workspaceId, chain.status, JSON.stringify(chain), chain.createdAt, chain.updatedAt);
+  }
+
+  /** Raw stored chains (parsed JSON), oldest first; the runner validates them. */
+  listJobChainRows(): unknown[] {
+    const rows = this.db.prepare('SELECT chain_json FROM job_chains ORDER BY created_at ASC, rowid ASC').all() as Array<{
+      chain_json: string;
+    }>;
+    const out: unknown[] = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.chain_json));
+      } catch {
+        // Skip a damaged row
+      }
+    }
+    return out;
+  }
+
+  deleteJobChain(id: string): void {
+    this.db.prepare('DELETE FROM job_chains WHERE id = ?').run(id);
+  }
+
+  // ---- Run samples (Forecast) ----
+
+  /** Stores one finished run (a `sourceKey` already stored is ignored) and drops the oldest past the cap. */
+  addRunSample(sample: RunSample): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO run_samples
+          (source_key, backend, model, thinking_mode, started_at, ended_at, waited_ms, outcome, quota_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        sample.sourceKey,
+        sample.backend,
+        sample.model,
+        sample.thinkingMode,
+        sample.startedAt,
+        sample.endedAt,
+        sample.waitedMs,
+        sample.outcome,
+        JSON.stringify(sample.quota)
+      );
+    this.db
+      .prepare('DELETE FROM run_samples WHERE id IN (SELECT id FROM run_samples ORDER BY ended_at DESC, id DESC LIMIT -1 OFFSET ?)')
+      .run(MAX_RUN_SAMPLES);
+  }
+
+  /** Newest first. */
+  listRunSamples(): RunSample[] {
+    const rows = this.db.prepare('SELECT * FROM run_samples ORDER BY ended_at DESC, id DESC').all() as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => {
+      let quota: RunSample['quota'] = [];
+      try {
+        quota = JSON.parse(String(r.quota_json));
+      } catch {
+        // Damaged: the duration is still good
+      }
+      return {
+        sourceKey: String(r.source_key),
+        backend: r.backend as SessionBackend,
+        model: String(r.model),
+        thinkingMode: r.thinking_mode as ThinkingMode,
+        startedAt: Number(r.started_at),
+        endedAt: Number(r.ended_at),
+        waitedMs: Number(r.waited_ms),
+        outcome: r.outcome as RunSample['outcome'],
+        quota,
+      };
+    });
+  }
+
+  /** Once per database: the durations of finished job chain jobs become the first run samples. */
+  private backfillRunSamples(): void {
+    if (this.getMeta<boolean>('runSamplesBackfilled')) return;
+    for (const sample of runSamplesFromChains(this.listJobChainRows())) this.addRunSample(sample);
+    this.setMeta('runSamplesBackfilled', true);
+  }
+
+  // ---- Schedules (stored as one JSON document each) ----
+
+  saveSchedule(s: { id: string; workspaceId: string; createdAt: number }): void {
+    this.db
+      .prepare(
+        `INSERT INTO schedules (id, workspace_id, schedule_json, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET schedule_json = excluded.schedule_json`
+      )
+      .run(s.id, s.workspaceId, JSON.stringify(s), s.createdAt);
+  }
+
+  listScheduleRows(): unknown[] {
+    const rows = this.db.prepare('SELECT schedule_json FROM schedules ORDER BY created_at ASC').all() as Array<{
+      schedule_json: string;
+    }>;
+    return rows.flatMap((r) => {
+      try {
+        return [JSON.parse(r.schedule_json) as unknown];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  deleteSchedule(id: string): void {
+    this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+  }
+
+  insertCheckpoint(cp: CheckpointInfo): void {
+    this.db
+      .prepare(
+        `INSERT INTO checkpoints (id, session_id, turn_id, ref, commit_sha, summary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(cp.id, cp.sessionId, cp.turnId, cp.ref, cp.commitSha, cp.summary, cp.createdAt);
+  }
+}

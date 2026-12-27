@@ -1,0 +1,36 @@
+{
+  "name": "local_code",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgenticDeck – local-first agentic coding studio: built-in llama.cpp engine or LM Studio, plus Claude Code and Antigravity CLIs, with Git checkpoints, MCP (Blender, Godot) and a paired phone remote",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @local-code/daemon --filter @local-code/web dev",
+    "dev:daemon": "pnpm --filter @local-code/daemon dev",
+    "dev:web": "pnpm --filter @local-code/web dev",
+    "dev:desktop": "pnpm build && pnpm --filter @local-code/desktop dev",
+    "cli": "pnpm --filter @local-code/cli dev",
+    "build": "pnpm --filter @local-code/core build && pnpm --filter @local-code/daemon build && pnpm --filter @local-code/web build && pnpm --filter @local-code/cli build && pnpm --filter @local-code/desktop build",
+    "pack:desktop:linux": "pnpm build && pnpm --filter @local-code/desktop pack:linux",
+    "pack:desktop:win": "pnpm build && pnpm --filter @local-code/desktop pack:win",
+    "build:portable": "pnpm build && node scripts/build-portable.mjs",
+    "build:portable:win": "pnpm build && node scripts/build-portable.mjs --target win-x64",
+    "build:portable:appimage": "pnpm build:portable && bash scripts/build-appimage.sh",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "postject": "^1.0.0-alpha.6",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,279 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * Folder hooks for the local loop: `.localcode/hooks.json`, a subset of Claude Code's hook
+ * format. Hooks are code from the folder, so they run only while the file's hash matches
+ * the one the user trusted.
+ */
+
+export const HOOKS_FILE = '.localcode/hooks.json';
+export const HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'Stop'] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export interface HookCommand {
+  event: HookEvent;
+  /** Regular expression on the tool name; empty or `*` matches every tool. */
+  matcher: string;
+  command: string;
+  timeoutMs: number;
+}
+
+export interface HooksFile {
+  /** SHA-256 of the file's content. */
+  hash: string;
+  hooks: HookCommand[];
+  error?: string;
+}
+
+const MAX_HOOKS_BYTES = 64 * 1024;
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 600_000;
+const MAX_OUTPUT_CHARS = 10_000;
+
+/** Claude Code's names, so its matchers and scripts work unchanged. */
+const CLAUDE_TOOL_NAMES: Record<string, string> = {
+  run_command: 'Bash',
+  read_file: 'Read',
+  write_file: 'Write',
+  edit_file: 'Edit',
+  list_dir: 'LS',
+  grep: 'Grep',
+  glob: 'Glob',
+  task: 'Task',
+  load_skill: 'Skill',
+  update_plan: 'TodoWrite',
+};
+
+export function parseHooksConfig(text: string): { hooks: HookCommand[]; error?: string } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    return { hooks: [], error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!data || typeof data !== 'object') return { hooks: [], error: 'The file must hold a JSON object.' };
+  const root = ((data as { hooks?: unknown }).hooks ?? data) as Record<string, unknown>;
+  const hooks: HookCommand[] = [];
+  for (const event of HOOK_EVENTS) {
+    const groups = root[event];
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups as Array<{ matcher?: unknown; hooks?: unknown }>) {
+      if (!group || !Array.isArray(group.hooks)) continue;
+      const matcher = typeof group.matcher === 'string' ? group.matcher : '';
+      for (const h of group.hooks as Array<{ type?: unknown; command?: unknown; timeout?: unknown }>) {
+        if (!h || (h.type !== undefined && h.type !== 'command')) continue;
+        if (typeof h.command !== 'string' || !h.command.trim()) continue;
+        const seconds = Number(h.timeout);
+        hooks.push({
+          event,
+          matcher,
+          command: h.command,
+          timeoutMs: seconds > 0 ? Math.min(MAX_TIMEOUT_MS, seconds * 1000) : DEFAULT_TIMEOUT_MS,
+        });
+      }
+    }
+  }
+  return { hooks };
+}
+
+/** The folder's hooks file, or null when there is none. */
+export async function loadHooksFile(workspacePath: string): Promise<HooksFile | null> {
+  const file = path.join(workspacePath, HOOKS_FILE);
+  let content: Buffer;
+  try {
+    if ((await fs.stat(file)).size > MAX_HOOKS_BYTES) return null;
+    content = await fs.readFile(file);
+  } catch {
+    return null;
+  }
+  const hash = crypto.createHash('sha256').update(content).digest('hex');
+  return { hash, ...parseHooksConfig(content.toString('utf8')) };
+}
+
+export function hookMatches(matcher: string, toolName: string): boolean {
+  if (!matcher || matcher === '*') return true;
+  const names = [toolName, CLAUDE_TOOL_NAMES[toolName]].filter(Boolean) as string[];
+  try {
+    const re = new RegExp(`^(?:${matcher})$`);
+    return names.some((n) => re.test(n));
+  } catch {
+    return names.includes(matcher);
+  }
+}
+
+/** Tool arguments under our names plus Claude Code's (`file_path`, `old_string`, ...). */
+function toolInput(args: Record<string, unknown>, workspacePath: string): Record<string, unknown> {
+  const input: Record<string, unknown> = { ...args };
+  if (typeof args.path === 'string') input.file_path = path.resolve(workspacePath, args.path);
+  if (typeof args.old_text === 'string') input.old_string = args.old_text;
+  if (typeof args.new_text === 'string') input.new_string = args.new_text;
+  return input;
+}
+
+interface HookRun {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function killTree(pid: number): void {
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+    } else {
+      process.kill(-pid, 'SIGKILL');
+    }
+  } catch {
+    // Already gone
+  }
+}
+
+function runHookCommand(
+  hook: HookCommand,
+  input: string,
+  workspacePath: string,
+  signal?: AbortSignal
+): Promise<HookRun> {
+  // cmd.exe doesn't expand `$VAR`, and Claude Code hooks commonly use it for the project folder
+  const command =
+    process.platform === 'win32'
+      ? hook.command.replace(/\$\{?CLAUDE_PROJECT_DIR\}?/g, '%CLAUDE_PROJECT_DIR%')
+      : hook.command;
+  return new Promise<HookRun>((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const child = spawn(command, {
+      cwd: workspacePath,
+      shell: true,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      env: { ...process.env, CLAUDE_PROJECT_DIR: workspacePath },
+    });
+    const stop = () => {
+      if (child.pid !== undefined) killTree(child.pid);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, hook.timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    const done = (code: number | null) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      resolve({ code, stdout, stderr, timedOut });
+    };
+    child.stdout?.on('data', (d: Buffer) => {
+      if (stdout.length < MAX_OUTPUT_CHARS) stdout += d.toString('utf8');
+    });
+    child.stderr?.on('data', (d: Buffer) => {
+      if (stderr.length < MAX_OUTPUT_CHARS) stderr += d.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr += err.message;
+      done(1);
+    });
+    child.on('close', (code) => done(code));
+    // A hook may exit without reading its input
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+  });
+}
+
+/** The reason a hook gave for blocking (exit code 2 or a JSON decision on stdout), or null. */
+function blockReason(run: HookRun): string | null {
+  if (run.timedOut) return null;
+  if (run.code === 2) return run.stderr.trim() || run.stdout.trim() || 'Blocked by a hook.';
+  if (run.code !== 0) return null;
+  const text = run.stdout.trim();
+  if (!text.startsWith('{')) return null;
+  try {
+    const out = JSON.parse(text) as {
+      decision?: string;
+      reason?: string;
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    if (out.hookSpecificOutput?.permissionDecision === 'deny') {
+      return out.hookSpecificOutput.permissionDecisionReason || 'Blocked by a hook.';
+    }
+    return out.decision === 'block' ? out.reason || 'Blocked by a hook.' : null;
+  } catch {
+    return null;
+  }
+}
+
+function failureNote(hook: HookCommand, run: HookRun): string | null {
+  if (!run.timedOut && run.code === 0) return null;
+  const why = run.timedOut ? 'timed out' : `exit ${run.code ?? 'null'}`;
+  const detail = run.stderr.trim().split('\n')[0]?.slice(0, 200);
+  return `Note: a ${hook.event} hook failed (${why})${detail ? `: ${detail}` : ''}`;
+}
+
+export interface HookRunner {
+  /** `block` is the reason the call must not run; `notes` report hooks that failed. */
+  preToolUse(toolName: string, args: Record<string, unknown>): Promise<{ block: string | null; notes: string[] }>;
+  /** Feedback to append to the tool result. */
+  postToolUse(toolName: string, args: Record<string, unknown>, response: string): Promise<string[]>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Runner for one turn, or null when the folder has no hooks or its file isn't the trusted
+ * one. The file is read once, so editing it mid-turn changes nothing.
+ */
+export async function createHookRunner(options: {
+  workspacePath: string;
+  sessionId: string;
+  trustedHash: string | null | undefined;
+  signal?: AbortSignal;
+}): Promise<HookRunner | null> {
+  const { workspacePath, sessionId, trustedHash, signal } = options;
+  if (!trustedHash) return null;
+  const file = await loadHooksFile(workspacePath);
+  if (!file || file.hash !== trustedHash || file.hooks.length === 0) return null;
+
+  const run = async (event: HookEvent, toolName: string | null, payload: Record<string, unknown>) => {
+    const results: Array<{ hook: HookCommand; run: HookRun }> = [];
+    const input = JSON.stringify({ session_id: sessionId, hook_event_name: event, cwd: workspacePath, ...payload });
+    for (const hook of file.hooks) {
+      if (hook.event !== event || (toolName !== null && !hookMatches(hook.matcher, toolName))) continue;
+      if (signal?.aborted) break;
+      results.push({ hook, run: await runHookCommand(hook, input, workspacePath, signal) });
+    }
+    return results;
+  };
+  const toolPayload = (toolName: string, args: Record<string, unknown>) => ({
+    tool_name: CLAUDE_TOOL_NAMES[toolName] ?? toolName,
+    tool_input: toolInput(args, workspacePath),
+  });
+
+  return {
+    async preToolUse(toolName, args) {
+      const notes: string[] = [];
+      for (const { hook, run: r } of await run('PreToolUse', toolName, toolPayload(toolName, args))) {
+        const reason = blockReason(r);
+        if (reason) return { block: reason, notes };
+        const note = failureNote(hook, r);
+        if (note) notes.push(note);
+      }
+      return { block: null, notes };
+    },
+    async postToolUse(toolName, args, response) {
+      const payload = { ...toolPayload(toolName, args), tool_response: response.slice(0, MAX_OUTPUT_CHARS) };
+      const feedback: string[] = [];
+      for (const { hook, run: r } of await run('PostToolUse', toolName, payload)) {
+        const reason = blockReason(r);
+        const note = reason ? `PostToolUse hook: ${reason}` : failureNote(hook, r);
+        if (note) feedback.push(note);
+      }
+      return feedback;
+    },
+    async stop() {
+      await run('Stop', null, { stop_hook_active: false });
+    },
+  };
+}

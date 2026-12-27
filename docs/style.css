@@ -202,6 +202,8 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .get { display: grid; grid-template-columns: 1fr 1fr; gap: 36px 64px; margin: 28px 0 30px; }
 .get > div { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .get .btn { margin-top: auto; }
+.source > div { min-width: 0; }
+.source pre { align-self: stretch; }
 pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 12px 16px; font-size: 0.95rem; }
 
 .footer { margin-top: var(--gap-section); border-top: 1px solid var(--line); padding: 28px 0; font-size: 0.93rem; color: var(--text-2); }

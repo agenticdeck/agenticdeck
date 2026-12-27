@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"01a2a5dd-295e-7532-90fd-a884d42ed451"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Planning**\n\nLook around."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'echo hello'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'echo hello'","aggregated_output":"hello\r\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"mcp_tool_call","server":"probe","tool":"do_it","arguments":{},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"mcp_tool_call","server":"probe","tool":"do_it","arguments":{},"result":{"content":[{"type":"text","text":"did it"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"update_plan"}}
+{"type":"item.completed","item":{"id":"item_4","type":"todo_list","items":[{"text":"Look","completed":true},{"text":"Edit","completed":false}]}}
+{"type":"item.started","item":{"id":"item_5","type":"file_change","changes":[{"path":"/home/user/ws/note.txt","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_5","type":"file_change","changes":[{"path":"/home/user/ws/note.txt","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_6","type":"agent_message","text":"Done."}}
+{"type":"turn.completed","usage":{"input_tokens":2400,"cached_input_tokens":2000,"cache_write_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":20}}

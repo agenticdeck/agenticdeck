@@ -1,0 +1,26 @@
+{
+  "name": "@local-code/cli",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "local_code": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@local-code/core": "workspace:*",
+    "@local-code/daemon": "workspace:*",
+    "ink": "^6.0.1",
+    "react": "^19.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.6",
+    "@types/ws": "^8.5.13"
+  }
+}

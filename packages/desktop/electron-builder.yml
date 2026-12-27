@@ -1,0 +1,45 @@
+appId: dev.agenticdeck.desktop
+productName: AgenticDeck
+executableName: AgenticDeck
+copyright: Copyright © 2026 AgenticDeck
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+directories:
+  output: ../../releases
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+  - "!node_modules/**/*"
+  - "!dist/legal/**"
+# LICENSE and THIRD_PARTY_NOTICES.md as plain files (Windows and Linux), filled by prepare-desktop.mjs
+extraResources:
+  - from: dist/legal
+    to: legal
+win:
+  icon: build/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+  artifactName: AgenticDeck-win-x64.exe
+portable:
+  artifactName: AgenticDeck-win-x64.exe
+  # Fixed unpack folder (%TEMP%\LocalCode-app): Windows Firewall remembers decisions per program
+  # path, and the default folder name changes with every build
+  unpackDirName: LocalCode-app
+linux:
+  icon: build/icon.png
+  category: Development
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: AgenticDeck-x86_64.AppImage
+  desktop:
+    entry:
+      Name: AgenticDeck
+      Comment: Local-first agentic coding studio for local models, Claude Code, Codex and Antigravity
+      StartupWMClass: AgenticDeck
+      Categories: Development;IDE;
