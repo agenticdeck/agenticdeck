@@ -41,7 +41,7 @@ export interface CredentialProtectionState {
 export class CredentialsLockedError extends Error {
   constructor(file: string) {
     super(
-      `Your saved credentials are protected by the system keychain, which is not available here. Open the AgenticDeck desktop app in your normal desktop session, or move ${file} away to start with none.`
+      `Your saved credentials are protected by the system keychain, which is not available here. Open the AgenticDeck desktop app in your normal desktop session (on a Steam Deck: Desktop Mode, not Gaming Mode), or move ${file} away to start with none.`
     );
     this.name = 'CredentialsLockedError';
   }
@@ -247,6 +247,11 @@ export class CredentialStore {
       change(creds);
       await this.writeAll(creds, protection);
     });
+  }
+
+  /** Throws when nothing can be saved here. Call it before a sign-in, whose result would be lost. */
+  async assertUnlocked(): Promise<void> {
+    if ((await this.load()).state === 'locked') throw new CredentialsLockedError(this.credPath);
   }
 
   setGitHubLoginHooks(hooks: GitHubLoginHooks): void {

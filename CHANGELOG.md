@@ -2,6 +2,15 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.13.4
+
+### Steam Deck Gaming Mode
+- **Keyboard:** Steam's on-screen keyboard no longer types every letter twice or opens on each click in a text field. Open it with **STEAM + X**.
+- **Dropdowns:** the model picker and every other dropdown now stay open on the first click. Gaming Mode used to close most of them at once.
+- **Local models:** the llama.cpp engine no longer crashes when a model loads in Gaming Mode.
+- **Commands:** output no longer fills with `ld.so` errors when the app is started from Steam.
+- **GitHub:** Gaming Mode has no system keychain, so saved tokens stay locked there. Signing in now says so at once, instead of failing after you approved it in the browser. Use Desktop Mode for GitHub.
+
 ## 0.13.3
 
 ### Open source

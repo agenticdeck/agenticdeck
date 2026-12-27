@@ -1804,12 +1804,14 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (!token) {
       return c.json({ error: 'GitHub Personal Access Token is required.' }, 400);
     }
+    await sessions.credentials.assertUnlocked();
     const user = await sessions.github.getViewer(token);
     await sessions.credentials.setGitHubToken(token);
     return c.json({ connected: true, user });
   });
 
   app.post('/api/auth/github/import-gh', async (c) => {
+    await sessions.credentials.assertUnlocked();
     const ghToken = await readGhToken();
     if (!ghToken) {
       return c.json(
@@ -1823,6 +1825,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   });
 
   app.post('/api/auth/github/device/start', async (c) => {
+    await sessions.credentials.assertUnlocked();
     const body = (await c.req.json().catch(() => ({}))) as { clientId?: string };
     const settings = db.getSettings();
     const clientId = body.clientId?.trim() || settings.githubClientId;

@@ -1,3 +1,4 @@
+import './steam-env'; // first: changes process.env before anything reads it
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, shell } from 'electron';
