@@ -1,6 +1,8 @@
 * text=auto
 
 *.sh text eol=lf
+# Scripts that start with #! fail to load in tests with Windows line endings
+*.mjs text eol=lf
 *.AppImage binary
 *.exe binary
 *.dll binary
