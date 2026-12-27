@@ -257,7 +257,8 @@
         </div>
         <ul class="plain">
           <li>Chats and settings live in a local SQLite database inside your own portable data folder.</li>
-          <li>Saved tokens are encrypted at rest with AES-256-GCM; synced chats are end-to-end encrypted before pushing.</li>
+          <li>Saved tokens are encrypted, with the key in your system keychain where one is available. Without one, or in portable mode, the key sits in the data folder, so keep that folder private.</li>
+          <li>Synced chats are end-to-end encrypted before pushing.</li>
           <li>The local daemon binds to <code>127.0.0.1</code> only and rejects cross-origin requests from browsers.</li>
           <li>The optional LAN phone remote accepts paired devices only; one-time pairing codes expire after 10 minutes.</li>
         </ul>
@@ -313,7 +314,7 @@
         </div>
         <div>
           <dt>How does it use Claude Code, Codex and Antigravity?</dt>
-          <dd>It runs the official CLI installed on your computer. You sign in through the CLI’s own login with your own account, and the vendor’s terms and limits apply. AgenticDeck is not affiliated with Anthropic, OpenAI or Google.</dd>
+          <dd>It runs the official CLI installed on your computer. You sign in through the CLI’s own login with your own account, and the vendor’s terms and limits apply. AgenticDeck doesn’t copy your login or get around those limits: when one is reached, a job chain waits for the reset or continues with another agent you chose. It is not affiliated with Anthropic, OpenAI or Google.</dd>
         </div>
       </dl>
     </section>

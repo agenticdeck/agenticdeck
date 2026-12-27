@@ -142,7 +142,8 @@ export async function openCliTerminal(cwd: string, options: OpenCliTerminalOptio
     options.platform ?? process.platform,
     cwd,
     command,
-    (name) => Boolean(findBinaryInPath(name, env)) || Boolean(options.platform && launcher),
+    // Nor does it need a terminal program: CI machines have none
+    (name) => Boolean(launcher) || Boolean(findBinaryInPath(name, env)),
     AGENTS[agent].title
   );
   if (launcher) {

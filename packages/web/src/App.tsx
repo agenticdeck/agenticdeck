@@ -3637,9 +3637,9 @@ export const App: React.FC = () => {
               <div className="empty-state">
                 <h2>Local-First Agentic Coding</h2>
                 <p>
-                  Point <code>AgenticDeck</code> at any folder on your machine, connect your local 32B model
-                  in LM Studio (or switch to Claude Code / Antigravity CLI), attach MCP tools like Blender MCP,
-                  and ship with automatic git checkpoints and GitHub Pull Requests.
+                  Point <code>AgenticDeck</code> at any folder on your machine and work with a local model,
+                  Claude Code, Codex or Antigravity. Attach MCP tools like Blender MCP, and ship with automatic
+                  git checkpoints and GitHub Pull Requests.
                 </p>
                 <button
                   type="button"

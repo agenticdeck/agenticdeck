@@ -23,6 +23,7 @@ jobs:
     name: Test (${{ matrix.os }})
     if: github.repository == 'agenticdeck/agenticdeck'
     strategy:
+      fail-fast: false # show the failures of both systems at once
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
