@@ -273,6 +273,14 @@
           <dd>There is no telemetry, no analytics and no AgenticDeck account or server. You can read the source and watch the traffic yourself, for example with <code>sudo ss -tunp</code> or OpenSnitch on Linux and Resource Monitor on Windows. The <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#no-telemetry-local-storage">security page</a> lists every connection the app makes on its own, such as loading its fonts from Google Fonts.</dd>
         </div>
         <div>
+          <dt>Why does Windows warn about the app?</dt>
+          <dd>The Windows file isn’t code-signed, so SmartScreen doesn’t recognise it. A signing certificate costs money and is normally issued to a verified legal name, and this is a free project whose developer stays anonymous. You can check the file instead: each release has checksums and signed build provenance, which shows that GitHub built it from the public source. <a href="https://github.com/agenticdeck/agenticdeck#verify-a-download">How to verify a download</a>.</dd>
+        </div>
+        <div>
+          <dt>Who is behind AgenticDeck?</dt>
+          <dd>One independent developer who prefers to stay anonymous, with no company or investor behind it. You don’t have to take their word for it: the source is public, the downloads are built from it on GitHub, and you can try the app offline without any account. Questions and bugs go to <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>.</dd>
+        </div>
+        <div>
           <dt>What happens with my Claude Code, Codex and Antigravity logins?</dt>
           <dd>They stay with the CLIs. AgenticDeck runs the CLI’s own login and asks the CLI whether you are signed in; it doesn’t copy or store the login. Only for older Claude Code versions does it open Claude Code’s credentials file, to check whether a login is there.</dd>
         </div>

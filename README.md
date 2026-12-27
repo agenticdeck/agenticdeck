@@ -190,6 +190,8 @@ Releases built by this repository's release workflow also carry signed build pro
 gh attestation verify AgenticDeck-x86_64.AppImage --repo agenticdeck/agenticdeck
 ```
 
+VirusTotal scans of 0.13.4: [Windows](https://www.virustotal.com/gui/file/68493bfe6c0c13eb2101440de4688c3bf4d7219ad2e4ce2d537cbf8ab76504c5), [Linux / Steam Deck](https://www.virustotal.com/gui/file/428f4da74dc60d50a79d1e3dce1244e5f79efe3b5ea3afb5e9ddfcebcdcc193d). The code at the end of each link is the file's SHA-256, so you can compare it with `SHA256SUMS.txt`. For another version, scan your download there yourself.
+
 ## FAQ
 
 **Is AgenticDeck open source?**
@@ -203,6 +205,12 @@ Not for a version that is already published: the AGPL rights you have for it are
 
 **Why is there only one commit per release, and why are code pull requests closed?**
 Development happens in a private repository. Each release is exported here as one commit, with the full source it is built from. That commit replaces all the files, so a pull request merged here would be lost with the next release. You can read, build and fork every version, but you can't follow the work between releases. Bug reports and ideas are welcome in [Issues](https://github.com/agenticdeck/agenticdeck/issues), and [CHANGELOG.md](CHANGELOG.md) says what changed.
+
+**Why does Windows warn about the app?**
+The Windows file isn't code-signed, so SmartScreen doesn't recognise it. A signing certificate costs money and is normally issued to a verified legal name, and this is a free project whose developer stays anonymous. You can check the file instead: each release has SHA-256 checksums and, from 0.13.3 on, signed build provenance, which shows that GitHub built it from the public source ([how to verify](#verify-a-download)). That proves where the file comes from, not that the code is harmless. If that isn't enough for you, read the source and [build it yourself](#build-from-source).
+
+**Who is behind AgenticDeck?**
+One independent developer who prefers to stay anonymous. There is no company or investor behind it. Releases are published by a bot account, so no personal name appears on them. You don't have to take an anonymous developer's word for it: the source is public, the downloads are built from it on GitHub, and you can [try the app offline](#faq) without any account first. Questions and bugs go to [Issues](https://github.com/agenticdeck/agenticdeck/issues), security problems to [private reporting](SECURITY.md).
 
 **Why an AppImage and not a Flatpak?**
 AgenticDeck is one portable file that keeps its data next to itself. It runs your own git, shell commands and agent CLIs and the engines it downloads directly on your system. A Flatpak is sandboxed and would have to reach outside the sandbox for all of that. There is no Flatpak build.
