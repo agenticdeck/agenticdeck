@@ -195,7 +195,7 @@ Releases built by this repository's release workflow also carry signed build pro
 gh attestation verify AgenticDeck-x86_64.AppImage --repo agenticdeck/agenticdeck
 ```
 
-VirusTotal scans of 0.13.4: [Windows](https://www.virustotal.com/gui/file/68493bfe6c0c13eb2101440de4688c3bf4d7219ad2e4ce2d537cbf8ab76504c5), [Linux / Steam Deck](https://www.virustotal.com/gui/file/428f4da74dc60d50a79d1e3dce1244e5f79efe3b5ea3afb5e9ddfcebcdcc193d). The code at the end of each link is the file's SHA-256, so you can compare it with `SHA256SUMS.txt`. For another version, scan your download there yourself.
+VirusTotal scans of 0.13.5: [Windows](https://www.virustotal.com/gui/file/7f930ca0dbe2213cafb2e1af71f6367cfafd718ef2396c7604a42efc2cdf8368), [Linux / Steam Deck](https://www.virustotal.com/gui/file/75548a95088aacfb1208cc5ad827cff05a1d47632ae007c7a6c3d21b3e975346). The code at the end of each link is the file's SHA-256, so you can compare it with `SHA256SUMS.txt`. For another version, scan your download there yourself.
 
 ## FAQ
 
