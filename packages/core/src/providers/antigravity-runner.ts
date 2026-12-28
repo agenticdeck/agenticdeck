@@ -39,7 +39,7 @@ function extractCleanAccountLine(raw: string): string | null {
 async function checkAntigravityAuthStatus(
   binaryPath: string,
   env: NodeJS.ProcessEnv
-): Promise<{ authenticated: boolean | null; accountInfo: string | null }> {
+): Promise<{ authenticated: boolean | null; accountInfo: string | null; keychainUnavailable?: boolean }> {
   try {
     const { stdout, stderr } = await execFileAsync(binaryPath, ['login', '--status'], {
       env,
@@ -64,7 +64,9 @@ async function checkAntigravityAuthStatus(
     if (/unknown flag|unknown command|unrecognized/i.test(combined)) {
       return { authenticated: null, accountInfo: null };
     }
-    return { authenticated: false, accountInfo: null };
+    // agy keeps its login in the system keychain and says so when that isn't running
+    const keychainUnavailable = /org\.freedesktop\.secrets|keyring.{0,20}unavailable/i.test(combined);
+    return { authenticated: false, accountInfo: null, ...(keychainUnavailable && { keychainUnavailable }) };
   }
 }
 
@@ -98,6 +100,7 @@ export async function detectAntigravityCli(): Promise<AntigravityCliStatus> {
     version: versionResult,
     authenticated: authResult.authenticated,
     accountInfo: authResult.accountInfo,
+    ...(authResult.keychainUnavailable && { keychainUnavailable: true }),
   };
 }
 
@@ -249,11 +252,13 @@ export async function runAntigravityTurn(options: AntigravityTurnOptions): Promi
   }
 
   const authCheck = options.skipAuthCheck
-    ? { authenticated: true }
+    ? { authenticated: true, keychainUnavailable: false }
     : await checkAntigravityAuthStatus(agyBin, env);
   if (authCheck.authenticated === false) {
     return fail(
-      'Antigravity CLI is not signed in yet. Click Sign in in the top bar to authenticate directly inside AgenticDeck.'
+      authCheck.keychainUnavailable
+        ? 'Antigravity CLI cannot read its login: the system keychain is not running in this session. On a Steam Deck, open AgenticDeck in Desktop Mode, where the login still works.'
+        : 'Antigravity CLI is not signed in yet. Click Sign in in the top bar to authenticate directly inside AgenticDeck.'
     );
   }
 

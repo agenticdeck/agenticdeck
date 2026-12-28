@@ -246,6 +246,8 @@ export interface AntigravityCliStatus {
   version: string | null;
   authenticated?: boolean | null;
   accountInfo?: string | null;
+  /** Not signed in as far as `agy` can tell, but it couldn't reach the system keychain, where it keeps its login. */
+  keychainUnavailable?: boolean;
 }
 
 export interface CliLoginSessionState {
@@ -701,6 +703,8 @@ export interface GitHubAuthState {
   user: GitHubUser | null;
   hasClientId: boolean;
   ghCliAvailable?: boolean;
+  /** The saved login can't be read here, because the system keychain isn't available. */
+  locked?: boolean;
 }
 
 export interface PullRequestInfo {

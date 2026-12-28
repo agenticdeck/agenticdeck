@@ -6,6 +6,7 @@ import { CredentialStore, getLocalCodeHome } from '@local-code/core';
 import { startDaemon, type RunningDaemon } from '@local-code/daemon';
 import { closeWarningText, createCloseGuard } from './close-warning';
 import { isAppUrl, isLocalPage, isSafeExternalUrl } from './external-links';
+import { openGamingKeychain } from './gaming-keychain';
 import { keychainProtector } from './keychain';
 import { flashOnAgentEvents } from './taskbar-alert';
 import { restrictPermissions } from './media-permissions';
@@ -220,6 +221,10 @@ if (isSmokeTest) {
   if (!gotLock) {
     app.exit(0);
   } else {
+    // Before `ready`: Electron chooses its keychain then, and doesn't recognise KDE's in Gaming Mode
+    const gamingKeychain = openGamingKeychain();
+    if (gamingKeychain?.open) app.commandLine.appendSwitch('password-store', 'kwallet6');
+
     const handleSecondInstance = createSecondInstanceHandler({
       current: currentIdentity,
       focusWindow: () => {
@@ -253,6 +258,8 @@ if (isSmokeTest) {
         if (closing) {
           await closing.close().catch(() => {});
         }
+        // The new build must start its own, not find this one while it is ending
+        await gamingKeychain?.stop();
         const child = spawn(executablePath, [], {
           detached: true,
           stdio: 'ignore',

@@ -2,6 +2,12 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.13.5
+
+### Steam Deck Gaming Mode
+- **GitHub and Antigravity:** your logins now work in Gaming Mode too. SteamOS doesn't start its keychain there, so AgenticDeck starts it while the app is open.
+- **Wallet with a password:** if you gave your KDE wallet a password, these logins stay locked in Gaming Mode. The app now says "Locked in Gaming Mode" instead of showing you as signed out. Use Desktop Mode for them.
+
 ## 0.13.4
 
 ### Steam Deck Gaming Mode

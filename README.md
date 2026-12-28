@@ -22,7 +22,7 @@
 
 ---
 
-**Agentic development with efficiency in one app, for Linux and Windows.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
+**A desktop app for coding with AI agents, local or cloud.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one app for Windows and Linux—tested on the Steam Deck, in Desktop Mode and Gaming Mode. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
 
 > See it in action: [videos and screenshots on the landing page](https://agenticdeck.github.io/agenticdeck/).
 
@@ -122,7 +122,12 @@
 chmod +x AgenticDeck-x86_64.AppImage
 ./AgenticDeck-x86_64.AppImage
 ```
-On the Steam Deck, do this in Desktop Mode. Your data is stored in `local_code_data/` next to the AppImage.
+Your data is stored in `local_code_data/` next to the AppImage.
+
+**Steam Deck, Gaming Mode:**
+1. In Desktop Mode, put the AppImage in the folder where you want to keep it and make it executable (right-click → **Properties → Permissions → Is executable**).
+2. Right-click it and choose **Add to Steam**.
+3. Go back to Gaming Mode and start AgenticDeck from your library, under **Non-Steam**. Open the keyboard with **STEAM + X**.
 
 > **Steam Deck real-world notes**
 >
@@ -132,7 +137,7 @@ On the Steam Deck, do this in Desktop Mode. Your data is stored in `local_code_d
 > - **Voice input:** the Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.
 > - **1280×800:** the start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.
 > - **Chat model:** Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.
-> - **Gaming Mode (as a Non-Steam Game):** works from 0.13.4 on, in a short test: the app opened, a chat worked, and the 4B model loaded and started to answer. Open the keyboard with **STEAM + X**. GitHub doesn't work there: SteamOS doesn't provide its system keychain in Gaming Mode, so your saved tokens stay locked (nothing is lost). Use Desktop Mode to sign in to GitHub, push and open pull requests.
+> - **Gaming Mode (as a Non-Steam Game):** works from 0.13.5 on, including the on-screen keyboard, local models, and your GitHub and Antigravity logins. In 0.13.4, GitHub and Antigravity work only in Desktop Mode. If you gave your KDE wallet a password, those two logins stay locked in Gaming Mode (nothing is lost): use them in Desktop Mode. The speeds above were measured in Desktop Mode, not in Gaming Mode.
 >
 > <img src="docs/assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="640">
 >

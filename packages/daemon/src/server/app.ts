@@ -1795,7 +1795,8 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
         // Fall through to "not connected"
       }
     }
-    return c.json({ connected: false, user: null, hasClientId, ghCliAvailable: Boolean(ghToken) });
+    const { locked } = await sessions.credentials.getProtection();
+    return c.json({ connected: false, user: null, hasClientId, ghCliAvailable: Boolean(ghToken), locked });
   });
 
   app.post('/api/auth/github/token', async (c) => {

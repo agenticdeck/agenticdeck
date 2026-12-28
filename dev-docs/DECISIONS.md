@@ -2,8 +2,14 @@
 
 Read only when a change touches one of these. Each entry: date, choice, reason, what would make us change it.
 
+## 2026-12-27 — Steam Deck Gaming Mode: the app starts KDE's keychain itself
+- **Choice:** In Gaming Mode only, and only if no keychain is running, the desktop app starts `ksecretd` and `kwalletd6` for as long as it runs. If the wallet doesn't open within 5 seconds (it has a password), it ends them and the logins show as "Locked in Gaming Mode".
+- **Reason:** One change unlocks the app's tokens, `gh`, `git push` and `agy` with the protection they have in Desktop Mode. A login kept in memory or behind a PIN would not cover `agy`; token files would leave tokens readable on disk; a system service would change SteamOS outside the app.
+- **Details found by testing:** The services abort without `QT_QPA_PLATFORM=offscreen`. Electron needs `password-store=kwallet6` before `ready`, since it doesn't recognise KDE under gamescope. `ksecretd` writes changes to disk seconds later; of the calls tried, only Secret Service `Lock` made it write at once (`sync`, `close` and `closeAllWallets` did not).
+- **Change if:** SteamOS starts a keychain in Gaming Mode, or wallets with a password turn out to be common (then show the password prompt).
+
 ## 2026-12-27 — Saved tokens: system keychain by default, key file as a labelled fallback
-- **Choice:** The desktop app wraps the key of `credentials.enc.json` with Electron safeStorage, also in the portable exe and AppImage. The key file `.key` stays for computers without a keychain and for users who turn on **Portable data folder**. A protected file is locked, not replaced, where the keychain is missing (terminal app, Steam Deck Game Mode).
+- **Choice:** The desktop app wraps the key of `credentials.enc.json` with Electron safeStorage, also in the portable exe and AppImage. The key file `.key` stays for computers without a keychain and for users who turn on **Portable data folder**. A protected file is locked, not replaced, where the keychain is missing (terminal app, or a Steam Deck in Gaming Mode whose wallet has a password).
 - **Reason:** Both released builds are portable, so leaving portable use on the key file would have protected nobody. The wrapped key is inside the encrypted file, so one rename switches both.
 - **Change if:** Many users carry the folder between computers, or the terminal app needs the tokens (it would need its own keychain access).
 

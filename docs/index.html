@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgenticDeck – local-first agentic coding studio</title>
-  <meta name="description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <meta name="description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta name="theme-color" content="#101217">
   <link rel="canonical" href="https://agenticdeck.github.io/agenticdeck/">
   <link rel="icon" type="image/png" href="assets/logo.png">
@@ -13,7 +13,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgenticDeck">
   <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta property="og:description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <meta property="og:description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta property="og:url" content="https://agenticdeck.github.io/agenticdeck/">
   <meta property="og:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta name="twitter:description" content="Agentic development with efficiency in one app, for Linux and Windows—tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <meta name="twitter:description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
   <meta name="twitter:image" content="https://agenticdeck.github.io/agenticdeck/og-image.png">
   <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
 
@@ -54,9 +54,9 @@
   <main id="top">
     <section class="hero wrap">
       <div class="hero-copy">
-        <h1>Agentic development with efficiency in one app, for Linux and Windows.</h1>
+        <h1>A desktop app for coding with AI agents, local or cloud.</h1>
         <div class="hero-side">
-          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one desktop app—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
+          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one app for Windows and Linux—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
           <div class="downloads">
             <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
             <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
@@ -179,7 +179,7 @@
     <section id="deck" class="section wrap">
       <div class="head">
         <h2>Tested on Steam Deck, ready for couch coding</h2>
-        <p>The single portable AppImage runs in Desktop Mode without touching immutable SteamOS system files. With offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups, you can build apps or games from a Steam Deck, Steam Machine or any Linux box.</p>
+        <p>The single portable AppImage runs in Desktop Mode and Gaming Mode without touching immutable SteamOS system files. For Gaming Mode, right-click the AppImage in Desktop Mode and choose <strong>Add to Steam</strong>. With offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups, you can build apps or games from a Steam Deck, Steam Machine or any Linux box.</p>
       </div>
       <div class="deck">
         <ol class="steps">
@@ -197,7 +197,7 @@
         <div><dt>Voice input</dt><dd>The Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.</dd></div>
         <div><dt>1280×800</dt><dd>The start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.</dd></div>
         <div><dt>Chat model</dt><dd>Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.</dd></div>
-        <div><dt>Gaming Mode (as a Non-Steam Game)</dt><dd>Works from 0.13.4 on, in a short test: the app opened, a chat worked, and the 4B model loaded and started to answer. Open the keyboard with STEAM + X. GitHub doesn’t work there, because SteamOS doesn’t provide its system keychain in Gaming Mode: use Desktop Mode to sign in, push and open pull requests.</dd></div>
+        <div><dt>Gaming Mode (as a Non-Steam Game)</dt><dd>Works from 0.13.5 on, including the on-screen keyboard (STEAM + X), local models, and your GitHub and Antigravity logins. If you gave your KDE wallet a password, those two logins stay locked there: use them in Desktop Mode. The speeds above were measured in Desktop Mode.</dd></div>
       </dl>
       <figure class="media">
         <img src="assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="1280" height="800" loading="lazy">
@@ -468,7 +468,7 @@
       <div class="get">
         <div>
           <h3>Linux, Steam Deck &amp; Steam Machine</h3>
-          <p>Portable single-file AppImage—make it executable and run it. Nothing touches immutable SteamOS system files; on Steam Deck, run it in Desktop Mode.</p>
+          <p>Portable single-file AppImage—make it executable and run it. Nothing touches immutable SteamOS system files; for Gaming Mode on the Steam Deck, right-click it in Desktop Mode and choose <strong>Add to Steam</strong>.</p>
           <pre><code>chmod +x AgenticDeck-x86_64.AppImage
 ./AgenticDeck-x86_64.AppImage</code></pre>
           <p>If <code>libfuse.so.2</code> is missing, add <code>--appimage-extract-and-run</code>. For an app menu entry, see <a href="https://github.com/agenticdeck/agenticdeck#linux--steam-deck">the Gear Lever notes</a>.</p>

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { inGamingMode, lockedLoginText } from '../utils/keychain-lock';
 import type {
   BlenderMcpSetupStep,
   GitHubAuthState,
@@ -209,23 +210,25 @@ export const GitHubAuthModal: React.FC<GitHubAuthModalProps> = ({
           {error && <div className="toast-banner error">{error}</div>}
           {statusText && !error && <div className="toast-banner success">{statusText}</div>}
 
-          <div className="mcp-action-bar">
-            <button
-              type="button"
-              id="btn-setup-github-cli"
-              className="btn btn-primary"
-              disabled={settingUp || busy}
-              onClick={() => void runCliSetup()}
-              title="Installs the GitHub CLI (gh) if missing, signs it in, configures git credentials for github.com, and fills in a missing git commit identity"
-            >
-              {settingUp ? <Loader2 size={13} className="streaming-pulse" /> : <Wrench size={13} />}
-              {settingUp
-                ? 'Setting up GitHub tools...'
-                : setupSteps
-                  ? 'Re-run GitHub Setup'
-                  : 'Quick Setup GitHub Tools (Auto-Install)'}
-            </button>
-          </div>
+          {!auth.locked && (
+            <div className="mcp-action-bar">
+              <button
+                type="button"
+                id="btn-setup-github-cli"
+                className="btn btn-primary"
+                disabled={settingUp || busy}
+                onClick={() => void runCliSetup()}
+                title="Installs the GitHub CLI (gh) if missing, signs it in, configures git credentials for github.com, and fills in a missing git commit identity"
+              >
+                {settingUp ? <Loader2 size={13} className="streaming-pulse" /> : <Wrench size={13} />}
+                {settingUp
+                  ? 'Setting up GitHub tools...'
+                  : setupSteps
+                    ? 'Re-run GitHub Setup'
+                    : 'Quick Setup GitHub Tools (Auto-Install)'}
+              </button>
+            </div>
+          )}
 
           {settingUp && (
             <div className="panel-block">
@@ -276,7 +279,14 @@ export const GitHubAuthModal: React.FC<GitHubAuthModalProps> = ({
             </div>
           )}
 
-          {auth.connected && auth.user ? (
+          {auth.locked ? (
+            <div className="panel-block">
+              <div className="panel-block-title">
+                <span>{lockedLoginText('GitHub', inGamingMode()).label}</span>
+              </div>
+              <div className="field-help">{lockedLoginText('GitHub', inGamingMode()).detail}</div>
+            </div>
+          ) : auth.connected && auth.user ? (
             <>
               <div className="panel-block">
                 <div className="gh-profile-row">
@@ -578,7 +588,7 @@ export const GitHubAuthModal: React.FC<GitHubAuthModalProps> = ({
               <button type="button" className="btn btn-secondary" onClick={onClose}>
                 Close
               </button>
-              {mode === 'token' ? (
+              {auth.locked ? null : mode === 'token' ? (
                 <button
                   type="button"
                   id="btn-connect-gh-token"

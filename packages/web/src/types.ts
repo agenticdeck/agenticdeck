@@ -291,6 +291,8 @@ export interface AntigravityCliStatus {
   version: string | null;
   authenticated?: boolean | null;
   accountInfo?: string | null;
+  /** Not signed in as far as `agy` can tell, but it couldn't reach the system keychain, where it keeps its login. */
+  keychainUnavailable?: boolean;
 }
 
 export interface CliLoginSessionState {
@@ -1031,6 +1033,8 @@ export interface GitHubAuthState {
   ghCliAvailable?: boolean;
   /** Uses gh's own login instead of a token stored by AgenticDeck. */
   viaGh?: boolean;
+  /** The saved login can't be read here, because the system keychain isn't available. */
+  locked?: boolean;
 }
 
 export interface GitHubCliSetupResponse {

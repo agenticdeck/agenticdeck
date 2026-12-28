@@ -84,7 +84,8 @@ import { ChangeReviewModal } from './components/ChangeReviewModal';
 import { AgentMenu } from './components/AgentMenu';
 import { ApprovalModePicker } from './components/ApprovalModePicker';
 import { CliModelPicker } from './components/CliModelPicker';
-import { runAgentRefresh, type AgentRefreshTask } from './utils/agent-menu';
+import { antigravityLocked, runAgentRefresh, type AgentRefreshTask } from './utils/agent-menu';
+import { inGamingMode, lockedLoginText } from './utils/keychain-lock';
 import { ChatSettingsModal } from './components/ChatSettingsModal';
 import { SCHEDULES_CHANGED, scheduleRunText } from './utils/schedules';
 import { ChatContextMeter } from './components/ChatContextMeter';
@@ -3342,7 +3343,9 @@ export const App: React.FC = () => {
             title={
               githubAuth.connected && githubAuth.user
                 ? `GitHub account: @${githubAuth.user.login}`
-                : 'Connect GitHub account'
+                : githubAuth.locked
+                  ? lockedLoginText('GitHub', inGamingMode()).detail
+                  : 'Connect GitHub account'
             }
             onClick={() => setShowGitHubModal(true)}
           >
@@ -3355,7 +3358,9 @@ export const App: React.FC = () => {
               <span className="truncate">
                 {githubAuth.connected && githubAuth.user
                   ? `@${githubAuth.user.login}`
-                  : 'Connect GitHub'}
+                  : githubAuth.locked
+                    ? 'GitHub (locked)'
+                    : 'Connect GitHub'}
               </span>
             </span>
             <span className={`status-dot ${githubAuth.connected ? 'online' : ''}`} />
@@ -3525,6 +3530,7 @@ export const App: React.FC = () => {
                 claude: claudeStatus,
                 antigravity: antigravityStatus,
                 codex: codexStatus,
+                gamingMode: inGamingMode(),
               }}
               switchingDisabled={running}
               onSelectBackend={handleBackendChange}
@@ -3668,7 +3674,9 @@ export const App: React.FC = () => {
                       : 'Claude Code CLI was not found on PATH. Install Claude Code or switch backends in the top bar.'
                     : activeBackend === 'antigravity'
                       ? antigravityStatus.available
-                        ? antigravityStatus.authenticated === false
+                        ? antigravityLocked(antigravityStatus, inGamingMode())
+                          ? lockedLoginText('Antigravity', true).detail
+                          : antigravityStatus.authenticated === false
                           ? 'Antigravity CLI (agy) is installed, but not signed in yet. Sign in directly inside AgenticDeck — no PowerShell or terminal needed.'
                           : `Using Antigravity CLI (${antigravityStatus.version ?? 'detected'}) with automatic git checkpoints. Ask mode is read-only; switch to Auto-Edit for file edits or Auto-All for commands.`
                         : 'Antigravity CLI (agy) was not found on PATH. Click Setup in the top bar for 1-line install instructions.'
@@ -3698,7 +3706,8 @@ export const App: React.FC = () => {
                   )}
                 {activeBackend === 'antigravity' &&
                   antigravityStatus.available &&
-                  antigravityStatus.authenticated === false && (
+                  antigravityStatus.authenticated === false &&
+                  !antigravityLocked(antigravityStatus, inGamingMode()) && (
                     <button
                       type="button"
                       className="btn btn-primary"

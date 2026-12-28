@@ -15,6 +15,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await daemon?.close();
   daemon = null;
   if (prevHome === undefined) delete process.env.LOCAL_CODE_HOME;
@@ -59,4 +60,20 @@ it('refuses a GitHub sign-in before contacting GitHub when the saved tokens are 
   }
   expect(outside).toEqual([]);
   expect(await fs.readFile(file, 'utf8')).toBe(before);
+});
+
+it('says that the GitHub login is locked, not that there is none', async () => {
+  vi.stubEnv('GH_CONFIG_DIR', path.join(home, 'gh')); // never this computer's own gh login
+  vi.stubEnv('GH_TOKEN', '');
+  vi.stubEnv('GITHUB_TOKEN', '');
+  const status = async (available: boolean) => {
+    daemon = await startDaemon({ port: 0, credentials: new CredentialStore(home, keychain(available)) });
+    const res = await (await fetch(`${daemon.url}/api/auth/github/status`)).json();
+    await daemon.close();
+    daemon = null;
+    return res;
+  };
+  expect(await status(true)).toMatchObject({ connected: false, locked: false });
+  await new CredentialStore(home, keychain(true)).setGitHubToken('ghp_saved');
+  expect(await status(false)).toMatchObject({ connected: false, locked: true });
 });

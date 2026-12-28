@@ -5,6 +5,7 @@ import type {
   CodexCliStatus,
   SessionBackend,
 } from '../types';
+import { lockedLoginText } from './keychain-lock';
 
 export type AgentStatusTone = 'online' | 'warn' | 'error';
 
@@ -21,6 +22,8 @@ export interface AgentMenuStatusInput {
   claude: ClaudeCliStatus;
   antigravity: AntigravityCliStatus;
   codex: CodexCliStatus;
+  /** Steam Deck Gaming Mode: a login agy can't reach is shown as locked, not as signed out. */
+  gamingMode?: boolean;
 }
 
 export interface AgentAuthAction {
@@ -187,12 +190,25 @@ function buildCliRow(
   };
 }
 
+function buildAntigravityRow(status: AntigravityCliStatus, gamingMode: boolean): AgentRowView {
+  const row = buildCliRow('antigravity', status);
+  if (!antigravityLocked(status, gamingMode)) return row;
+  const { label, detail } = lockedLoginText('Antigravity', true);
+  // No sign-in here: without the keychain agy would keep the new login in a plain file
+  return { ...row, problemLabel: 'Locked', accountState: label, tooltip: detail, authAction: null };
+}
+
+/** Only in Gaming Mode: on a Linux without any keychain, signing in is the right thing to offer. */
+export function antigravityLocked(status: AntigravityCliStatus, gamingMode: boolean): boolean {
+  return gamingMode && status.available && status.authenticated === false && Boolean(status.keychainUnavailable);
+}
+
 /** Builds the ordered list of rows for the top-bar AgentMenu popover. */
 export function buildAgentMenuRows(input: AgentMenuStatusInput): AgentRowView[] {
   return [
     buildLocalRow(input.local),
     buildCliRow('claude-code', input.claude),
-    buildCliRow('antigravity', input.antigravity),
+    buildAntigravityRow(input.antigravity, input.gamingMode ?? false),
     buildCliRow('codex', input.codex),
   ];
 }
