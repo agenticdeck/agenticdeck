@@ -14,7 +14,7 @@
 &nbsp;
 <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage"><img src="https://img.shields.io/badge/Download%20for-Linux%20%26%20Steam%20Deck-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Download for Linux &amp; Steam Deck" height="48"></a>
 
-**[Visit the landing page →](https://agenticdeck.github.io/agenticdeck/)**
+**[Visit the landing page →](https://agenticdeck.dev/)**
 
 <img src="docs/assets/hero.png" alt="Illustration: a chat is handed over from a local model to Claude Code, with the conversation, branch and changed files" width="900">
 
@@ -24,7 +24,7 @@
 
 **A desktop app for coding with AI agents, local or cloud.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one app for Windows and Linux—tested on the Steam Deck, in Desktop Mode and Gaming Mode. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
 
-> See it in action: [videos and screenshots on the landing page](https://agenticdeck.github.io/agenticdeck/).
+> See it in action: [videos and screenshots on the landing page](https://agenticdeck.dev/).
 
 ## Why AgenticDeck
 
