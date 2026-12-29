@@ -45,11 +45,12 @@
 - **Clear failures:** A failed turn says what went wrong and offers Retry.
 - **Sign-in and CLI updates:** Sign in to the CLIs from the app and hear about new versions. You decide when to update.
 - **Side questions:** `/btw` asks something without disturbing the main task.
-- **Plan first:** Keep a chat read-only while the agent asks clarifying questions and proposes a plan, then approve it to start building.
+- **Plan first & two-model Approve Plan:** Keep a chat read-only while a strong model asks clarifying questions and proposes a plan, then approve it to start building—optionally routing execution straight to a faster, cheaper or local model.
 
 ### Automation
 - **Job chains:** Run a list of prompts, each in a new chat with its own agent, model and effort.
-- **Parallel jobs:** Independent jobs run side by side in separate git worktrees and merge back.
+- **Parallel jobs:** Independent jobs run side by side in separate git worktrees and merge back, automatically copying `.env` and any files listed in `.worktreeinclude` so builds and tests work right away.
+- **Verification gates:** Optionally run a check command (such as tests or typecheck) before a job chain finishes, stopping on failure so broken work doesn't land silently.
 - **Usage-limit handling:** Wait for the reset, or let up to three backup agents take over in your order.
 - **Run as chain:** Turn an agent's plan into a chain straight from its reply.
 - **Schedules:** Start a prompt or chain once, daily, on weekdays or every few hours while the app is open.
@@ -64,7 +65,7 @@
 - **Shared drafts:** Unsent text follows you between the PC and your phone.
 
 ### Local models
-- **Built-in engine:** Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.
+- **Built-in engine:** Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required. Enables safe `q8_0` KV-cache quantization by default with smarter memory-fit sizing so longer contexts fit in less VRAM.
 - **Model downloads:** Get GGUF models from Hugging Face, or use the ones LM Studio already has.
 - **Models bigger than your VRAM:** Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM: automatic with CUDA, optional with Vulkan.
 - **Fit hints:** See which models fit in your GPU, which will lean on RAM and which will be slow, before you load them.
@@ -73,7 +74,8 @@
 - **Other servers:** LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.
 - **Repo map:** A compact outline of your project, so small models search less.
 - **Search by meaning:** An optional index finds code by what it does.
-- **Code diagnostics:** Errors from your language server go back to the model after each edit.
+- **Code diagnostics & LSP navigation:** Errors from your language server go back to the model after each edit, alongside LSP symbol navigation (go-to-definition, references and workspace symbols).
+- **Lean context & reliable edits:** Hash-anchored file editing (`hashline`), built-in quiet shell output filtering, observation masking of older tool outputs and KV-cache-friendly plan reminders reduce token waste and keep edits accurate.
 - **Subagents, skills and hooks:** Delegate a task, load skills and run hook scripts you trust.
 - **Repeat-loop guard:** Detects when a local model repeats the same call with the same result and prompts a new approach or stops the turn.
 
@@ -82,7 +84,7 @@
 - **Accept or reject:** Go through changes file by file, or piece by piece.
 - **AI code review:** A read-only review of a branch, pull request or turn checked against what you asked for, with PR comments and an optional fix-and-re-review loop.
 - **Always push:** Pull before each turn, then commit and push to a work branch, never to `main`.
-- **Worktree chats:** Give a chat its own branch and folder.
+- **Worktree chats:** Give a chat its own branch and folder, with automatic `.env` and `.worktreeinclude` file copying.
 - **File tracking:** Chats sharing a folder don't commit each other's work.
 - **GitHub tools:** Sign in, pick a repo and branch, and open pull requests.
 
@@ -92,7 +94,7 @@
 - **Blender:** One-click setup lets agents work in your open Blender.
 - **Browser testing:** One-click Playwright setup, plus a button that sends an agent to try your running site.
 - **Dev servers and preview:** Start your project, watch its logs and preview it in the app.
-- **MCP servers:** Add your own, or import the ones you set up for Claude.
+- **MCP servers:** Add your own or import the ones you set up for Claude, with deferred MCP tool loading (and `ENABLE_TOOL_SEARCH=auto` for Claude Code) plus MCP schema pinning to cut prompt overhead and flag unexpected schema changes.
 
 ### Keeping track
 - **Usage meter:** 5-hour and weekly plan limits with reset times.
@@ -104,10 +106,10 @@
 
 ### Your devices and rules
 - **Encrypted chat sync:** Move chats between computers through your own GitHub repository.
-- **Phone remote:** Use the app from your phone on your home network. Off until you turn it on.
+- **Phone remote (PWA):** Install AgenticDeck to your phone's home screen over your home network or Tailscale HTTPS (with an in-app HTTPS voice hint). Off until you turn it on.
 - **Portable:** One file, with your data saved next to it.
 - **Approvals:** Choose how much agents may do alone. Allow or deny commands and paths per folder.
-- **Project rulesets:** Write your working rules once and sync them into every repo.
+- **Project rulesets & path-scoped rules:** Write your working rules once and sync them into every repo, with path-scoped rules that activate only for matching folders and concise-reply defaults.
 - **Custom instructions:** System prompt presets for the app, and separate settings for each chat.
 
 ## Quick start
@@ -115,7 +117,7 @@
 ### Windows
 1. Download `AgenticDeck-win-x64.exe` and put it in **its own folder** (e.g. `C:\Tools\AgenticDeck\`).
 2. Run it. Your data is stored in `local_code_data\` next to the exe.
-3. **SmartScreen** may warn about an unrecognised app: click **More info → Run anyway**. You can [verify the download](#verify-a-download) first.
+3. **SmartScreen** will show *"Windows protected your PC"* while we wait on **SignPath Foundation** approval for free open-source code signing: click **More info → Run anyway**. Every release is scanned on VirusTotal (links in the [latest release notes](https://github.com/agenticdeck/agenticdeck/releases/latest)) and you can [verify the download](#verify-a-download) first.
 
 ### Linux / Steam Deck
 ```bash
@@ -212,7 +214,7 @@ Not for a version that is already published: the AGPL rights you have for it are
 Development happens in a private repository. Each release is exported here as one commit, with the full source it is built from. That commit replaces all the files, so a pull request merged here would be lost with the next release. You can read, build and fork every version, but you can't follow the work between releases. Bug reports and ideas are welcome in [Issues](https://github.com/agenticdeck/agenticdeck/issues), and [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 **Why does Windows warn about the app?**
-The Windows file isn't code-signed, so SmartScreen doesn't recognise it. A signing certificate costs money and is normally issued to a verified legal name, and this is a free project whose developer stays anonymous. You can check the file instead: each release has SHA-256 checksums and, from 0.13.3 on, signed build provenance, which shows that GitHub built it from the public source ([how to verify](#verify-a-download)). That proves where the file comes from, not that the code is harmless. If that isn't enough for you, read the source and [build it yourself](#build-from-source).
+The Windows build isn't code-signed yet while we wait on **SignPath Foundation** approval for free open-source code signing, so SmartScreen doesn't recognise it and shows *"Windows protected your PC"*. Click **More info → Run anyway** to run it. Every release is scanned on VirusTotal (with scan links in the [latest release notes](https://github.com/agenticdeck/agenticdeck/releases/latest)) and carries SHA-256 checksums plus, from 0.13.3 on, signed build provenance showing that GitHub built it from the public source ([how to verify](#verify-a-download)). If that still isn't enough for you, read the source and [build it yourself](#build-from-source).
 
 **Who is behind AgenticDeck?**
 One independent developer who prefers to stay anonymous. There is no company or investor behind it. Releases are published by a bot account, so no personal name appears on them. You don't have to take an anonymous developer's word for it: the source is public, the downloads are built from it on GitHub, and you can [try the app offline](#faq) without any account first. Questions and bugs go to [Issues](https://github.com/agenticdeck/agenticdeck/issues), security problems to [private reporting](SECURITY.md).

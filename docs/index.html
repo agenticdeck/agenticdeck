@@ -44,7 +44,7 @@
         <a href="#local">Local models</a>
         <a href="#chains">Job chains</a>
         <a href="#deck">Steam Deck</a>
-        <a href="#features">All features</a>
+        <a href="#features">Technical docs</a>
         <a href="https://github.com/agenticdeck/agenticdeck">GitHub</a>
         <a class="nav-download" href="#download">Download</a>
       </nav>
@@ -79,7 +79,7 @@
     <section id="handover" class="section wrap">
       <div class="head">
         <h2>Switch agents without starting the chat over</h2>
-        <p>The next agent gets the conversation, the branch, the changed files and recent commits. Start on a free local model, hand off to a cloud agent when a task gets hard—or click <strong>Continue in terminal</strong> anytime with zero lock-in.</p>
+        <p>The next agent gets the conversation, the branch, the changed files and recent commits. Start on a free local model, hand off to a cloud agent when a task gets hard, or plan with a strong model and approve straight into a faster or local one—with <strong>Continue in terminal</strong> anytime and zero lock-in.</p>
       </div>
       <figure class="demo-figure">
         <div class="demo">
@@ -125,8 +125,8 @@
       </figure>
       <dl class="facts">
         <div><dt>Easy to start</dt><dd>Browse and download GGUF models from Hugging Face right inside the app—no Ollama, LM Studio or manual setup needed. Models you already have in LM Studio show up too.</dd></div>
-        <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. GPU layers are set automatically, with OOM context fallback.</dd></div>
-        <div><dt>Built for real codebases</dt><dd>Compact repo maps, optional semantic search, LSP error feedback after every edit, repeat-loop protection, subagents and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
+        <div><dt>Runs natively</dt><dd>Built-in llama.cpp engine runs on NVIDIA cards with CUDA, AMD/Intel GPUs with Vulkan, or the CPU alone. Safe <code>q8_0</code> KV-cache quantization, automatic GPU layers and smart memory-fit keep longer contexts inside your VRAM.</dd></div>
+        <div><dt>Built for real codebases</dt><dd>Compact repo maps, hash-anchored editing, quiet shell filtering, optional semantic search, LSP diagnostics and symbol navigation, repeat-loop protection and per-turn git checkpoints so smaller models punch above their weight.</dd></div>
         <div><dt>Bigger than your VRAM</dt><dd>Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM—automatic with CUDA, optional with Vulkan. Fit hints show what your machine can handle.</dd></div>
         <div><dt>Speed you can check</dt><dd>See tokens per second on every reply. Turn on speculative decoding without a separate draft model, and compare the options on your own machine.</dd></div>
         <div><dt>Optional servers</dt><dd>Already running LM Studio, Ollama, vLLM or OpenRouter? Connect any OpenAI-compatible endpoint whenever you prefer.</dd></div>
@@ -165,7 +165,7 @@
       <div class="parallel">
         <div>
           <h3>Independent jobs run side by side</h3>
-          <p>Each one works in its own git worktree, and AgenticDeck merges the results. If two jobs clash, the chain pauses and keeps both versions. Parallel jobs need Always push turned on.</p>
+          <p>Each one works in its own git worktree—with local <code>.env</code> and ignored setup files copied automatically—and AgenticDeck merges the results. Add an optional verification gate to run your tests before a chain finishes. Parallel jobs need Always push turned on.</p>
         </div>
         <div class="graph" role="img" aria-label="Diagram: job 1 runs first, jobs 2 and 3 run at the same time, then job 4 runs after both.">
           <span>1. Core logic</span>
@@ -243,7 +243,7 @@
         </div>
         <div>
           <h3>Phone remote</h3>
-          <p>Scan a QR code and use AgenticDeck from your phone's browser over your home network, with no cloud relay. It is off until you turn it on, and you can revoke a phone at any time.</p>
+          <p>Scan a QR code and install AgenticDeck to your phone's home screen (PWA) over your home network or Tailscale HTTPS, with no cloud relay. It is off until you turn it on, and you can revoke a phone at any time.</p>
         </div>
       </div>
     </section>
@@ -274,7 +274,7 @@
         </div>
         <div>
           <dt>Why does Windows warn about the app?</dt>
-          <dd>The Windows file isn’t code-signed, so SmartScreen doesn’t recognise it. A signing certificate costs money and is normally issued to a verified legal name, and this is a free project whose developer stays anonymous. You can check the file instead: each release has checksums and signed build provenance, which shows that GitHub built it from the public source. <a href="https://github.com/agenticdeck/agenticdeck#verify-a-download">How to verify a download</a>.</dd>
+          <dd>The Windows build isn’t code-signed yet while we wait on <strong>SignPath Foundation</strong> approval for free open-source code signing, so SmartScreen shows <em>“Windows protected your PC”</em>. Click <strong>More info</strong> → <strong>Run anyway</strong> to open it. Every release is scanned on VirusTotal (links in the <a href="https://github.com/agenticdeck/agenticdeck/releases/latest">release notes</a>) and includes SHA-256 checksums and signed GitHub build provenance. <a href="https://github.com/agenticdeck/agenticdeck#verify-a-download">How to verify a download</a>.</dd>
         </div>
         <div>
           <dt>Who is behind AgenticDeck?</dt>
@@ -359,107 +359,21 @@
     </section>
 
     <section id="features" class="section-more">
-      <div class="wrap">
-        <h2>Everything in AgenticDeck</h2>
-        <div class="features">
-          <section>
-            <h3>Agents and chats</h3>
-            <dl>
-              <div><dt>Four kinds of agent</dt><dd>Local models, Claude Code, Codex and Antigravity, with a model picker for each.</dd></div>
-              <div><dt>Agent handover</dt><dd>Switch agents mid-chat, or write a handover prompt you can edit first.</dd></div>
-              <div><dt>Import CLI history</dt><dd>Find your existing Claude Code, Codex and Antigravity sessions and carry them on as chats.</dd></div>
-              <div><dt>Continue in terminal</dt><dd>Open a cloud agent's chat in its own CLI, then bring the new messages back.</dd></div>
-              <div><dt>Clear failures</dt><dd>A failed turn says what went wrong and offers Retry.</dd></div>
-              <div><dt>Sign-in and CLI updates</dt><dd>Sign in to the CLIs from the app and hear about new versions. You decide when to update.</dd></div>
-              <div><dt>Side questions</dt><dd><code>/btw</code> asks something without disturbing the main task.</dd></div>
-              <div><dt>Plan first</dt><dd>Keep a chat read-only while the agent asks clarifying questions and proposes a plan, then approve it to start building.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Automation</h3>
-            <dl>
-              <div><dt>Job chains</dt><dd>Run a list of prompts, each in a new chat with its own agent, model and effort.</dd></div>
-              <div><dt>Parallel jobs</dt><dd>Independent jobs run side by side in separate git worktrees and merge back.</dd></div>
-              <div><dt>Usage-limit handling</dt><dd>Wait for the reset, or let up to three backup agents take over in your order.</dd></div>
-              <div><dt>Run as chain</dt><dd>Turn an agent's plan into a chain straight from its reply.</dd></div>
-              <div><dt>Schedules</dt><dd>Start a prompt or chain once, daily, on weekdays or every few hours while the app is open.</dd></div>
-              <div><dt>Message queue</dt><dd>Line up a message for when another chat finishes in the same folder.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Writing prompts</h3>
-            <dl>
-              <div><dt>Voice input</dt><dd>Click, hold or press Ctrl+Shift+M to dictate. It can also translate your speech to English.</dd></div>
-              <div><dt>Attachments</dt><dd>Drag, drop or paste images and files.</dd></div>
-              <div><dt>@ mentions</dt><dd>Point at files, folders, the current diff or a running process's logs.</dd></div>
-              <div><dt>Slash commands</dt><dd>Change model or effort, compact, clear or undo, and use your CLI's own skills.</dd></div>
-              <div><dt>Saved prompts</dt><dd>Keep reusable prompts in the repo and run them from the <code>/</code> menu.</dd></div>
-              <div><dt>Shared drafts</dt><dd>Unsent text follows you between the PC and your phone.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Local models</h3>
-            <dl>
-              <div><dt>Built-in engine</dt><dd>Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required.</dd></div>
-              <div><dt>Model downloads</dt><dd>Get GGUF models from Hugging Face, or use the ones LM Studio already has.</dd></div>
-              <div><dt>Models bigger than your VRAM</dt><dd>Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM: automatic with CUDA, optional with Vulkan.</dd></div>
-              <div><dt>Fit hints</dt><dd>See which models fit in your GPU, which will lean on RAM and which will be slow, before you load them.</dd></div>
-              <div><dt>Speculative decoding</dt><dd>Optional per model, with no separate draft model. Compare the speeds on your own machine and apply the fastest.</dd></div>
-              <div><dt>Measured speed</dt><dd>Each reply shows how fast the model read and wrote, in tokens per second.</dd></div>
-              <div><dt>Other servers</dt><dd>LM Studio, Ollama, vLLM, OpenRouter or any OpenAI-compatible endpoint.</dd></div>
-              <div><dt>Repo map</dt><dd>A compact outline of your project, so small models search less.</dd></div>
-              <div><dt>Search by meaning</dt><dd>An optional index finds code by what it does.</dd></div>
-              <div><dt>Code diagnostics</dt><dd>Errors from your language server go back to the model after each edit.</dd></div>
-              <div><dt>Subagents, skills and hooks</dt><dd>Delegate a task, load skills and run hook scripts you trust.</dd></div>
-              <div><dt>Repeat-loop guard</dt><dd>Detects when a local model repeats the same call with the same result and prompts a new approach or stops the turn.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Git and code review</h3>
-            <dl>
-              <div><dt>Undo a turn</dt><dd>Every turn gets a git checkpoint.</dd></div>
-              <div><dt>Accept or reject</dt><dd>Go through changes file by file, or piece by piece.</dd></div>
-              <div><dt>AI code review</dt><dd>A read-only review of a branch, pull request or turn checked against what you asked for, with PR comments and an optional fix-and-re-review loop.</dd></div>
-              <div><dt>Always push</dt><dd>Pull before each turn, then commit and push to a work branch, never to <code>main</code>.</dd></div>
-              <div><dt>Worktree chats</dt><dd>Give a chat its own branch and folder.</dd></div>
-              <div><dt>File tracking</dt><dd>Chats sharing a folder don't commit each other's work.</dd></div>
-              <div><dt>GitHub tools</dt><dd>Sign in, pick a repo and branch, and open pull requests.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Games, apps and testing</h3>
-            <dl>
-              <div><dt>Godot</dt><dd>One-click setup lets agents create scenes, run the project and read its errors.</dd></div>
-              <div><dt>Godot visual check</dt><dd>Capture a short frame sequence from your running game so an agent can spot flicker, lighting or animation bugs.</dd></div>
-              <div><dt>Blender</dt><dd>One-click setup lets agents work in your open Blender.</dd></div>
-              <div><dt>Browser testing</dt><dd>One-click Playwright setup, plus a button that sends an agent to try your running site.</dd></div>
-              <div><dt>Dev servers and preview</dt><dd>Start your project, watch its logs and preview it in the app.</dd></div>
-              <div><dt>MCP servers</dt><dd>Add your own, or import the ones you set up for Claude.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Keeping track</h3>
-            <dl>
-              <div><dt>Usage meter</dt><dd>5-hour and weekly plan limits with reset times.</dd></div>
-              <div><dt>Tokens and cost</dt><dd>Counted per turn and per chat. Cost shows when the agent reports it.</dd></div>
-              <div><dt>Live plan</dt><dd>The agent's checklist updates above the message box.</dd></div>
-              <div><dt>Activity board</dt><dd>Every running chat in one place, including those waiting for you.</dd></div>
-              <div><dt>Notifications</dt><dd>A bell in the app and a taskbar alert when an agent needs you.</dd></div>
-              <div><dt>Organised sidebar</dt><dd>Chats grouped by project. Drag to reorder, with back and forward buttons.</dd></div>
-            </dl>
-          </section>
-          <section>
-            <h3>Your devices and rules</h3>
-            <dl>
-              <div><dt>Encrypted chat sync</dt><dd>Move chats between computers through your own GitHub repository.</dd></div>
-              <div><dt>Phone remote</dt><dd>Use the app from your phone on your home network. Off until you turn it on.</dd></div>
-              <div><dt>Portable</dt><dd>One file, with your data saved next to it.</dd></div>
-              <div><dt>Approvals</dt><dd>Choose how much agents may do alone. Allow or deny commands and paths per folder.</dd></div>
-              <div><dt>Project rulesets</dt><dd>Write your working rules once and sync them into every repo.</dd></div>
-              <div><dt>Custom instructions</dt><dd>System prompt presets for the app, and separate settings for each chat.</dd></div>
-            </dl>
-          </section>
+      <div class="wrap more-callout">
+        <div class="more-copy">
+          <h2>Want the full technical breakdown?</h2>
+          <p>This page covers the highlights. The complete feature list—including hash-anchored editing, observation masking, deferred MCP loading, LSP symbol navigation, path-scoped rules, Tailscale HTTPS phone setup, architecture and build instructions—lives in the GitHub repository.</p>
+          <div class="more-actions">
+            <a class="btn" href="https://github.com/agenticdeck/agenticdeck#everything-in-agenticdeck">Read the full feature list on GitHub →</a>
+            <a class="btn is-other" href="https://github.com/agenticdeck/agenticdeck/blob/main/CHANGELOG.md">View changelog</a>
+          </div>
         </div>
+        <ul class="more-highlights">
+          <li><b>Agents &amp; review</b><span>Two-model Approve Plan, <code>/btw</code> side questions, hunk-by-hunk diff review and AI PR reviews.</span></li>
+          <li><b>Under-the-hood efficiency</b><span>Hash-anchored edits, quiet shell filtering, observation masking and <code>q8_0</code> KV-cache defaults.</span></li>
+          <li><b>Tools &amp; workspaces</b><span>Deferred MCP loading with schema pinning, LSP symbol navigation and worktree <code>.env</code> auto-copy.</span></li>
+          <li><b>Games, web &amp; rules</b><span>One-click Godot, Blender and Playwright setups, path-scoped rulesets and live dev-server previews.</span></li>
+        </ul>
       </div>
     </section>
 
@@ -503,6 +417,33 @@ pnpm pack:desktop:linux</code></pre>
       </div>
     </section>
   </main>
+
+  <dialog id="win-download-dialog" class="win-modal" aria-labelledby="win-modal-title">
+    <div class="win-modal-inner">
+      <div class="win-modal-head">
+        <h2 id="win-modal-title">Your Windows download has started</h2>
+        <button type="button" class="win-modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="win-modal-notice">
+        <p><strong>Why you’ll see a Windows warning:</strong> AgenticDeck is currently waiting on <strong>SignPath Foundation</strong> approval for free open-source code signing. Until that is approved, Windows SmartScreen will display <em>“Windows protected your PC”</em>.</p>
+      </div>
+      <div class="win-modal-section">
+        <h3>How to open it</h3>
+        <ol class="win-modal-steps">
+          <li>Put <code>AgenticDeck-win-x64.exe</code> in its own folder (e.g. <code>C:\Tools\AgenticDeck\</code>) and double-click it.</li>
+          <li>On the <em>“Windows protected your PC”</em> screen, click <strong>More info</strong>.</li>
+          <li>Click <strong>Run anyway</strong>.</li>
+        </ol>
+      </div>
+      <div class="win-modal-verify">
+        <p><strong>Every release is virus-scanned and clean.</strong> All builds are compiled publicly on GitHub Actions with SHA-256 checksums and signed build provenance, and every release is scanned on VirusTotal—check the scan links in the <a href="https://github.com/agenticdeck/agenticdeck/releases/latest" target="_blank" rel="noopener">latest release notes</a>.</p>
+      </div>
+      <div class="win-modal-foot">
+        <p class="fine">Download didn’t start? <a href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download AgenticDeck-win-x64.exe</a> · <a href="https://github.com/agenticdeck/agenticdeck#verify-a-download" target="_blank" rel="noopener">Verify download</a></p>
+        <button type="button" class="btn" data-close-modal>Got it</button>
+      </div>
+    </div>
+  </dialog>
 
   <footer class="footer">
     <div class="wrap footer-inner">

@@ -89,7 +89,30 @@
     });
   }
 
+  function setupWindowsDownloadModal() {
+    var dialog = document.getElementById('win-download-dialog');
+    if (!dialog || typeof dialog.showModal !== 'function') return;
+
+    all('a.btn[data-os="windows"]').forEach(function (link) {
+      link.addEventListener('click', function (e) {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        if (!/\.exe(\?|$)/i.test(link.getAttribute('href') || '')) return;
+        // Let the native link start the download immediately, and show the SmartScreen guide.
+        if (!dialog.open) dialog.showModal();
+      });
+    });
+
+    all('#win-download-dialog [data-close-modal]').forEach(function (btn) {
+      btn.addEventListener('click', function () { dialog.close(); });
+    });
+
+    dialog.addEventListener('click', function (e) {
+      if (e.target === dialog) dialog.close();
+    });
+  }
+
   setupDownloads();
+  setupWindowsDownloadModal();
   setupChoice('[data-agent]', function (button) {
     all('[data-agent-name]').forEach(function (el) { el.textContent = button.textContent; });
   });
