@@ -2,7 +2,7 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
-## 0.14.0
+## 0.14.1
 
 ### In-app updates
 - **One-click self-update:** AgenticDeck can now update itself in place on Windows (portable `.exe`) and Linux / Steam Deck (`.AppImage`), keeping your shortcuts and `local_code_data/` folder intact.
@@ -13,6 +13,10 @@ What changed for users in each release, written by hand. Releases before 0.13.0 
 - **Local images & file links:** local image links in chats open in an in-app preview lightbox, and other local file links reveal the file in your system file manager.
 - **Import graph for local models & reviews:** local models can inspect which files import a file and which tests cover it (`code_impact`), and code reviews now check impacted importers and call out unnecessary over-building.
 - **Job chains:** resuming a chain now recovers cleanly if a worktree folder was removed, and cleans up removed worktrees after a push failure.
+
+## 0.14.0
+
+Published as source only, without downloads. Its changes are listed under 0.14.1.
 
 ## 0.13.5
 

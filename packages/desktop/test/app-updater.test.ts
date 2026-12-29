@@ -430,7 +430,9 @@ describe('applyUpdateAndRelaunch & cleanupUpdateArtifacts', () => {
 
     expect(fs.readFileSync(targetPath, 'utf8')).toBe('new-appimage');
     expect(fs.existsSync(stagedPath)).toBe(false);
-    expect((fs.statSync(targetPath).mode & 0o111) !== 0).toBe(true);
+    if (process.platform !== 'win32') {
+      expect((fs.statSync(targetPath).mode & 0o111) !== 0).toBe(true);
+    }
     expect(order).toEqual(['releaseLock', 'closeDaemon', 'stopGamingKeychain', 'spawn', 'unref', 'exit:0']);
     expect(spawnCalls[0]?.cmd).toBe(targetPath);
     expect(spawnCalls[0]?.env?.APPIMAGE).toBeUndefined();

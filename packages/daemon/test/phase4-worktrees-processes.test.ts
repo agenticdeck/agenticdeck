@@ -264,7 +264,7 @@ describe('Parallel chain job worktree merge (SessionManager.mergeJobWorktree)', 
     expect(!res.ok ? res.commitSha : null).toBe(git(repoDir, 'rev-parse', 'HEAD'));
     await expect(fs.access(wt.path)).rejects.toThrow();
     expect(git(repoDir, 'branch', '--list', wt.branch)).toBe('');
-    expect(await fs.readFile(path.join(repoDir, 'b.txt'), 'utf8')).toBe('b\n');
+    expect((await fs.readFile(path.join(repoDir, 'b.txt'), 'utf8')).replace(/\r\n/g, '\n')).toBe('b\n');
   });
 
   it('recreates a worktree on an existing branch after its folder was deleted outside git', async () => {
@@ -294,7 +294,7 @@ describe('Parallel chain job worktree merge (SessionManager.mergeJobWorktree)', 
 
     const recreated = (await daemon.sessions.createJobWorktree(workspace.id, 'sess_gone', wt.branch))!;
     expect(recreated.path).toBe(wt.path);
-    expect(await fs.readFile(path.join(recreated.path, 'saved.txt'), 'utf8')).toBe('kept\n');
+    expect((await fs.readFile(path.join(recreated.path, 'saved.txt'), 'utf8')).replace(/\r\n/g, '\n')).toBe('kept\n');
     await daemon.sessions.removeJobWorktree(workspace.id, recreated.path, recreated.branch);
   });
 });
