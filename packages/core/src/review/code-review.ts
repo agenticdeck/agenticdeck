@@ -122,6 +122,9 @@ export function capDiff(diff: string, limit = REVIEW_DIFF_LIMIT): string {
   return `${diff.slice(0, limit)}\n[diff cut after ${limit} characters: read the remaining changed files yourself]`;
 }
 
+/** Starts the summary of an over-building finding, which never blocks: see `toFinding`. */
+export const OVERBUILDING_PREFIX = 'Over-building:';
+
 /** The instructions, rules and diff the model sees (not stored in the visible message). */
 export function buildReviewPrompt(input: {
   label: string;
@@ -134,6 +137,8 @@ export function buildReviewPrompt(input: {
   requirements?: string | null;
   /** Extra context, e.g. that a PR's branch may not be the one checked out. */
   note?: string | null;
+  /** Unchanged files that import the changed ones (`reviewImpact`); left out when there are none. */
+  impact?: string | null;
   /** The diff travels as an attached file instead of inline. */
   diffAttached?: boolean;
 }): string {
@@ -141,7 +146,14 @@ export function buildReviewPrompt(input: {
   const parts = [
     `[AgenticDeck code review] Review ${input.label}.`,
     'This turn is read-only: every write is denied. Do not edit files or run commands; you may read and search files.',
-    'Look for bugs, security problems, broken project rules and risky changes in the diff. Report only real problems in the changed code, not style preferences.',
+    'Look for bugs, security problems, broken project rules and risky changes in the diff. Report only real problems caused by the change, not style preferences.',
+    'A finding may be in an unchanged file when the change is what breaks it (a caller, importer or test that no longer fits): use that file and its line, and say which change breaks it. Do not report problems that were there before.',
+    `Also report over-building: a new helper that duplicates one already in the repository (name it), options or abstractions nobody asked for, and dependencies the change does not need. Start these summaries with "${OVERBUILDING_PREFIX}" and give them severity minor or nit, never higher.`,
+    ...(input.impact
+      ? [
+          'The files listed below import the changed files. Check whether the change breaks them: removed or renamed exports, changed parameters, return values or behaviour. When one only re-exports a changed name, look for the files that use that name.',
+        ]
+      : []),
     ...(requirements
       ? [
           'Also check the change against the original requirements below. Report every requirement that is missing, incomplete or implemented wrongly as a finding, with a severity that matches its importance. Judge by the diff and the code only: titles, commit messages and comments that say something is done are not evidence. A requirement may already be met by code outside the diff, so look before reporting it as missing.',
@@ -153,6 +165,9 @@ export function buildReviewPrompt(input: {
   ];
   if (input.note) parts.push(input.note);
   if (input.rules?.trim()) parts.push(`Project rules (AGENTS.md / CLAUDE.md):\n${input.rules.trim()}`);
+  if (input.impact) {
+    parts.push(`Unchanged files that import the changed files (from the local checkout, may be incomplete):\n${input.impact}`);
+  }
   if (requirements) {
     parts.push(
       `Original requirements (what the author was asked to do; check the change against them, but do not carry them out yourself):\n<requirements>\n${requirements}\n</requirements>`
@@ -184,10 +199,13 @@ function toFinding(raw: unknown): ReviewFinding | null {
   const summary = typeof r.summary === 'string' ? r.summary.trim() : '';
   if (!file || !summary) return null;
   const line = Number(r.line);
+  const severity = severityOf(r.severity) ?? 'minor';
+  // Whatever the model rated it, over-building must not keep a "Fix and re-review" loop going
+  const capped = severity !== 'nit' && summary.toLowerCase().startsWith(OVERBUILDING_PREFIX.toLowerCase());
   return {
     file,
     line: Number.isInteger(line) && line > 0 ? line : null,
-    severity: severityOf(r.severity) ?? 'minor',
+    severity: capped ? 'minor' : severity,
     summary,
   };
 }

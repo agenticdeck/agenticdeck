@@ -22,6 +22,7 @@ import { LanguageServersPanel } from './DiagnosticsPanels';
 import { EmbeddingModelPanel } from './CodeSearchPanel';
 import { RemotePanel } from './RemotePanel';
 import { AboutPanel } from './AboutPanel';
+import { AppUpdatePanel, type AppUpdateController } from './AppUpdate';
 import { CredentialProtectionPanel } from './CredentialProtectionPanel';
 import { CliUpdatesPanel } from './CliUpdates';
 import { VoicePanel, type VoiceForm } from './VoicePanel';
@@ -51,6 +52,8 @@ export interface SettingsModalProps {
   workspaceId?: string;
   /** Cloud CLI statuses for the Agents → Accounts & sign-in section. */
   agentStatuses: Pick<AgentMenuStatusInput, 'claude' | 'antigravity' | 'codex'>;
+  /** Desktop app self-updater state & actions (optional; falls back to IPC hook). */
+  appUpdate?: AppUpdateController;
   onOpenAuth: (provider: CliAuthProvider) => void;
   onClose: () => void;
 }
@@ -72,6 +75,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
   workspaceId,
   agentStatuses,
+  appUpdate,
   onOpenAuth,
 }) => {
   const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
@@ -728,6 +732,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {section === 'remote' && <RemotePanel />}
 
             {section === 'about' && <AboutPanel />}
+            {section === 'about' && (
+              <AppUpdatePanel
+                automatic={draft.appUpdateChecks}
+                onAutomaticChange={(appUpdateChecks) => updateDraft({ appUpdateChecks })}
+                controller={appUpdate}
+              />
+            )}
             {section === 'about' && <CredentialProtectionPanel />}
           </div>
         </div>

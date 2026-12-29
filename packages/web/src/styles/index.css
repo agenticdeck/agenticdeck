@@ -1187,16 +1187,30 @@ body.sidebar-resizing iframe {
   margin: 0 0 10px;
 }
 
-.markdown-body a {
+.markdown-body a,
+.markdown-body .chat-local-link {
   color: hsl(212, 38%, 75%);
   text-decoration: underline;
   text-decoration-color: hsla(212, 38%, 75%, 0.4);
   text-underline-offset: 2px;
 }
 
-.markdown-body a:hover {
+.markdown-body a:hover,
+.markdown-body .chat-local-link:hover {
   color: hsl(212, 45%, 83%);
   text-decoration-color: currentColor;
+}
+
+.markdown-body .chat-local-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .markdown-body p:last-child {
@@ -2538,6 +2552,58 @@ body.sidebar-resizing iframe {
   top: 10px;
   right: 10px;
   background: rgba(15, 16, 18, 0.85);
+}
+
+.local-image-lightbox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 320px;
+}
+
+.local-image-lightbox img {
+  max-height: calc(84vh - 42px);
+  margin: 0 auto;
+}
+
+.image-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.image-lightbox-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.image-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.image-lightbox-error {
+  padding: 32px 24px;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.image-lightbox-error p {
+  margin: 0 0 6px;
+}
+
+.image-lightbox-error-hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
 /* ---- Claude Code CLI Pill & MCP Controls ---- */
@@ -6668,6 +6734,74 @@ body.sidebar-resizing iframe {
   font-size: var(--text-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.app-update-status {
+  margin-top: 6px;
+}
+
+.app-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-elevated, var(--bg-surface));
+}
+
+.app-update-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.app-update-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.app-update-notes {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  font-size: var(--text-sm);
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.app-update-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.app-update-progress-bar {
+  height: 100%;
+  background: var(--accent-primary);
+  border-radius: 999px;
+  transition: width 180ms ease;
+}
+
+.app-update-progress-bar.indeterminate {
+  width: 35%;
+  animation: app-update-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes app-update-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
 }
 
 /* ---- Activity and Dashboard tabs ---- */

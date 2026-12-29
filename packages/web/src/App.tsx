@@ -45,11 +45,14 @@ import {
   type ChatSyncToast,
 } from './utils/chat-sync';
 import { ChatMessage, CodeBlockActionsContext } from './components/ChatMessage';
+import { ChatLinkContext } from './components/ChatLink';
+import { LocalImageLightbox, type LocalImagePreview } from './components/LocalImageLightbox';
 import { ActivityModal } from './components/ActivityModal';
 import { SidebarMoreMenu } from './components/SidebarMoreMenu';
 import type { ActivityTab } from './utils/sidebar-menu';
 import { SidebarNavControls } from './components/SidebarNavControls';
 import { useCliUpdates } from './components/CliUpdates';
+import { useAppUpdate } from './components/AppUpdate';
 import { CLI_UPDATES_CHANGED, cliUpdateNotices } from './utils/cli-updates';
 import {
   EMPTY_CHAT_NAV,
@@ -251,8 +254,10 @@ export const App: React.FC = () => {
     voiceDevice: 'auto',
     chatSyncMachineName: '',
     cliUpdateChecks: true,
+    appUpdateChecks: true,
   });
   const cliUpdates = useCliUpdates();
+  const appUpdate = useAppUpdate();
   const isNative = settings.localProvider === 'native';
   const isOpenAICompatible = settings.localProvider === 'openai';
   /** Name of the local-model runner shown in the UI */
@@ -434,6 +439,7 @@ export const App: React.FC = () => {
   );
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'warn'; text: string } | null>(null);
+  const [localImagePreview, setLocalImagePreview] = useState<LocalImagePreview | null>(null);
 
   // Turn file tracking UI: queued messages, the "another chat is running here" card, per-chat warnings
   const [turnQueue, setTurnQueue] = useState<QueuedTurn[]>([]);
@@ -1566,6 +1572,32 @@ export const App: React.FC = () => {
   const codeBlockActions = useMemo(
     () => ({ onNewChatWithText: (text: string) => void handleNewChatWithTextRef.current(text) }),
     []
+  );
+
+  const revealLocalFile = useCallback(async (filePath: string) => {
+    const showInFolder = (
+      window as unknown as { localCodeDesktop?: { showItemInFolder?: (p: string) => Promise<boolean> } }
+    ).localCodeDesktop?.showItemInFolder;
+    if (showInFolder) {
+      const found = await showInFolder(filePath).catch(() => false);
+      if (found) return;
+      await copyTextToClipboard(filePath);
+      setBanner({ kind: 'warn', text: `File not found on disk — copied path: ${filePath}` });
+      return;
+    }
+    await copyTextToClipboard(filePath);
+    setBanner({ kind: 'success', text: `Copied path: ${filePath}` });
+  }, []);
+
+  const chatLinkWorkspacePath = activeSession?.worktreePath ?? activeWorkspace?.path ?? null;
+  const chatLinkActions = useMemo(
+    () => ({
+      workspacePath: chatLinkWorkspacePath,
+      onPreviewLocalImage: (filePath: string, label?: string) =>
+        setLocalImagePreview({ filePath, label }),
+      onOpenLocalFile: (filePath: string) => void revealLocalFile(filePath),
+    }),
+    [chatLinkWorkspacePath, revealLocalFile]
   );
 
   const handleRemoveWorkspace =async (workspace: Workspace, label: string, chatCount: number) => {
@@ -3031,6 +3063,15 @@ export const App: React.FC = () => {
             updates={cliUpdateNotices(cliUpdates.state)}
             updateErrors={cliUpdates.errors}
             onUpdateAction={(provider, action) => void cliUpdates.act(provider, action)}
+            appUpdateState={appUpdate.state}
+            onAppUpdateInstall={() => void appUpdate.install()}
+            onAppUpdateCancel={() => void appUpdate.cancel()}
+            onAppUpdateDismiss={() => void appUpdate.dismiss()}
+            onAppUpdateSkip={(version) => void appUpdate.skip(version)}
+            onOpenAppUpdateDetails={() => {
+              setSettingsTab('about');
+              setShowSettings(true);
+            }}
           />
         </div>
 
@@ -3612,6 +3653,7 @@ export const App: React.FC = () => {
         {/* Chat Stream */}
         <div className="chat-stream-wrap">
         <section className="chat-stream" aria-label="Conversation" ref={chatStreamRef} onScroll={handleChatScroll}>
+          <ChatLinkContext.Provider value={chatLinkActions}>
           <CodeBlockActionsContext.Provider value={codeBlockActions}>
           <div className="chat-column">
             {banner && (
@@ -3958,6 +4000,7 @@ export const App: React.FC = () => {
             <div ref={streamEndRef} />
           </div>
           </CodeBlockActionsContext.Provider>
+          </ChatLinkContext.Provider>
         </section>
         <div className="chat-jump-buttons">
           {!scrollEdges.atTop && (
@@ -4387,6 +4430,7 @@ export const App: React.FC = () => {
           initialTab={settingsTab}
           workspaceId={activeSession?.workspaceId ?? activeWorkspaceId ?? undefined}
           agentStatuses={{ claude: claudeStatus, antigravity: antigravityStatus, codex: codexStatus }}
+          appUpdate={appUpdate}
           onOpenAuth={(provider) => setAuthModalProvider(provider)}
           onSave={handleSaveSettings}
           onClose={() => {
@@ -4573,6 +4617,18 @@ export const App: React.FC = () => {
             }[authModalProvider]
           }
           onClose={() => setAuthModalProvider(null)}
+        />
+      )}
+      {localImagePreview && (
+        <LocalImageLightbox
+          preview={localImagePreview}
+          onClose={() => setLocalImagePreview(null)}
+          onRevealInFolder={
+            (window as unknown as { localCodeDesktop?: { showItemInFolder?: unknown } })
+              .localCodeDesktop?.showItemInFolder
+              ? (filePath) => void revealLocalFile(filePath)
+              : undefined
+          }
         />
       )}
     </div>

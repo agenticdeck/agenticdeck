@@ -17,12 +17,14 @@ import {
   fixFindingsPrompt,
   getPrDiff,
   getPrInfo,
+  impactLimit,
   isBlockingFinding,
   isSameFinding,
   loadRepoInstructions,
   parseReviewFindings,
   postPrReview,
   requirementsLimit,
+  reviewImpact,
   runGh,
   runGit,
   turnDiff,
@@ -355,6 +357,7 @@ export class CodeReviewService {
 
     try {
       const rules = await loadRepoInstructions(cwd).catch(() => null);
+      const impact = await reviewImpact(cwd, diff, impactLimit(input.backend));
       this.sessions.announce({ type: 'review_started', sessionId: created.id, turnId: '', workspaceId: workspace.id });
       if (run) {
         this.assertActive(run);
@@ -363,7 +366,7 @@ export class CodeReviewService {
       const { turnId } = await this.sessions.startTurn(created.id, `Code review of ${label}`, undefined, attachments, {
         readOnly: true,
         cwd,
-        modelNote: buildReviewPrompt({ label, diff: capped, rules, requirements, note, diffAttached: attachDiff }),
+        modelNote: buildReviewPrompt({ label, diff: capped, rules, requirements, note, impact, diffAttached: attachDiff }),
       });
       const review: StoredReview = {
         workspaceId: workspace.id,

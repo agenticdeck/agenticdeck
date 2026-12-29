@@ -815,6 +815,58 @@ export interface AppSettings {
   chatSyncMachineName: string;
   /** Check the installed agent CLIs for new versions once a day. */
   cliUpdateChecks: boolean;
+  /** Check GitHub releases for new AgenticDeck desktop versions automatically. */
+  appUpdateChecks: boolean;
+}
+
+// ---- Desktop app self-update (duplicated in core/src/types/index.ts and web/src/types.ts) ----
+
+export type AppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'error';
+
+export interface AppUpdateRelease {
+  /** Semver string without leading 'v' (e.g. "0.14.0"). */
+  version: string;
+  /** GitHub release tag (e.g. "v0.14.0"). */
+  tagName: string;
+  /** Public GitHub release page URL. */
+  releaseUrl: string;
+  /** Release notes (trimmed "What's changed" section). */
+  notes: string;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+}
+
+export interface AppUpdateProgress {
+  received: number;
+  total: number | null;
+}
+
+export interface AppUpdateState {
+  currentVersion: string;
+  phase: AppUpdatePhase;
+  checkedAt: number | null;
+  available: AppUpdateRelease | null;
+  /** True when this build can replace itself in place (portable .exe or AppImage in a writable folder). */
+  canSelfUpdate: boolean;
+  /** Explains why in-place self-update is unavailable (e.g. dev mode, read-only folder). */
+  selfUpdateReason?: string;
+  progress: AppUpdateProgress | null;
+  error: string | null;
+  /** Version the user chose to skip from the notifications bell. */
+  skippedVersion: string | null;
+  /** Dismissed from the bell for the current app session ("Later"). */
+  dismissedForSession: boolean;
+  /** True when the notifications bell should surface this update. */
+  notify: boolean;
 }
 
 // ---- Agent CLI update checks (duplicated in core/src/types/index.ts and web/src/types.ts) ----
@@ -917,6 +969,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceDevice: 'auto',
   chatSyncMachineName: '',
   cliUpdateChecks: true,
+  appUpdateChecks: true,
 };
 
 // ---- Chat sync API (dev-docs/CHAT_SYNC.md; duplicated in core/src/types/index.ts and web/src/types.ts) ----

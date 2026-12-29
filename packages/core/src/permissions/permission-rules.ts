@@ -47,6 +47,7 @@ export function toolTargets(toolName: string, args: Record<string, unknown>): To
     case 'edit_file':
     case 'list_dir':
     case 'diagnostics':
+    case 'code_impact':
       push(paths, args.path);
       break;
     case 'grep':

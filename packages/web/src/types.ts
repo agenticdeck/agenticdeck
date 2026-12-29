@@ -628,6 +628,49 @@ export interface AppSettings {
   chatSyncMachineName: string;
   /** Check the installed agent CLIs for new versions once a day. */
   cliUpdateChecks: boolean;
+  /** Check GitHub releases for new AgenticDeck desktop versions automatically. */
+  appUpdateChecks: boolean;
+}
+
+// ---- Desktop app self-update (duplicated in core/src/types/index.ts and web/src/types.ts) ----
+
+export type AppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'error';
+
+export interface AppUpdateRelease {
+  version: string;
+  tagName: string;
+  releaseUrl: string;
+  notes: string;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+}
+
+export interface AppUpdateProgress {
+  received: number;
+  total: number | null;
+}
+
+export interface AppUpdateState {
+  currentVersion: string;
+  phase: AppUpdatePhase;
+  checkedAt: number | null;
+  available: AppUpdateRelease | null;
+  canSelfUpdate: boolean;
+  selfUpdateReason?: string;
+  progress: AppUpdateProgress | null;
+  error: string | null;
+  skippedVersion: string | null;
+  dismissedForSession: boolean;
+  notify: boolean;
 }
 
 // ---- Agent CLI update checks (duplicated in core/src/types/index.ts and web/src/types.ts) ----

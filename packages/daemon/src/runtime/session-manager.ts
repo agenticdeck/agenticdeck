@@ -533,7 +533,13 @@ export class SessionManager {
           rebaseOnReject: true,
         });
         if (res.status === 'error') {
-          return { ok: false as const, conflict: false, message: res.message };
+          return {
+            ok: false as const,
+            conflict: false,
+            message: res.message,
+            worktreeRemoved: true,
+            commitSha,
+          };
         }
         commitSha = res.commitSha ?? commitSha;
       }

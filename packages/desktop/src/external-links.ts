@@ -28,3 +28,14 @@ export function isLocalPage(target: string): boolean {
     return false;
   }
 }
+
+/**
+ * Only absolute local paths may be passed to `shell.showItemInFolder` (which reveals a file in the
+ * system file manager without running it). UNC network paths (`\\host\share`, `//host/share`) are
+ * refused so a model-written link cannot trigger SMB connections.
+ */
+export function isSafeRevealPath(filePath: string): boolean {
+  if (!filePath || filePath.includes('\0')) return false;
+  if (filePath.startsWith('//') || filePath.startsWith('\\\\')) return false;
+  return filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath);
+}

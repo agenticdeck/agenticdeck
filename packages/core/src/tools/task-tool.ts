@@ -3,7 +3,7 @@ import type { AgentTool } from './types.js';
 export const TASK_TOOL_NAME = 'task';
 
 /** Tools a subagent gets when the call names none; only those the parent has are given. */
-export const SUBAGENT_DEFAULT_TOOLS = ['read_file', 'list_dir', 'grep', 'glob', 'search_code', 'diagnostics'];
+export const SUBAGENT_DEFAULT_TOOLS = ['read_file', 'list_dir', 'grep', 'glob', 'code_impact', 'search_code', 'diagnostics'];
 
 /** Never given to a subagent: no nesting, and the plan belongs to the parent chat. */
 export const SUBAGENT_FORBIDDEN_TOOLS = [TASK_TOOL_NAME, 'update_plan'];

@@ -89,7 +89,7 @@ describe('subagents', () => {
       { content: 'The needle is in a.txt.' },
       { content: 'Parent answer' },
     ]);
-    expect(requests[1].tools.sort()).toEqual(['diagnostics', 'glob', 'grep', 'list_dir', 'read_file']);
+    expect(requests[1].tools.sort()).toEqual(['code_impact', 'diagnostics', 'glob', 'grep', 'list_dir', 'read_file']);
     // The child sees its task and nothing of the parent chat
     expect(requests[1].messages.map((m) => m.role)).toEqual(['system', 'user']);
     expect(requests[1].messages[1].content).toBe('Find the needle');

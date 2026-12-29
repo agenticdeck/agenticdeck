@@ -2,6 +2,18 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.14.0
+
+### In-app updates
+- **One-click self-update:** AgenticDeck can now update itself in place on Windows (portable `.exe`) and Linux / Steam Deck (`.AppImage`), keeping your shortcuts and `local_code_data/` folder intact.
+- **Automatic checks & alerts:** checks GitHub releases at startup and every 6 hours (you can turn this off under **Settings → About**), shows available updates in the notifications bell and **Settings → About** with release notes and download progress, and lets you skip a version or update later.
+- **Verified downloads:** nothing downloads or installs until you click **Update & restart**, every download is checked against the release's `SHA256SUMS.txt`, and active chats are confirmed before restarting.
+
+### Chat & code review
+- **Local images & file links:** local image links in chats open in an in-app preview lightbox, and other local file links reveal the file in your system file manager.
+- **Import graph for local models & reviews:** local models can inspect which files import a file and which tests cover it (`code_impact`), and code reviews now check impacted importers and call out unnecessary over-building.
+- **Job chains:** resuming a chain now recovers cleanly if a worktree folder was removed, and cleans up removed worktrees after a push failure.
+
 ## 0.13.5
 
 ### Steam Deck Gaming Mode

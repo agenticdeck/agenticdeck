@@ -428,7 +428,12 @@ function renderDoingAChange(): string {
   return `## Doing a change
 
 - Before a non-trivial change, state what "done" means as checks someone else could run. If the request is ambiguous, ask first and don't implement until the user agrees.
-- Review against the original request and the real code, never against the author's summary.`;
+- Review against the original request and the real code, never against the author's summary.
+- Prefer, in this order: not building what wasn't asked; reusing code already in the repo; the standard library or platform; an installed dependency; only then new code, as little as works.
+- Before changing a shared function, find all its callers, and fix the root cause there once.
+- Finish the change: update every caller and test it affects.
+- Small never means unsafe: don't cut validation, data-loss handling, security or accessibility.
+- Mark a deliberate shortcut in a comment: \`shortcut: <limit>, <when to upgrade>\`.`;
 }
 
 function renderTesting(config: ResolvedRepoRulesetConfig): string {

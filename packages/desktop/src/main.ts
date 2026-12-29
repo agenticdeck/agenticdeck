@@ -1,11 +1,14 @@
 import './steam-env'; // first: changes process.env before anything reads it
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, shell } from 'electron';
 import { CredentialStore, getLocalCodeHome } from '@local-code/core';
 import { startDaemon, type RunningDaemon } from '@local-code/daemon';
+import { applyUpdateAndRelaunch, cleanupUpdateArtifacts } from './app-update-apply';
+import { AppUpdater } from './app-updater';
 import { closeWarningText, createCloseGuard } from './close-warning';
-import { isAppUrl, isLocalPage, isSafeExternalUrl } from './external-links';
+import { isAppUrl, isLocalPage, isSafeExternalUrl, isSafeRevealPath } from './external-links';
 import { openGamingKeychain } from './gaming-keychain';
 import { keychainProtector } from './keychain';
 import { flashOnAgentEvents } from './taskbar-alert';
@@ -51,7 +54,7 @@ const holdClose = createCloseGuard({
   quit: () => app.quit(),
 });
 
-async function bootDaemon(): Promise<RunningDaemon> {
+async function bootDaemon(onSettingsChanged?: () => void): Promise<RunningDaemon> {
   const webDistDir = path.join(__dirname, 'web');
   const preferredPort = Number(process.env.LOCAL_CODE_PORT ?? 4111);
   const credentials = new CredentialStore(undefined, keychainProtector(safeStorage));
@@ -64,6 +67,7 @@ async function bootDaemon(): Promise<RunningDaemon> {
       cliUpdateChecks: true,
       githubLogin: true,
       credentials,
+      onSettingsChanged,
     });
   } catch {
     // Fallback to an ephemeral localhost port if 4111 is already busy
@@ -74,6 +78,7 @@ async function bootDaemon(): Promise<RunningDaemon> {
       cliUpdateChecks: true,
       githubLogin: true,
       credentials,
+      onSettingsChanged,
     });
   }
 }
@@ -225,6 +230,58 @@ if (isSmokeTest) {
     const gamingKeychain = openGamingKeychain();
     if (gamingKeychain?.open) app.commandLine.appendSwitch('password-store', 'kwallet6');
 
+    // Clean up any leftover staging or backup files from an earlier self-update
+    cleanupUpdateArtifacts(currentIdentity.executablePath);
+
+    const appUpdater = new AppUpdater({
+      currentVersion: currentIdentity.version,
+      isEnabled: () => daemon?.db.getSettings().appUpdateChecks !== false,
+      getSkippedVersion: () => daemon?.db.getMeta<string>('appUpdateSkippedVersion') ?? null,
+      setSkippedVersion: (version) => {
+        if (!daemon) return;
+        if (version) daemon.db.setMeta('appUpdateSkippedVersion', version);
+        else daemon.db.deleteMeta('appUpdateSkippedVersion');
+      },
+      getRunningTurns: () => daemon?.sessions.runningTurns() ?? [],
+      confirmRestart: async (turns) => {
+        const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+        const options: Electron.MessageBoxOptions = {
+          type: 'warning',
+          title: 'AgenticDeck',
+          ...closeWarningText(turns),
+          buttons: ['Keep working', 'Restart and update'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        };
+        if (win?.isMinimized()) win.restore();
+        const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+        return response === 1;
+      },
+      applyAndRestart: async ({ targetPath, stagedPath }) => {
+        await applyUpdateAndRelaunch({
+          targetPath,
+          stagedPath,
+          releaseLock: () => app.releaseSingleInstanceLock(),
+          closeDaemon: async () => {
+            const closing = daemon;
+            daemon = null;
+            if (closing) await closing.close();
+          },
+          stopGamingKeychain: async () => {
+            await gamingKeychain?.stop();
+          },
+          exit: (code) => app.exit(code),
+        });
+      },
+    });
+
+    appUpdater.subscribe((state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app-update:state', state);
+      }
+    });
+
     const handleSecondInstance = createSecondInstanceHandler({
       current: currentIdentity,
       focusWindow: () => {
@@ -276,6 +333,14 @@ if (isSmokeTest) {
     });
 
     ipcMain.handle('app:info', () => currentIdentity);
+    ipcMain.handle('app-update:state', () => appUpdater.getState());
+    ipcMain.handle('app-update:check', () => appUpdater.checkForUpdates({ manual: true }));
+    ipcMain.handle('app-update:install', () => appUpdater.installUpdate());
+    ipcMain.handle('app-update:cancel', () => appUpdater.cancelDownload());
+    ipcMain.handle('app-update:dismiss', () => appUpdater.dismissForSession());
+    ipcMain.handle('app-update:skip', (_evt, version: unknown) =>
+      appUpdater.skipVersion(typeof version === 'string' ? version : '')
+    );
 
     ipcMain.handle('dialog:pickFolder', async () => {
       const targetWin = mainWindow ?? BrowserWindow.getFocusedWindow();
@@ -297,6 +362,13 @@ if (isSmokeTest) {
       }
     });
 
+    ipcMain.handle('shell:showItemInFolder', (_evt, filePath: string): boolean => {
+      if (typeof filePath !== 'string' || !isSafeRevealPath(filePath)) return false;
+      if (!fs.existsSync(filePath)) return false;
+      shell.showItemInFolder(filePath);
+      return true;
+    });
+
     app.whenReady().then(async () => {
       try {
         const win = createWindow();
@@ -304,13 +376,14 @@ if (isSmokeTest) {
         await windowPainted(win);
         // Closed while starting: the app is already quitting
         if (win.isDestroyed()) return;
-        daemon = await bootDaemon();
+        daemon = await bootDaemon(() => appUpdater.settingsChanged());
         if (win.isDestroyed()) {
           app.quit();
           return;
         }
         flashOnAgentEvents(daemon.sessions, () => mainWindow);
         openApp(win, daemon.url);
+        appUpdater.start();
       } catch (err) {
         dialog.showErrorBox(
           'AgenticDeck Failed to Start',
@@ -326,6 +399,7 @@ if (isSmokeTest) {
 
     app.on('before-quit', (event) => {
       if (holdClose(event)) return;
+      appUpdater.stop();
       if (daemon) {
         event.preventDefault();
         const closing = daemon;

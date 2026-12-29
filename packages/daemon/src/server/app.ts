@@ -77,6 +77,7 @@ import { ReviewError, type AutoReviewSettings, type StartReviewInput } from '../
 import { planRelocation, relocateWorkspace, RelocateError } from '../runtime/workspace-relocate.js';
 import { TerminalHandoffError } from '../runtime/terminal-handoff.js';
 import { PlanApprovalError } from '../runtime/plan-first.js';
+import { readLocalImage } from './local-image.js';
 import {
   applyRulesetForWorkspace,
   buildRulesetPlanResponse,
@@ -93,6 +94,8 @@ export interface CreateAppOptions {
   remote?: import('./remote-access.js').RemoteAccess;
   /** Address the local listener was started on, when it isn't loopback */
   localHost?: string;
+  /** Notified when settings are updated via PUT /api/settings (used by desktop app updater). */
+  onSettingsChanged?: (settings: AppSettings) => void;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -126,7 +129,7 @@ function detectProviderCli(provider: CliAuthProvider) {
 /** Tests set `options` (temp home, fake installs) for `POST /api/mcp/setup/playwright`. */
 export const playwrightSetupTestHooks: { options?: Parameters<typeof setupPlaywrightMcp>[0] } = {};
 
-export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, remote, localHost }: CreateAppOptions): Hono {
+export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, remote, localHost, onSettingsChanged }: CreateAppOptions): Hono {
   const app = new Hono();
 
   app.use('*', requestGuard({ localHost }));
@@ -169,6 +172,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       sessions.mcp.loadConfigs(updated.mcpServers ?? []);
     }
     if (body.cliUpdateChecks !== undefined) sessions.cliUpdates.settingsChanged();
+    onSettingsChanged?.(updated);
     return c.json(updated);
   });
 
@@ -2266,6 +2270,23 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   });
 
   app.post('/api/code-search/model', (c) => c.json({ job: sessions.codeSearch.downloadModel() }, 202));
+
+  // ---- Local image preview for clicked chat file:// links ----
+  app.get('/api/local-image', async (c) => {
+    const rawPath = c.req.query('path') ?? '';
+    const result = await readLocalImage(rawPath);
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status);
+    }
+    return new Response(new Uint8Array(result.data), {
+      status: 200,
+      headers: {
+        'Content-Type': result.mimeType,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
 
   // ---- Optional Static Web UI Serving (Embedded SEA assets or disk dist) ----
 

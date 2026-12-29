@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellRing, CheckCircle2, ChevronLeft, ChevronRight, ShieldAlert, X } from 'lucide-react';
-import type { Session, UpdatableCli, Workspace } from '../types';
+import type { AppUpdateState, Session, UpdatableCli, Workspace } from '../types';
 import type { CliUpdateAction, CliUpdateNotice } from '../utils/cli-updates';
+import { shouldShowAppUpdateBell } from '../utils/app-update';
+import { AppUpdateNoticeCard } from './AppUpdate';
 import { CliUpdateNoticeList } from './CliUpdates';
 import { bellTooltip, formatAlertAge, type ChatAlert } from '../utils/chat-nav';
 
@@ -23,6 +25,13 @@ interface SidebarNavControlsProps {
   updates: CliUpdateNotice[];
   updateErrors: Partial<Record<UpdatableCli, string>>;
   onUpdateAction: (provider: UpdatableCli, action: CliUpdateAction) => void;
+  /** Desktop app update notice (optional, desktop only). */
+  appUpdateState?: AppUpdateState | null;
+  onAppUpdateInstall?: () => void;
+  onAppUpdateCancel?: () => void;
+  onAppUpdateDismiss?: () => void;
+  onAppUpdateSkip?: (version: string) => void;
+  onOpenAppUpdateDetails?: () => void;
 }
 
 /**
@@ -47,6 +56,12 @@ export const SidebarNavControls: React.FC<SidebarNavControlsProps> = ({
   updates,
   updateErrors,
   onUpdateAction,
+  appUpdateState,
+  onAppUpdateInstall,
+  onAppUpdateCancel,
+  onAppUpdateDismiss,
+  onAppUpdateSkip,
+  onOpenAppUpdateDetails,
 }) => {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -74,10 +89,11 @@ export const SidebarNavControls: React.FC<SidebarNavControlsProps> = ({
   const sessionById = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
   const workspaceById = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
 
+  const showAppUpdate = shouldShowAppUpdateBell(appUpdateState ?? null);
   const actionCount = alerts.filter((a) => a.category === 'action').length;
   const hasActionRequired = actionCount > 0;
   const hasDismissible = alerts.some((a) => !a.persistent);
-  const total = alerts.length + updates.length;
+  const total = alerts.length + updates.length + (showAppUpdate ? 1 : 0);
   const badgeText = total > 99 ? '99+' : String(total);
 
   return (
@@ -126,8 +142,17 @@ export const SidebarNavControls: React.FC<SidebarNavControlsProps> = ({
         aria-expanded={open}
         aria-label="Chat notifications"
         title={
-          alerts.length === 0 && updates.length > 0
-            ? updates.map((u) => u.title).join(', ')
+          alerts.length === 0 && (showAppUpdate || updates.length > 0)
+            ? [
+                showAppUpdate && appUpdateState?.available
+                  ? `AgenticDeck v${appUpdateState.available.version} available`
+                  : showAppUpdate
+                    ? 'AgenticDeck update'
+                    : null,
+                ...updates.map((u) => u.title),
+              ]
+                .filter(Boolean)
+                .join(', ')
             : bellTooltip(alerts, (id) => sessionById.get(id)?.title)
         }
         onClick={() => setOpen((v) => !v)}
@@ -154,6 +179,20 @@ export const SidebarNavControls: React.FC<SidebarNavControlsProps> = ({
               </button>
             )}
           </div>
+
+          {showAppUpdate && appUpdateState && (
+            <AppUpdateNoticeCard
+              state={appUpdateState}
+              onInstall={() => onAppUpdateInstall?.()}
+              onCancel={() => onAppUpdateCancel?.()}
+              onDismiss={() => onAppUpdateDismiss?.()}
+              onSkip={(version) => onAppUpdateSkip?.(version)}
+              onOpenDetails={() => {
+                setOpen(false);
+                onOpenAppUpdateDetails?.();
+              }}
+            />
+          )}
 
           {updates.length > 0 && (
             <CliUpdateNoticeList notices={updates} errors={updateErrors} onAction={onUpdateAction} />

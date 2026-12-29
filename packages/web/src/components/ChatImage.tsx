@@ -1,5 +1,6 @@
 import React from 'react';
 import { loadsWithoutNetwork } from '../utils/chat-image';
+import { ChatLink } from './ChatLink';
 
 /**
  * Images in chat text. One from the internet is shown as a link: loading it by itself would let text the
@@ -9,8 +10,8 @@ export const ChatImage: React.FC<{ src?: string; alt?: string }> = ({ src, alt }
   if (!src) return null;
   if (loadsWithoutNetwork(src)) return <img src={src} alt={alt ?? ''} />;
   return (
-    <a href={src} target="_blank" rel="noreferrer" title={src}>
+    <ChatLink href={src}>
       Image: {alt || src}
-    </a>
+    </ChatLink>
   );
 };

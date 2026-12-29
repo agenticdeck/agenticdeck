@@ -2,6 +2,7 @@ import type { OpenAIToolSchema } from '../types/index.js';
 import type { AgentTool } from './types.js';
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from './file-tools.js';
 import { globTool, grepTool } from './search-tools.js';
+import { codeImpactTool } from './code-impact-tool.js';
 import { runCommandTool } from './shell-tool.js';
 import { manageProcessTool } from './process-tool.js';
 import { diagnosticsTool } from './diagnostics-tool.js';
@@ -48,6 +49,7 @@ export function createDefaultTools(): AgentTool[] {
     listDirTool,
     grepTool,
     globTool,
+    codeImpactTool,
     runCommandTool,
     manageProcessTool,
     updatePlanTool,

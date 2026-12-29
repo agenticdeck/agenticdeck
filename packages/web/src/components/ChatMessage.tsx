@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { ChatImage } from './ChatImage';
+import { ChatLink } from './ChatLink';
+import { chatMarkdownUrlTransform } from '../utils/chat-link';
 import remarkGfm from 'remark-gfm';
 import {
   Brain,
@@ -120,6 +122,11 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
 const markdownComponents: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   img: ({ src, alt }) => <ChatImage src={src} alt={alt} />,
+  a: ({ href, title, children }) => (
+    <ChatLink href={href} title={title}>
+      {children}
+    </ChatLink>
+  ),
 };
 
 const MessageActions: React.FC<{
@@ -472,7 +479,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
 
       {message.content && (
         <div className="markdown-body">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            urlTransform={chatMarkdownUrlTransform}
+            components={markdownComponents}
+          >
             {message.content}
           </ReactMarkdown>
         </div>

@@ -41,6 +41,7 @@ In Ask, a chain with a local model or Claude Code waits at every approval until 
 - AgenticDeck makes these connections without a click:
   - **Fonts:** the interface loads its fonts from Google Fonts (`fonts.googleapis.com`, `fonts.gstatic.com`), so Google sees your IP address. Offline, it uses your system's fonts.
   - **Agent CLI versions:** a check at start and then daily for the CLIs you have installed. You can turn it off under Settings → Agents.
+  - **App updates:** in the desktop app, a check against GitHub releases (`api.github.com/repos/agenticdeck/agenticdeck/releases/latest`) at start and every 6 hours. You can turn it off under Settings → About. Nothing is downloaded or installed until you click Update.
   - **GitHub:** if you are signed in, in the app or through `gh`, it checks that login with GitHub.
   - **Claude model list:** read from Anthropic's public documentation about once a day while a Claude Code chat is open, or when you set up a job chain.
   - **Spell checking:** Electron, which the desktop app is built on, may download a dictionary for your language from Google.
@@ -79,6 +80,7 @@ In Ask, a chain with a local model or Claude Code waits at every approval until 
 
 ## Downloads
 - llama.cpp, whisper.cpp and the GitHub CLI are checked against the SHA-256 that GitHub publishes for the release file, and Node.js against its `SHASUMS256.txt`. Without a checksum, or with a different one, nothing is unpacked.
+- AgenticDeck self-updates download only from this repository's official GitHub release URLs and verify the executable against `SHA256SUMS.txt` (and the GitHub release digest when present) before replacing the running binary. Without a matching checksum, the download is deleted and nothing is replaced.
 - Speech models and the search model have fixed SHA-256 hashes in the source. Other Hugging Face models are checked against the hash Hugging Face lists.
 - These checks find damaged or swapped files. They don't protect against a publisher whose own account was taken over.
 - Agent CLIs are installed with their vendors' official install commands over HTTPS, and only after a click.

@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { isAppUrl, isLocalPage, isSafeExternalUrl } from '../src/external-links';
+import { isAppUrl, isLocalPage, isSafeExternalUrl, isSafeRevealPath } from '../src/external-links';
 
 describe('links from chats', () => {
   it('opens only web and mail links in the system', () => {
     for (const ok of ['https://github.com', 'http://example.com', 'mailto:a@example.com']) expect(isSafeExternalUrl(ok)).toBe(true);
     for (const bad of ['file:///C:/Windows/System32/calc.exe', 'ms-msdt:/id', 'smb://host/x', 'javascript:alert(1)', '\\\\host\\x', '']) {
       expect(isSafeExternalUrl(bad), bad).toBe(false);
+    }
+  });
+
+  it('reveals only absolute local paths and rejects UNC or relative paths', () => {
+    for (const ok of ['/home/deck/shots/a.png', 'C:\\Users\\me\\file.md', 'E:/projects/LocalCode/README.md']) {
+      expect(isSafeRevealPath(ok), ok).toBe(true);
+    }
+    for (const bad of ['', 'relative/file.png', '//host/share/file.png', '\\\\host\\share\\file.png', '/tmp/a\0b.png', 'file:///home/deck/a.png']) {
+      expect(isSafeRevealPath(bad), bad).toBe(false);
     }
   });
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { WebSocket, WebSocketServer } from 'ws';
-import { connectGitHubLogin, type AgentEvent, type CredentialStore, type GitHubService } from '@local-code/core';
+import { connectGitHubLogin, type AgentEvent, type AppSettings, type CredentialStore, type GitHubService } from '@local-code/core';
 import { LocalCodeDatabase } from '../db/database.js';
 import { SessionManager } from '../runtime/session-manager.js';
 import { createDaemonApp } from './app.js';
@@ -24,6 +24,8 @@ export interface StartDaemonOptions {
   cliUpdateChecks?: boolean;
   /** Use this computer's gh login and renew browser sign-ins. Off by default so tests never touch a real login. */
   githubLogin?: boolean;
+  /** Called whenever settings are saved through the HTTP API. */
+  onSettingsChanged?: (settings: AppSettings) => void;
 }
 
 export interface RunningDaemon {
@@ -69,6 +71,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
     localHost: host,
     webDistDir: options.webDistDir ?? resolveDefaultWebDistDir(),
     embeddedWebAssets: options.embeddedWebAssets ?? globalAssets,
+    onSettingsChanged: options.onSettingsChanged,
   });
 
   const server = await new Promise<Server>((resolve, reject) => {

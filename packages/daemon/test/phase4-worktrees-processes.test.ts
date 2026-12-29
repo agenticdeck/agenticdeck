@@ -233,4 +233,68 @@ describe('Parallel chain job worktree merge (SessionManager.mergeJobWorktree)', 
     expect(await daemon.sessions.isJobBranchMerged(workspace.id, wt.branch)).toBe(true);
     await daemon.sessions.removeJobWorktree(workspace.id, wt.path, wt.branch);
   });
+
+  it('reports worktreeRemoved and commitSha when merge succeeds but auto-push fails', async () => {
+    repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'local-code-wt-pushfail-'));
+    git(repoDir, 'init', '-b', 'work');
+    git(repoDir, 'config', 'user.email', 'dev@local_code.local');
+    git(repoDir, 'config', 'user.name', 'Local Dev');
+    git(repoDir, 'config', 'commit.gpgsign', 'false');
+    // Unreachable local remote path so push fails fast without network
+    git(repoDir, 'remote', 'add', 'origin', path.join(repoDir, 'missing-origin.git'));
+    await fs.writeFile(path.join(repoDir, 'a.txt'), 'a\n');
+    git(repoDir, 'add', '-A');
+    git(repoDir, 'commit', '-m', 'init');
+
+    daemon = await startDaemon({ port: 0, dbPath: ':memory:' });
+    const { workspace } = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: repoDir }),
+    }).then((r) => r.json());
+    daemon.db.updateWorkspaceGitSync(workspace.id, { autoPush: true, workBranch: 'work' });
+
+    const wt = (await daemon.sessions.createJobWorktree(workspace.id, 'sess_pushfail', 'agenticdeck-chain/t-3'))!;
+    await fs.writeFile(path.join(wt.path, 'b.txt'), 'b\n');
+    git(wt.path, 'add', '-A');
+    git(wt.path, 'commit', '-m', 'job work');
+
+    const res = await daemon.sessions.mergeJobWorktree(workspace.id, wt.path, wt.branch, 'Push fail job');
+    expect(res).toMatchObject({ ok: false, conflict: false, worktreeRemoved: true });
+    expect(!res.ok ? res.commitSha : null).toBe(git(repoDir, 'rev-parse', 'HEAD'));
+    await expect(fs.access(wt.path)).rejects.toThrow();
+    expect(git(repoDir, 'branch', '--list', wt.branch)).toBe('');
+    expect(await fs.readFile(path.join(repoDir, 'b.txt'), 'utf8')).toBe('b\n');
+  });
+
+  it('recreates a worktree on an existing branch after its folder was deleted outside git', async () => {
+    repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'local-code-wt-recreate-'));
+    git(repoDir, 'init', '-b', 'main');
+    git(repoDir, 'config', 'user.email', 'dev@local_code.local');
+    git(repoDir, 'config', 'user.name', 'Local Dev');
+    git(repoDir, 'config', 'commit.gpgsign', 'false');
+    await fs.writeFile(path.join(repoDir, 'a.txt'), 'a\n');
+    git(repoDir, 'add', '-A');
+    git(repoDir, 'commit', '-m', 'init');
+
+    daemon = await startDaemon({ port: 0, dbPath: ':memory:' });
+    const { workspace } = await fetch(`${daemon.url}/api/workspaces`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: repoDir }),
+    }).then((r) => r.json());
+
+    const wt = (await daemon.sessions.createJobWorktree(workspace.id, 'sess_gone', 'agenticdeck-chain/t-4'))!;
+    await fs.writeFile(path.join(wt.path, 'saved.txt'), 'kept\n');
+    git(wt.path, 'add', '-A');
+    git(wt.path, 'commit', '-m', 'wip commit');
+
+    // Delete the worktree directory without `git worktree remove`
+    await fs.rm(wt.path, { recursive: true, force: true });
+
+    const recreated = (await daemon.sessions.createJobWorktree(workspace.id, 'sess_gone', wt.branch))!;
+    expect(recreated.path).toBe(wt.path);
+    expect(await fs.readFile(path.join(recreated.path, 'saved.txt'), 'utf8')).toBe('kept\n');
+    await daemon.sessions.removeJobWorktree(workspace.id, recreated.path, recreated.branch);
+  });
 });

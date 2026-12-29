@@ -1541,6 +1541,213 @@ describe('parallel job chains (DAG + git worktrees)', () => {
       db.close();
     }
   });
+
+  it('clears worktreePath when a post-merge push fails and resumes in the main checkout', async () => {
+    const { work } = await makeRepo();
+    let failFirstMergePush = true;
+    const seenCwds: string[] = [];
+    const seenFooters: string[] = [];
+    const { db, ws, runner, host, waitStatus } = await makeGitHarness(
+      work,
+      ({ sessionId, cwd, prompt, modelNote, turnId, emit, settle, db: d }) => {
+        seenCwds.push(cwd);
+        seenFooters.push(modelNote ?? '');
+        void (async () => {
+          if (prompt === 'jobA') {
+            await fs.writeFile(path.join(cwd, 'a.txt'), 'from A\n', 'utf8');
+            d.updateSession(sessionId, { claudeSessionId: 'cli-wt-session' });
+          } else if (prompt === 'jobB') {
+            await fs.writeFile(path.join(cwd, 'b.txt'), 'from B\n', 'utf8');
+          }
+          d.insertMessage({ id: `m_${turnId}`, sessionId, turnId, role: 'assistant', content: 'Done.\nJOB DONE', createdAt: Date.now() });
+          emit({ type: 'turn_complete', sessionId, turnId, status: 'completed', timestamp: Date.now() });
+          settle({ sessionId, turnId, push: null });
+        })();
+      }
+    );
+    const origMerge = host.mergeJobWorktree!;
+    host.mergeJobWorktree = async (workspaceId, worktreePath, branchName, jobTitle, options) => {
+      const res = await origMerge(workspaceId, worktreePath, branchName, jobTitle, options);
+      if (res.ok && jobTitle === 'Job A' && failFirstMergePush) {
+        failFirstMergePush = false;
+        return {
+          ok: false,
+          conflict: false,
+          message: 'Committed but push failed: temporary DNS error',
+          worktreeRemoved: true,
+          commitSha: res.commitSha,
+        };
+      }
+      return res;
+    };
+
+    try {
+      const chain = runner.create({
+        workspaceId: ws.id,
+        allowParallel: true,
+        maxParallel: 2,
+        jobs: [
+          { id: 'a', title: 'Job A', prompt: 'jobA', dependsOn: [] },
+          { id: 'b', title: 'Job B', prompt: 'jobB', dependsOn: [] },
+        ],
+      });
+      const paused = await waitStatus(chain.id, 'paused');
+      const jobA = paused.jobs[0]!;
+      expect(jobA).toMatchObject({ status: 'paused', reason: 'push_conflict' });
+      expect(jobA.commitSha).toBeTruthy();
+      expect(jobA.worktreePath).toBeUndefined();
+      const sessA = db.getSession(jobA.sessionId!)!;
+      expect(sessA.worktreePath).toBeNull();
+      expect(sessA.claudeSessionId).toBeNull();
+
+      // Resume continues Job A in the main checkout (not the deleted worktree)
+      runner.resume(chain.id);
+      const done = await waitStatus(chain.id, 'done');
+      expect(done.jobs[0]!.status).toBe('done');
+      expect(done.jobs[1]!.status).toBe('done');
+      expect(seenCwds.at(-1)).toBe(work);
+      expect(seenFooters.at(-1)).not.toContain('isolated git worktree');
+    } finally {
+      runner.dispose();
+      db.close();
+    }
+  });
+
+  it('recreates a missing worktree folder on resume when its branch still has unmerged commits', async () => {
+    const { work } = await makeRepo();
+    let startedCount = 0;
+    let releaseBoth!: () => void;
+    const waitBothStarted = new Promise<void>((r) => {
+      releaseBoth = r;
+    });
+    const { db, ws, runner, waitStatus } = await makeGitHarness(
+      work,
+      ({ sessionId, cwd, prompt, turnId, emit, settle, db: d }) => {
+        startedCount += 1;
+        void (async () => {
+          if (prompt === 'jobA') {
+            await fs.writeFile(path.join(cwd, 'committed_a.txt'), 'kept\n', 'utf8');
+            git(cwd, 'add', '-A');
+            git(cwd, 'commit', '-m', 'wip A');
+            if (startedCount >= 2) releaseBoth();
+            return; // wait to be aborted on pause
+          }
+          if (prompt === 'jobB') {
+            await fs.writeFile(path.join(cwd, 'b.txt'), 'from B\n', 'utf8');
+            if (startedCount >= 2) releaseBoth();
+            return; // wait to be aborted on pause
+          }
+          // Resumed turn: verify committed file is still present in the recreated worktree
+          if (prompt.includes('Continue this job')) {
+            await fs.writeFile(path.join(cwd, `resumed_${path.basename(cwd)}.txt`), 'ok\n', 'utf8');
+          }
+          d.insertMessage({ id: `m_${turnId}`, sessionId, turnId, role: 'assistant', content: 'JOB DONE', createdAt: Date.now() });
+          emit({ type: 'turn_complete', sessionId, turnId, status: 'completed', timestamp: Date.now() });
+          settle({ sessionId, turnId, push: null });
+        })();
+      },
+      ({ sessionId, turnId, emit, settle }) => {
+        queueMicrotask(() => {
+          emit({ type: 'turn_complete', sessionId, turnId, status: 'aborted', timestamp: Date.now() });
+          settle({ sessionId, turnId, push: null });
+        });
+      }
+    );
+
+    try {
+      const chain = runner.create({
+        workspaceId: ws.id,
+        allowParallel: true,
+        maxParallel: 2,
+        jobs: [
+          { id: 'a', title: 'Job A', prompt: 'jobA', dependsOn: [] },
+          { id: 'b', title: 'Job B', prompt: 'jobB', dependsOn: [] },
+        ],
+      });
+      await waitBothStarted;
+      runner.pause(chain.id);
+      const paused = await waitStatus(chain.id, 'paused');
+
+      // Delete Job A's worktree directory outside git while keeping its branch
+      const wtA = db.getSession(paused.jobs[0]!.sessionId!)!.worktreePath!;
+      await fs.rm(wtA, { recursive: true, force: true });
+
+      runner.resume(chain.id);
+      const done = await waitStatus(chain.id, 'done');
+      expect(done.jobs.every((j) => j.status === 'done')).toBe(true);
+      // The commit made before the folder disappeared was preserved and merged
+      expect((await fs.readFile(path.join(work, 'committed_a.txt'), 'utf8')).trim()).toBe('kept');
+    } finally {
+      runner.dispose();
+      db.close();
+    }
+  });
+
+  it('falls back to the main checkout on resume when a missing worktree branch is already gone', async () => {
+    const { work } = await makeRepo();
+    const seenCwds: string[] = [];
+    let releaseA!: () => void;
+    const waitBStarted = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    const { db, ws, runner, waitStatus } = await makeGitHarness(
+      work,
+      ({ sessionId, cwd, prompt, turnId, emit, settle, db: d }) => {
+        seenCwds.push(cwd);
+        void (async () => {
+          if (prompt === 'jobA') {
+            await waitBStarted;
+            await fs.writeFile(path.join(cwd, 'a.txt'), 'already merged\n', 'utf8');
+            git(cwd, 'add', '-A');
+            git(cwd, 'commit', '-m', 'jobA done');
+            d.updateSession(sessionId, { claudeSessionId: 'stale-wt-cli-id' });
+            emit({ type: 'turn_error', sessionId, turnId, error: 'transient failure', timestamp: Date.now() });
+            settle({ sessionId, turnId, push: null });
+            return;
+          }
+          if (prompt === 'jobB') releaseA();
+          d.insertMessage({ id: `m_${turnId}`, sessionId, turnId, role: 'assistant', content: 'JOB DONE', createdAt: Date.now() });
+          emit({ type: 'turn_complete', sessionId, turnId, status: 'completed', timestamp: Date.now() });
+          settle({ sessionId, turnId, push: null });
+        })();
+      }
+    );
+
+    try {
+      const chain = runner.create({
+        workspaceId: ws.id,
+        allowParallel: true,
+        maxParallel: 2,
+        jobs: [
+          { id: 'a', title: 'Job A', prompt: 'jobA', dependsOn: [] },
+          { id: 'b', title: 'Job B', prompt: 'jobB', dependsOn: [] },
+        ],
+      });
+      const paused = await waitStatus(chain.id, 'paused');
+      const jobA = paused.jobs[0]!;
+      expect(paused.jobs[1]!.status).toBe('done');
+      const sessA = db.getSession(jobA.sessionId!)!;
+      expect(sessA.worktreePath).toBeTruthy();
+
+      // Simulate state left by an earlier bug: branch already merged & worktree removed,
+      // but session.worktreePath still points at the missing folder.
+      git(work, 'merge', '--no-edit', sessA.worktreeBranch!);
+      git(work, 'worktree', 'remove', '--force', sessA.worktreePath!);
+      git(work, 'branch', '-D', sessA.worktreeBranch!);
+
+      runner.resume(chain.id);
+      const done = await waitStatus(chain.id, 'done');
+      expect(done.jobs[0]!.status).toBe('done');
+      expect(done.jobs[1]!.status).toBe('done');
+      expect(seenCwds.at(-1)).toBe(work);
+      const updatedA = db.getSession(jobA.sessionId!)!;
+      expect(updatedA.worktreePath).toBeNull();
+      expect(updatedA.claudeSessionId).toBeNull();
+    } finally {
+      runner.dispose();
+      db.close();
+    }
+  });
 });
 
 describe('job chain deletion and orphan cleanup', () => {

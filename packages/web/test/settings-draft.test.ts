@@ -41,6 +41,7 @@ const BASE_SETTINGS: AppSettings = {
   voiceDevice: 'auto',
   chatSyncMachineName: '',
   cliUpdateChecks: true,
+  appUpdateChecks: true,
 };
 
 describe('settings-draft', () => {
@@ -59,8 +60,9 @@ describe('settings-draft', () => {
       repoMapTokens: '2500',
       voiceLanguage: 'pt',
       chatSyncMachineName: 'Desktop',
+      appUpdateChecks: false,
     };
-    expect(dirtySections(initial, current)).toEqual(['agents', 'local', 'voice', 'sync']);
+    expect(dirtySections(initial, current)).toEqual(['agents', 'local', 'voice', 'sync', 'about']);
     expect(hasUnsavedChanges(initial, current)).toBe(true);
 
     const reverted = {
@@ -69,6 +71,7 @@ describe('settings-draft', () => {
       repoMapTokens: '1500',
       voiceLanguage: 'auto',
       chatSyncMachineName: '   ',
+      appUpdateChecks: true,
     };
     expect(dirtySections(initial, reverted)).toEqual([]);
     expect(hasUnsavedChanges(initial, reverted)).toBe(false);

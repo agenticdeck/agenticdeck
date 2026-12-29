@@ -1291,7 +1291,7 @@ export class JobChainRunner {
     let session = job.continueInChat && job.sessionId ? this.db.getSession(job.sessionId) : null;
     let effectiveCwd = cwd;
     let worktreePath: string | null = session?.worktreePath ?? null;
-    let worktreeBranch: string | null = session?.worktreeBranch ?? null;
+    let worktreeBranch: string | null = worktreePath ? (session?.worktreeBranch ?? null) : null;
     const conflict = session && job.mergeConflict ? job.mergeConflict : null;
     const prompt = !session
       ? job.prompt
@@ -1303,6 +1303,7 @@ export class JobChainRunner {
         : continuePrompt(job.reason, job.message);
     let pendingSessionId: string | null = null;
     let createdWorktree = false;
+    let createdNewBranch = false;
 
     const haltedBeforeStart = () =>
       this.disposed || this.host.isStopping || (chain.status !== 'running' && chain.status !== 'waiting') || chain.pauseRequested;
@@ -1318,6 +1319,7 @@ export class JobChainRunner {
             worktreeBranch = created.branch;
             effectiveCwd = created.path;
             createdWorktree = true;
+            createdNewBranch = true;
           } else if (!allowMainFallback) {
             return false;
           }
@@ -1340,13 +1342,105 @@ export class JobChainRunner {
         }
       }
     } else if (worktreePath) {
-      effectiveCwd = worktreePath;
+      if (existsSync(worktreePath)) {
+        effectiveCwd = worktreePath;
+      } else {
+        // The worktree folder disappeared on disk (e.g. already removed before a push failure, or
+        // deleted externally). Recreate it when the branch still has unmerged commits or isolation
+        // is needed; otherwise fall back cleanly to the main checkout.
+        const branchAlreadyInMain =
+          worktreeBranch && this.host.isJobBranchMerged
+            ? await this.host.isJobBranchMerged(chain.workspaceId, worktreeBranch).catch(() => false)
+            : !worktreeBranch;
+        if (haltedBeforeStart()) {
+          this.schedule();
+          return false;
+        }
+        const needWorktree = useWorktree || !branchAlreadyInMain;
+        if (needWorktree && this.host.createJobWorktree) {
+          const branchName =
+            worktreeBranch ?? `${CHAIN_WORKTREE_PREFIX}${chain.id.replace(/^chain_/, '')}-${job.id.replace(/^job_/, '')}`;
+          try {
+            const created = await this.host.createJobWorktree(chain.workspaceId, session.id, branchName);
+            if (haltedBeforeStart()) {
+              if (created) {
+                void this.host
+                  .removeJobWorktree?.(chain.workspaceId, created.path, branchAlreadyInMain ? created.branch : null)
+                  .catch(() => {});
+              }
+              this.schedule();
+              return false;
+            }
+            if (created) {
+              const folderChanged = session.worktreePath !== created.path;
+              worktreePath = created.path;
+              worktreeBranch = created.branch;
+              effectiveCwd = created.path;
+              createdWorktree = true;
+              createdNewBranch = branchAlreadyInMain;
+              this.db.updateSession(session.id, {
+                worktreePath: created.path,
+                worktreeBranch: created.branch,
+                ...(folderChanged
+                  ? { claudeSessionId: null, antigravityConversationId: null, codexThreadId: null }
+                  : {}),
+              });
+            } else if (!allowMainFallback && useWorktree) {
+              return false;
+            } else {
+              worktreePath = null;
+              worktreeBranch = null;
+              effectiveCwd = cwd;
+              this.db.updateSession(session.id, {
+                worktreePath: null,
+                worktreeBranch: null,
+                claudeSessionId: null,
+                antigravityConversationId: null,
+                codexThreadId: null,
+              });
+            }
+          } catch (err) {
+            if (haltedBeforeStart()) {
+              this.schedule();
+              return false;
+            }
+            job.status = 'paused';
+            job.finishedAt = Date.now();
+            job.reason = 'error';
+            job.message = `Could not recreate worktree for job: ${err instanceof Error ? err.message : String(err)}`;
+            if (!chain.jobs.some((j) => j.status === 'running')) {
+              this.pauseChain(chain, 'error', job.message);
+            } else {
+              chain.pauseRequested = true;
+              this.changed(chain);
+            }
+            return false;
+          }
+        } else if (useWorktree && !allowMainFallback) {
+          return false;
+        } else {
+          worktreePath = null;
+          worktreeBranch = null;
+          effectiveCwd = cwd;
+          this.db.updateSession(session.id, {
+            worktreePath: null,
+            worktreeBranch: null,
+            claudeSessionId: null,
+            antigravityConversationId: null,
+            codexThreadId: null,
+          });
+        }
+      }
+    } else if (useWorktree && !allowMainFallback) {
+      return false;
     }
 
     const baseSha = await headSha(effectiveCwd);
     if (haltedBeforeStart()) {
       if (createdWorktree && worktreePath) {
-        void this.host.removeJobWorktree?.(chain.workspaceId, worktreePath, worktreeBranch).catch(() => {});
+        void this.host
+          .removeJobWorktree?.(chain.workspaceId, worktreePath, createdNewBranch ? worktreeBranch : null)
+          .catch(() => {});
       }
       this.schedule();
       return false;
@@ -1653,7 +1747,7 @@ export class JobChainRunner {
     chain: JobChain,
     job: ChainJob
   ): Promise<{ kind: 'merged' | 'resolving' | 'gone' } | { kind: 'failed'; reason: ChainPauseReason; message: string }> {
-    const merged = await this.host
+    const merged: JobMergeResult = await this.host
       .mergeJobWorktree!(chain.workspaceId, job.worktreePath!, job.worktreeBranch!, job.title, {
         conflictFiles: job.mergeConflict?.files ?? [],
       })
@@ -1667,10 +1761,32 @@ export class JobChainRunner {
       job.commitSha = merged.commitSha ?? job.commitSha;
       job.worktreePath = null;
       job.mergeConflict = null;
-      if (job.sessionId) this.db.updateSession(job.sessionId, { worktreePath: null });
+      if (job.sessionId) {
+        this.db.updateSession(job.sessionId, {
+          worktreePath: null,
+          claudeSessionId: null,
+          antigravityConversationId: null,
+          codexThreadId: null,
+        });
+      }
       return { kind: 'merged' };
     }
-    if (!merged.conflict) return { kind: 'failed', reason: 'push_conflict', message: merged.message };
+    if (!merged.conflict) {
+      if (merged.worktreeRemoved) {
+        job.commitSha = merged.commitSha ?? job.commitSha;
+        job.worktreePath = null;
+        job.mergeConflict = null;
+        if (job.sessionId) {
+          this.db.updateSession(job.sessionId, {
+            worktreePath: null,
+            claudeSessionId: null,
+            antigravityConversationId: null,
+            codexThreadId: null,
+          });
+        }
+      }
+      return { kind: 'failed', reason: 'push_conflict', message: merged.message };
+    }
     const m = merged as Extract<JobMergeResult, { ok: false }>;
     job.mergeConflict = {
       files: m.files?.length ? m.files : (job.mergeConflict?.files ?? []),
@@ -1711,7 +1827,14 @@ export class JobChainRunner {
     const worktree = session?.worktreePath ?? job.worktreePath ?? null;
     if (merged) {
       if (worktree) void this.host.removeJobWorktree?.(chain.workspaceId, worktree, branch).catch(() => {});
-      if (session?.worktreePath) this.db.updateSession(session.id, { worktreePath: null });
+      if (session?.worktreePath) {
+        this.db.updateSession(session.id, {
+          worktreePath: null,
+          claudeSessionId: null,
+          antigravityConversationId: null,
+          codexThreadId: null,
+        });
+      }
       job.status = 'done';
       job.reason = null;
       job.message = `Its branch \`${branch}\` was already merged by hand.`;

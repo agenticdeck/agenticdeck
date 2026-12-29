@@ -133,6 +133,28 @@ describe('code review service', () => {
     expect(started[0].options?.modelNote).not.toContain('+two');
   });
 
+  it('lists the files importing the changed ones, inline and shorter for Antigravity', async () => {
+    await fs.writeFile(path.join(dir, 'lib.ts'), 'export const lib = 1;\n');
+    for (let i = 0; i < 60; i++) {
+      await fs.writeFile(path.join(dir, `user${i}.ts`), "import { lib } from './lib.js';\n");
+    }
+    await runGit(['add', '-A'], { cwd: dir });
+    await runGit(['commit', '-m', 'lib'], { cwd: dir });
+    await runGit(['branch', '-f', 'main'], { cwd: dir });
+    await fs.writeFile(path.join(dir, 'lib.ts'), 'export const other = 1;\n');
+
+    for (const backend of ['codex', 'antigravity'] as const) {
+      await service.start(workspaceId, { backend, target: { kind: 'branch' } });
+    }
+    const [full, small] = started.map((s) => s.options!.modelNote!.match(/^- user\d+\.ts imports lib\.ts/gm)!.length);
+    expect(full).toBe(40);
+    expect(small).toBeGreaterThan(0);
+    expect(small).toBeLessThanOrEqual(40);
+    expect(started[1].options!.modelNote!.length).toBeLessThan(8000);
+    expect(started[1].options!.modelNote).not.toContain('+export const other');
+    expect(Buffer.from(started[1].attachments![0].data!, 'base64').toString()).toContain('+export const other');
+  });
+
   it('posts the findings of a PR review through gh', async () => {
     const session = await service.start(workspaceId, { backend: 'claude-code', target: { kind: 'pr', number: 7 } });
     reply(session.id, REPLY);

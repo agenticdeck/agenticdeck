@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { ChatImage } from './ChatImage';
+import { ChatLink } from './ChatLink';
+import { chatMarkdownUrlTransform } from '../utils/chat-link';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
@@ -932,8 +934,20 @@ export const ChainNoteCard: React.FC<{
         )}
       </div>
       <div className="markdown-body">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({ src, alt }) => <ChatImage src={src} alt={alt} /> }}>
-          {message.content}</ReactMarkdown>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          urlTransform={chatMarkdownUrlTransform}
+          components={{
+            img: ({ src, alt }) => <ChatImage src={src} alt={alt} />,
+            a: ({ href, title, children }) => (
+              <ChatLink href={href} title={title}>
+                {children}
+              </ChatLink>
+            ),
+          }}
+        >
+          {message.content}
+        </ReactMarkdown>
       </div>
       {chain && movedOn && (
         <div className="chain-note-moved">

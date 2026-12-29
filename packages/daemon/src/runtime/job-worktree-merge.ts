@@ -21,6 +21,10 @@ export type JobMergeResult =
       targetBranch?: string | null;
       /** The worktree still has an unfinished merge or conflict markers: nothing was merged. */
       unresolved?: boolean;
+      /** True when the branch was already merged and the worktree removed (e.g. only the push failed). */
+      worktreeRemoved?: boolean;
+      /** Merge commit SHA in the main checkout when the merge succeeded before a push failure. */
+      commitSha?: string | null;
     };
 
 const out = (args: string[], cwd: string) => runGit(args, { cwd }).then((r) => r.stdout);

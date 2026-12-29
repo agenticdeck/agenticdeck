@@ -1,13 +1,15 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { listWorkspaceFiles } from '../mentions/mentions.js';
+import { codeGraphOf } from './code-graph.js';
+import { clearScanCache, dropScanCache, scanStats, scanWorkspace, type WorkspaceScan } from './workspace-scan.js';
+
+export { extractSymbols, findSymbols, type SymbolAt } from './symbols.js';
 
 /**
  * Repo map: a compact outline of the workspace (file paths plus the exported / top-level
  * symbols of code files, found with light regex parsing) that is given to local models so they
  * don't have to `glob` / `grep` the whole tree every turn. It is kept within a token budget and
- * cached per folder: each turn re-lists and stats the files, re-reads only files whose size or
- * modification time changed, and re-renders only when something changed. No embeddings.
+ * cached per folder (`workspace-scan.ts`): each turn re-lists and stats the files, re-reads only
+ * files whose size or modification time changed, and re-renders only when something changed.
+ * Files imported by many others (`code-graph.ts`) are preferred. No embeddings.
  */
 
 /** Default budget for the repo map (tokens); 0 turns it off. */
@@ -15,126 +17,32 @@ export const DEFAULT_REPO_MAP_TOKENS = 1500;
 /** The map never takes more than this share of the model's context window. */
 export const REPO_MAP_MAX_CONTEXT_SHARE = 0.1;
 
-const MAX_PARSE_BYTES = 256 * 1024;
 const MAX_SYMBOLS_PER_FILE = 12;
-const STAT_BATCH = 64;
-
-type Lang = 'js' | 'py' | 'go' | 'rust' | 'gd' | 'cfamily';
-
-const LANG_BY_EXT: Record<string, Lang> = {
-  '.ts': 'js',
-  '.tsx': 'js',
-  '.mts': 'js',
-  '.cts': 'js',
-  '.js': 'js',
-  '.jsx': 'js',
-  '.mjs': 'js',
-  '.cjs': 'js',
-  '.py': 'py',
-  '.go': 'go',
-  '.rs': 'rust',
-  '.gd': 'gd',
-  '.cs': 'cfamily',
-  '.java': 'cfamily',
-  '.kt': 'cfamily',
-};
 
 /** Same estimate as `estimateTokens` in context-manager (kept local to avoid an import cycle). */
 function tokens(text: string): number {
   return Math.ceil(text.length / 3.8);
 }
 
-function pushName(out: SymbolAt[], name: string | undefined, line: number, suffix = '') {
-  if (name) out.push({ name: `${name}${suffix}`, line });
-}
-
-export interface SymbolAt {
-  /** 'name()' for functions */
-  name: string;
-  /** 1-based */
-  line: number;
-}
-
-/** Exported / top-level symbol names of a source file ('name()' for functions). */
-export function extractSymbols(relPath: string, content: string): string[] {
-  return [...new Set(findSymbols(relPath, content).map((s) => s.name))];
-}
-
-/** The same symbols with their line numbers (also the chunk boundaries of search by meaning). */
-export function findSymbols(relPath: string, content: string): SymbolAt[] {
-  const lang = LANG_BY_EXT[path.extname(relPath).toLowerCase()];
-  if (!lang) return [];
-  const out: SymbolAt[] = [];
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    let m: RegExpExecArray | null;
-    switch (lang) {
-      case 'js': {
-        m =
-          /^export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?(function\*?|class|interface|type|enum|const|let|var|namespace)\s+([A-Za-z_$][\w$]*)/.exec(
-            line
-          );
-        if (m) {
-          pushName(out, m[2], i + 1, m[1].startsWith('function') ? '()' : '');
-          break;
-        }
-        m = /^export\s+(?:type\s+)?\{([^}]*)\}/.exec(line);
-        if (m) {
-          for (const part of m[1].split(',')) {
-            const name = part.trim().split(/\s+as\s+/).pop()?.trim();
-            if (name && /^[A-Za-z_$][\w$]*$/.test(name)) pushName(out, name, i + 1);
-          }
-          break;
-        }
-        m = /^export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/.exec(line);
-        if (m) pushName(out, m[1], i + 1);
-        break;
-      }
-      case 'py':
-        m = /^(?:async\s+)?def\s+([A-Za-z]\w*)/.exec(line);
-        if (m) pushName(out, m[1], i + 1, '()');
-        else if ((m = /^class\s+([A-Za-z]\w*)/.exec(line))) pushName(out, m[1], i + 1);
-        break;
-      case 'go':
-        m = /^func\s+(?:\([^)]*\)\s*)?([A-Z]\w*)/.exec(line);
-        if (m) pushName(out, m[1], i + 1, '()');
-        else if ((m = /^type\s+([A-Z]\w*)/.exec(line))) pushName(out, m[1], i + 1);
-        break;
-      case 'rust':
-        m = /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const(?=\s+fn))\s+)*(fn|struct|enum|trait|type|const|static|mod)\s+([A-Za-z_]\w*)/.exec(
-          line
-        );
-        if (m) pushName(out, m[2], i + 1, m[1] === 'fn' ? '()' : '');
-        break;
-      case 'gd':
-        m = /^class_name\s+(\w+)/.exec(line);
-        if (m) pushName(out, m[1], i + 1);
-        else if ((m = /^(?:static\s+)?func\s+([A-Za-z]\w*)/.exec(line))) pushName(out, m[1], i + 1, '()');
-        else if ((m = /^signal\s+(\w+)/.exec(line))) pushName(out, m[1], i + 1);
-        break;
-      case 'cfamily':
-        m =
-          /^\s*(?:public|internal)\s+(?:(?:static|sealed|abstract|partial|final|open|data|readonly)\s+)*(class|interface|struct|enum|record|object)\s+([A-Za-z_]\w*)/.exec(
-            line
-          );
-        if (m) pushName(out, m[2], i + 1);
-        break;
-    }
-  }
-  return out;
-}
-
 export interface RepoMapFile {
   path: string;
   symbols: string[];
+  /** How many files import it. */
+  importers?: number;
 }
 
-/** Lower is shown first when the budget is tight: shallow, non-test source files with symbols. */
+const MAX_IMPORTER_BONUS = 4;
+
+/**
+ * Lower is shown first when the budget is tight: shallow, non-test source files with symbols, and
+ * files many others import (1 importer = 1 level shallower, 3 = 2, 7 = 3, 15 or more = 4).
+ */
 function fileRank(f: RepoMapFile): number {
   const depth = f.path.split('/').length - 1;
   const isTest = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[^/]+$/i.test(f.path);
-  return depth + (isTest ? 4 : 0) + (f.symbols.length === 0 ? 2 : 0);
+  // Integer log2, so the order never depends on floating point
+  const importerBonus = Math.min(MAX_IMPORTER_BONUS, 31 - Math.clz32((f.importers ?? 0) + 1));
+  return depth + (isTest ? 4 : 0) + (f.symbols.length === 0 ? 2 : 0) - importerBonus;
 }
 
 function fileLine(f: RepoMapFile): string {
@@ -179,51 +87,22 @@ export function renderRepoMap(files: RepoMapFile[], budgetTokens: number): strin
   return `${header}\n${lines.join('\n')}${note}`;
 }
 
-interface CachedFile {
-  mtimeMs: number;
-  size: number;
-  symbols: string[];
-}
-
-interface RepoMapCacheEntry {
-  files: Map<string, CachedFile>;
-  signature: string;
-  budget: number;
-  text: string;
-}
-
-const cache = new Map<string, RepoMapCacheEntry>();
+/** Rendered maps by budget; a scan object is replaced as soon as any file changes. */
+const rendered = new WeakMap<WorkspaceScan, Map<number, string>>();
 /** Files re-read by the last `getRepoMap` call (for tests and diagnostics). */
 let lastParsedCount = 0;
 
 export function repoMapStats(): { cachedFolders: number; lastParsed: number } {
-  return { cachedFolders: cache.size, lastParsed: lastParsedCount };
+  return { cachedFolders: scanStats().cachedFolders, lastParsed: lastParsedCount };
 }
 
 export function clearRepoMapCache(): void {
-  cache.clear();
+  clearScanCache();
 }
 
-/** Forgets one folder's cached outline (and its sub-folders'), e.g. after the folder moved. */
+/** Forgets one folder's cached outline and import graph (and its sub-folders'), e.g. after it moved. */
 export function dropRepoMapCache(root: string): void {
-  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  const base = norm(root);
-  for (const key of [...cache.keys()]) {
-    const k = norm(key);
-    if (k === base || k.startsWith(base + path.sep)) cache.delete(key);
-  }
-}
-
-async function statFiles(root: string, rels: string[]): Promise<Map<string, { mtimeMs: number; size: number }>> {
-  const out = new Map<string, { mtimeMs: number; size: number }>();
-  for (let i = 0; i < rels.length; i += STAT_BATCH) {
-    const batch = rels.slice(i, i + STAT_BATCH);
-    const stats = await Promise.all(batch.map((rel) => fs.stat(path.join(root, rel)).catch(() => null)));
-    stats.forEach((st, j) => {
-      if (st?.isFile()) out.set(batch[j], { mtimeMs: st.mtimeMs, size: st.size });
-    });
-  }
-  return out;
+  dropScanCache(root);
 }
 
 /**
@@ -234,49 +113,25 @@ export async function getRepoMap(workspacePath: string, budgetTokens: number): P
   lastParsedCount = 0;
   const budget = Math.floor(budgetTokens);
   if (!workspacePath || !(budget > 0)) return null;
-  const root = path.resolve(workspacePath);
-  let rels: string[];
+  let scan: WorkspaceScan;
   try {
-    rels = (await listWorkspaceFiles(root)).sort();
+    const result = await scanWorkspace(workspacePath);
+    scan = result.scan;
+    lastParsedCount = result.parsed;
   } catch {
     return null;
   }
-  const stats = await statFiles(root, rels);
-  const signature = rels
-    .filter((r) => stats.has(r))
-    .map((r) => {
-      const s = stats.get(r)!;
-      return `${r}|${s.size}|${s.mtimeMs}`;
-    })
-    .join('\n');
-  const prev = cache.get(root);
-  if (prev && prev.signature === signature && prev.budget === budget) return prev.text || null;
-
-  const files = new Map<string, CachedFile>();
-  for (const rel of rels) {
-    const st = stats.get(rel);
-    if (!st) continue;
-    const old = prev?.files.get(rel);
-    if (old && old.mtimeMs === st.mtimeMs && old.size === st.size) {
-      files.set(rel, old);
-      continue;
-    }
-    let symbols: string[] = [];
-    if (LANG_BY_EXT[path.extname(rel).toLowerCase()] && st.size <= MAX_PARSE_BYTES) {
-      try {
-        symbols = extractSymbols(rel, await fs.readFile(path.join(root, rel), 'utf8'));
-        lastParsedCount++;
-      } catch {
-        symbols = [];
-      }
-    }
-    files.set(rel, { ...st, symbols });
+  const texts = rendered.get(scan) ?? new Map<number, string>();
+  rendered.set(scan, texts);
+  let text = texts.get(budget);
+  if (text === undefined) {
+    const { importers } = codeGraphOf(scan);
+    text = renderRepoMap(
+      [...scan.files].map(([p, f]) => ({ path: p, symbols: f.symbols, importers: importers.get(p)?.size ?? 0 })),
+      budget
+    );
+    texts.set(budget, text);
   }
-  const text = renderRepoMap(
-    [...files.entries()].map(([p, f]) => ({ path: p, symbols: f.symbols })),
-    budget
-  );
-  cache.set(root, { files, signature, budget, text });
   return text || null;
 }
 

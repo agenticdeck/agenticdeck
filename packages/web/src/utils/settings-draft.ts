@@ -48,6 +48,9 @@ export interface SettingsDraft {
   // Agents
   cliUpdateChecks: boolean;
 
+  // About / updates
+  appUpdateChecks: boolean;
+
   // Local models
   localProvider: AppSettings['localProvider'];
   nativeEngineVariant: AppSettings['nativeEngineVariant'];
@@ -88,6 +91,7 @@ export interface SettingsDraft {
 export function draftFromSettings(settings: AppSettings): SettingsDraft {
   return {
     cliUpdateChecks: settings.cliUpdateChecks !== false,
+    appUpdateChecks: settings.appUpdateChecks !== false,
     localProvider: settings.localProvider ?? 'native',
     nativeEngineVariant: settings.nativeEngineVariant ?? '',
     nativeModelDirs: [...(settings.nativeModelDirs ?? [])],
@@ -220,6 +224,10 @@ export function dirtySections(initial: SettingsDraft, current: SettingsDraft): S
     dirty.push('sync');
   }
 
+  if (initial.appUpdateChecks !== current.appUpdateChecks) {
+    dirty.push('about');
+  }
+
   return dirty;
 }
 
@@ -244,6 +252,7 @@ export function draftToSettingsPatch(draft: SettingsDraft): Partial<AppSettings>
     defaultRulesetPresetId: draft.defaultRulesetPresetId,
     chatSyncMachineName: draft.chatSyncMachineName.trim(),
     cliUpdateChecks: draft.cliUpdateChecks,
+    appUpdateChecks: draft.appUpdateChecks,
     localProvider: draft.localProvider,
     nativeEngineVariant: draft.nativeEngineVariant,
     nativeModelDirs: draft.nativeModelDirs,

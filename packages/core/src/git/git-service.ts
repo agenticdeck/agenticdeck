@@ -445,6 +445,9 @@ export class GitService {
     }
     assertNotGitOption(cleanBranch, 'worktree branch name');
     await fs.mkdir(path.dirname(worktreeDir), { recursive: true });
+    // Prune stale admin entries for folders deleted outside `git worktree remove`
+    // so recreating a worktree on an existing branch does not fail.
+    await runGit(['worktree', 'prune'], { cwd: repoRoot }).catch(() => {});
     const branches = await this.listBranches(repoRoot);
     const exists = branches.some((b) => b.name === cleanBranch);
     const args = exists

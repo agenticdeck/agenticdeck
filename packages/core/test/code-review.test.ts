@@ -11,12 +11,18 @@ import {
   buildPrReviewPayload,
   buildReviewPrompt,
   capRequirements,
+  changedFiles,
   chainRequirements,
   diffLineMap,
+  impactLimit,
   isBlockingFinding,
   isSameFinding,
   parseReviewFindings,
   requirementsLimit,
+  REVIEW_IMPACT_LIMIT,
+  REVIEW_IMPACT_MAX_FILES,
+  REVIEW_SMALL_IMPACT_LIMIT,
+  reviewImpact,
   runAgentTurn,
   runGit,
   snapshotWorkingTree,
@@ -194,6 +200,95 @@ describe('diffs and PR payload', () => {
     expect(turn).toContain('new.txt');
     expect(turn).not.toContain('committed.txt');
     await expect(branchDiff(dir, { base: '--output=x' })).rejects.toThrow(/Not a branch name/);
+  });
+});
+
+describe('impact of the change', () => {
+  /** A repository where `src/a.ts` changed; returns its diff. */
+  async function changedRepo(files: Record<string, string>, change = 'export const a = 2;\n') {
+    const dir = await repo();
+    const all: Record<string, string> = { 'src/a.ts': 'export const a = 1;\n', ...files };
+    for (const [rel, content] of Object.entries(all)) {
+      await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+      await fs.writeFile(path.join(dir, rel), content);
+    }
+    const before = await snapshotWorkingTree(dir);
+    await fs.writeFile(path.join(dir, 'src/a.ts'), change);
+    return { dir, before, diff: await turnDiff(dir, before) };
+  }
+  const USES_A = "import { a } from './a.js';\n";
+
+  it('reads old and new paths from the headers only', () => {
+    const diff =
+      'diff --git a/x.ts b/y.ts\nsimilarity index 100%\nrename from x.ts\nrename to y.ts\n' +
+      'diff --git a/gone.ts b/gone.ts\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n--- a/not-a-file.ts\n';
+    expect([...changedFiles(diff)]).toEqual(['x.ts', 'y.ts', 'gone.ts']);
+  });
+
+  it('lists the unchanged importers, tests last, and asks to check them', async () => {
+    const { dir, diff } = await changedRepo({
+      'src/a.test.ts': USES_A,
+      'src/b.ts': USES_A,
+      'src/c.ts': 'export const c = 1;\n',
+    });
+    const impact = await reviewImpact(dir, diff);
+    expect(impact).toBe('- src/b.ts imports src/a.ts (a)\n- src/a.test.ts imports src/a.ts (a)');
+    // A workspace that is a folder inside the repository
+    expect(await reviewImpact(path.join(dir, 'src'), diff)).toBe(impact);
+
+    const prompt = buildReviewPrompt({ label: 'x', diff, impact });
+    expect(prompt).toContain('Check whether the change breaks them');
+    expect(prompt).toContain('- src/b.ts imports src/a.ts (a)');
+  });
+
+  it('leaves out importers that are in the diff', async () => {
+    const { dir, before } = await changedRepo({ 'src/b.ts': USES_A });
+    await fs.writeFile(path.join(dir, 'src/b.ts'), `${USES_A}export const b = a;\n`);
+    expect(await reviewImpact(dir, await turnDiff(dir, before))).toBeNull();
+  });
+
+  it('is capped by files and by characters, and says how many are missing', async () => {
+    const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`src/user${i}.ts`, USES_A]));
+    const { dir, diff } = await changedRepo(files);
+    const byFiles = (await reviewImpact(dir, diff))!.split('\n');
+    expect(byFiles).toHaveLength(REVIEW_IMPACT_MAX_FILES + 1);
+    expect(byFiles.at(-1)).toContain(`+${60 - REVIEW_IMPACT_MAX_FILES} more`);
+
+    const small = (await reviewImpact(dir, diff, 300))!;
+    expect(small.length).toBeLessThanOrEqual(300);
+    expect(small).toContain(`+${60 - (small.split('\n').length - 1)} more`);
+    expect(impactLimit('antigravity')).toBe(REVIEW_SMALL_IMPACT_LIMIT);
+    expect(impactLimit('lmstudio')).toBe(REVIEW_SMALL_IMPACT_LIMIT);
+    expect(impactLimit('codex')).toBe(REVIEW_IMPACT_LIMIT);
+  });
+
+  it('gives nothing when the graph is unavailable, and the prompt has no list', async () => {
+    const missing = path.join(await tempDir(), 'missing');
+    expect(await reviewImpact(missing, DIFF)).toBeNull();
+    const prompt = buildReviewPrompt({ label: 'x', diff: DIFF, impact: null });
+    expect(prompt).not.toContain('import the changed files');
+    expect(prompt).toContain('+eleven');
+  });
+
+  it('allows findings outside the diff, which go in the body of a PR review', () => {
+    expect(buildReviewPrompt({ label: 'x', diff: DIFF })).toContain('A finding may be in an unchanged file');
+    const { findings } = parseReviewFindings(
+      '```json\n{"findings":[{"file":"src/b.ts","line":11,"severity":"major","summary":"a() is gone"}]}\n```'
+    );
+    const payload = buildPrReviewPayload(findings, DIFF);
+    expect(payload.comments).toEqual([]);
+    expect(payload.body).toContain('**major** src/b.ts:11: a() is gone');
+  });
+
+  it('asks for over-building findings, which never block', () => {
+    expect(buildReviewPrompt({ label: 'x', diff: DIFF })).toContain('"Over-building:"');
+    const entry = (severity: string) => ({ file: 'a.ts', line: 1, severity, summary: 'Over-building: copies b()' });
+    const { findings, invalid } = parseReviewFindings(
+      JSON.stringify({ findings: [entry('major'), entry('minor'), entry('nit')] })
+    );
+    expect(findings.map((f) => f.severity)).toEqual(['minor', 'minor', 'nit']);
+    expect(findings.some(isBlockingFinding)).toBe(false);
+    expect(invalid).toBe(0);
   });
 });
 
