@@ -12,12 +12,19 @@ import type {
   StoredMessage,
   Workspace,
 } from '@local-code/core';
-import { startDaemon, type RunningDaemon } from '@local-code/daemon';
+import { readLocalAuthFile, startDaemon, type RunningDaemon } from '@local-code/daemon';
 import { WebSocket } from 'ws';
 
 export interface DaemonConnection {
   baseUrl: string;
+  authToken: string | null;
   embeddedDaemon: RunningDaemon | null;
+}
+
+function readTokenForPort(port: number): string | null {
+  const record = readLocalAuthFile();
+  if (!record) return null;
+  return record.port === port ? record.token : null;
 }
 
 export async function ensureDaemon(port = Number(process.env.LOCAL_CODE_PORT ?? 4111)): Promise<DaemonConnection> {
@@ -25,23 +32,45 @@ export async function ensureDaemon(port = Number(process.env.LOCAL_CODE_PORT ?? 
   try {
     const res = await fetch(`${baseUrl}/api/health`);
     if (res.ok) {
-      return { baseUrl, embeddedDaemon: null };
+      return { baseUrl, authToken: readTokenForPort(port), embeddedDaemon: null };
     }
   } catch {
     // Daemon not running yet — start embedded daemon cleanly
   }
 
   const daemon = await startDaemon({ port, host: '127.0.0.1', githubLogin: true });
-  return { baseUrl: daemon.url, embeddedDaemon: daemon };
+  return { baseUrl: daemon.url, authToken: daemon.localAuthToken, embeddedDaemon: daemon };
 }
 
 export class DaemonHttpClient {
-  constructor(readonly baseUrl: string) {}
+  constructor(
+    readonly baseUrl: string,
+    readonly authToken?: string | null
+  ) {}
+
+  private resolveAuthToken(): string | null {
+    if (this.authToken !== undefined) return this.authToken;
+    try {
+      const u = new URL(this.baseUrl);
+      const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      return readTokenForPort(port);
+    } catch {
+      return readLocalAuthFile()?.token ?? null;
+    }
+  }
 
   private async req<T>(path: string, init?: RequestInit): Promise<T> {
+    const headers = new Headers(init?.headers);
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (!headers.has('Authorization')) {
+      const token = this.resolveAuthToken();
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+    }
     const res = await fetch(`${this.baseUrl}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
       ...init,
+      headers,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
@@ -165,7 +194,8 @@ export class DaemonHttpClient {
 
   connectEvents(sessionId: string, onEvent: (evt: AgentEvent) => void): () => void {
     const wsUrl = this.baseUrl.replace(/^http/, 'ws') + '/ws';
-    const ws = new WebSocket(wsUrl);
+    const token = this.resolveAuthToken();
+    const ws = new WebSocket(wsUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
     ws.on('open', () => {
       ws.send(JSON.stringify({ type: 'subscribe', sessionId }));
     });

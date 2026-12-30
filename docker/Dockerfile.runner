@@ -1,0 +1,33 @@
+# Headless job chain runner (`local_code run-chain`): see docs/HEADLESS_RUNNER.md.
+# Build from the repository root: docker build -f docker/Dockerfile.runner -t agenticdeck-runner .
+
+# Node 22.24.0 on Debian bookworm slim, pinned by digest
+ARG NODE_IMAGE=node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+
+FROM ${NODE_IMAGE} AS build
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable && corepack prepare pnpm@12.31.0 --activate
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/core packages/core
+COPY packages/daemon packages/daemon
+COPY packages/cli packages/cli
+# Only the CLI and what it depends on: no web UI, no Electron
+RUN pnpm install --frozen-lockfile --filter "@local-code/cli..." \
+  && pnpm --filter @local-code/core build \
+  && pnpm --filter @local-code/daemon build \
+  && pnpm --filter @local-code/cli build \
+  && pnpm --filter @local-code/cli deploy --prod --legacy /out
+
+FROM ${NODE_IMAGE}
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bubblewrap ca-certificates git ripgrep \
+  && rm -rf /var/lib/apt/lists/* \
+  && useradd --create-home --uid 10001 runner
+COPY --from=build /out /opt/agenticdeck
+RUN chmod +x /opt/agenticdeck/dist/index.js \
+  && ln -s /opt/agenticdeck/dist/index.js /usr/local/bin/local_code
+USER runner
+WORKDIR /workspace
+ENTRYPOINT ["local_code"]
+CMD ["--help"]

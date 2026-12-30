@@ -5,12 +5,17 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import {
   ChangeReviewConflictError,
+  cleanupScopesForPath,
   CliUpdateError,
   UPDATABLE_CLIS,
   type UpdatableCli,
   getChangeReview,
   detectAntigravityCli,
+  detectAvailableSandboxes,
   detectCodexCli,
+  SandboxUnavailableError,
+  type SandboxMode,
+  type WorkspaceSecuritySettings,
   getCodexUsage,
   listClaudeCliMcpServers,
   openClaudeTerminal,
@@ -18,8 +23,13 @@ import {
   readGhToken,
   isSafeConversationId,
   discoverAllCliSessions,
+  COMMIT_MESSAGE_TOKENS,
+  commitMessagePrompt,
+  estimateMessagesTokens,
   generateCommitMessage,
   generatePrDraft,
+  PR_DRAFT_TOKENS,
+  prDraftPrompt,
   getLocalCodeHome,
   importClaudeMcpServers,
   setupBlenderMcp,
@@ -49,9 +59,32 @@ import {
   type SessionBackend,
   listHfGgufFiles,
   searchHfGgufModels,
+  recommendStarterModel,
   splitArgs,
   setupGodotMcp,
   setupPlaywrightMcp,
+  setupContext7Mcp,
+  type SetupContext7McpOptions,
+  loadWorktreeSetup,
+  type WorktreeSetupRunResult,
+  readProjectMemory,
+  writeProjectMemory,
+  clearProjectMemory,
+  PROJECT_MEMORY_MAX_CHARS,
+  PROJECT_MEMORY_MAX_LINES,
+  listStarterSkills,
+  installStarterSkill,
+  detectRtkStatus,
+  installRtkOss,
+  configureRtkHook,
+  removeRtkHook,
+  type RtkDetectOptions,
+  type RtkInstallOptions,
+  type RtkHookOptions,
+  type RtkHookProvider,
+  type RtkStatus,
+  type RtkInstallResult,
+  type RtkHookStatus,
   mentionSuggestions,
   sanitizePermissionRules,
   listSkills,
@@ -66,8 +99,16 @@ import {
 } from '@local-code/core';
 import type { Context } from 'hono';
 import type { LocalCodeDatabase } from '../db/database.js';
-import type { SessionManager } from '../runtime/session-manager.js';
+import { WorkspaceTrustError, type SessionManager } from '../runtime/session-manager.js';
 import { requestGuard } from './request-guard.js';
+import {
+  extractBearerToken,
+  LOCAL_AUTH_BOOTSTRAP_PATH,
+  localAuthCookieHeader,
+  localAuthMiddleware,
+  verifyLocalAuthHeaders,
+  verifyLocalAuthToken,
+} from './local-auth.js';
 import { expireUsageWindows } from '../runtime/usage-windows.js';
 import { MAX_VOICE_BYTES, VoiceError } from '../runtime/voice-service.js';
 import { DraftError } from '../runtime/draft-store.js';
@@ -78,12 +119,19 @@ import { planRelocation, relocateWorkspace, RelocateError } from '../runtime/wor
 import { TerminalHandoffError } from '../runtime/terminal-handoff.js';
 import { PlanApprovalError } from '../runtime/plan-first.js';
 import { readLocalImage } from './local-image.js';
+import { registerAuditRoutes } from './audit-routes.js';
 import {
   applyRulesetForWorkspace,
   buildRulesetPlanResponse,
   type RulesetApplyRequestBody,
   type RulesetPlanRequestBody,
 } from '../runtime/ruleset-sync.js';
+import {
+  PushNotificationService,
+  validateNtfyUrl,
+  type PushNotificationsConfig,
+  type WebPushSubscriptionKeys,
+} from '../runtime/push-notifications.js';
 
 export interface CreateAppOptions {
   db: LocalCodeDatabase;
@@ -92,8 +140,12 @@ export interface CreateAppOptions {
   embeddedWebAssets?: Record<string, string>;
   /** Phone remote manager (pairing/devices); its routes are only exposed when provided */
   remote?: import('./remote-access.js').RemoteAccess;
+  /** Optional push notification service (created on demand when omitted). */
+  push?: PushNotificationService;
   /** Address the local listener was started on, when it isn't loopback */
   localHost?: string;
+  /** Per-launch secret token required on local `/api/*` requests (always set by `startDaemon`). */
+  localAuthToken?: string;
   /** Notified when settings are updated via PUT /api/settings (used by desktop app updater). */
   onSettingsChanged?: (settings: AppSettings) => void;
 }
@@ -129,21 +181,109 @@ function detectProviderCli(provider: CliAuthProvider) {
 /** Tests set `options` (temp home, fake installs) for `POST /api/mcp/setup/playwright`. */
 export const playwrightSetupTestHooks: { options?: Parameters<typeof setupPlaywrightMcp>[0] } = {};
 
-export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, remote, localHost, onSettingsChanged }: CreateAppOptions): Hono {
+/** Tests set `options` (fake fetchFn) for `POST /api/mcp/setup/context7`. */
+export const context7SetupTestHooks: { options?: SetupContext7McpOptions } = {};
+
+/** Tests set `fetchFn` for `POST /api/workspaces/:id/starter-skills/install`. */
+export const starterSkillsTestHooks: { fetchFn?: typeof fetch } = {};
+
+/** Tests set `fetchFn` for push notification delivery (`POST /api/remote/push/test`). */
+export const pushTestHooks: { fetchFn?: typeof fetch } = {};
+
+/** Tests set overrides (temp home, fake binaries/installs) for `/api/rtk/*` routes. */
+export const rtkSetupTestHooks: {
+  detectOptions?: RtkDetectOptions;
+  installOptions?: RtkInstallOptions;
+  hookOptions?: RtkHookOptions;
+  detectFn?: (options?: RtkDetectOptions) => Promise<RtkStatus>;
+  installFn?: (options?: RtkInstallOptions) => Promise<RtkInstallResult>;
+  configureHookFn?: (provider: RtkHookProvider, options?: RtkHookOptions) => Promise<RtkHookStatus>;
+  removeHookFn?: (provider: RtkHookProvider, options?: RtkHookOptions) => Promise<RtkHookStatus>;
+} = {};
+
+const RTK_HOOK_PROVIDERS: readonly RtkHookProvider[] = ['claude', 'codex', 'antigravity'];
+function parseRtkProvider(raw: unknown): RtkHookProvider | null {
+  return typeof raw === 'string' && (RTK_HOOK_PROVIDERS as readonly string[]).includes(raw)
+    ? (raw as RtkHookProvider)
+    : null;
+}
+
+/** A change to any of these unloads the helper model (it loads again when needed). */
+const HELPER_SETTINGS = ['localProvider', 'nativeHelperEnabled', 'nativeHelperModelId'] as const;
+
+export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, remote, push, localHost, localAuthToken, onSettingsChanged }: CreateAppOptions): Hono {
   const app = new Hono();
+  const fromPhone = (c: Context) => Boolean((c.env as { viaPhoneRemote?: boolean } | undefined)?.viaPhoneRemote);
+  const pushService =
+    push ??
+    new PushNotificationService({
+      getConfig: () => db.getPushNotificationsConfig(),
+      getSubscriptions: () => db.listWebPushSubscriptions(),
+      removeSubscription: (idOrEndpoint) => {
+        db.removeWebPushSubscription(idOrEndpoint);
+      },
+      getVapidKeys: () => db.getVapidKeys(),
+      fetchFn: (input, init) => (pushTestHooks.fetchFn ?? fetch)(input, init),
+    });
 
   app.use('*', requestGuard({ localHost }));
+  if (localAuthToken) {
+    app.use('*', localAuthMiddleware(localAuthToken));
+  }
 
   app.onError((err, c) => {
+    if (err instanceof WorkspaceTrustError) {
+      return c.json({ error: err.message }, err.status);
+    }
+    if (err instanceof SandboxUnavailableError) {
+      return c.json({ error: err.message, code: 'sandbox_unavailable' }, 400);
+    }
     const message = err instanceof Error ? err.message : String(err);
     return c.json({ error: message }, 400);
   });
 
-  // ---- Health & Settings ----
+  // ---- Health & Local Auth Bootstrap ----
 
   app.get('/api/health', (c) => {
+    const authed =
+      !localAuthToken ||
+      fromPhone(c) ||
+      verifyLocalAuthHeaders(
+        { authorization: c.req.header('authorization'), cookie: c.req.header('cookie') },
+        localAuthToken
+      );
+    if (!authed) return c.json({ ok: true });
     return c.json({ ok: true, name: 'local_code', version: '0.5.1' });
   });
+
+  if (localAuthToken) {
+    app.get(LOCAL_AUTH_BOOTSTRAP_PATH, (c) => {
+      if (fromPhone(c)) return c.json({ error: 'Not available on the phone remote.' }, 403);
+      const token = c.req.query('token');
+      c.header('Cache-Control', 'no-store');
+      c.header('Referrer-Policy', 'no-referrer');
+      if (!verifyLocalAuthToken(token, localAuthToken)) {
+        return c.json({ error: 'Invalid local authentication token.' }, 401);
+      }
+      c.header('Set-Cookie', localAuthCookieHeader(localAuthToken));
+      return c.redirect('/', 303);
+    });
+
+    app.post(LOCAL_AUTH_BOOTSTRAP_PATH, async (c) => {
+      if (fromPhone(c)) return c.json({ error: 'Not available on the phone remote.' }, 403);
+      const bearer = extractBearerToken(c.req.header('authorization'));
+      const body = bearer
+        ? null
+        : ((await c.req.json().catch(() => ({}))) as { token?: unknown });
+      const candidate = bearer ?? (typeof body?.token === 'string' ? body.token : undefined);
+      c.header('Cache-Control', 'no-store');
+      if (!verifyLocalAuthToken(candidate, localAuthToken)) {
+        return c.json({ error: 'Invalid local authentication token.' }, 401);
+      }
+      c.header('Set-Cookie', localAuthCookieHeader(localAuthToken));
+      return c.json({ ok: true });
+    });
+  }
 
   // ---- Phone remote (pairing & devices) — reachable from the PC only ----
   if (remote) {
@@ -161,13 +301,110 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     app.delete('/api/remote/devices/:id', (c) => c.json({ revoked: remote.revoke(c.req.param('id')), state: remote.state() }));
   }
 
+  // ---- Phone remote push notifications (opt-in ntfy + local VAPID Web Push) ----
+  app.get('/api/remote/push/config', (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Manage push notifications from the PC.' }, 403);
+    return c.json({
+      config: db.getPushNotificationsConfig(),
+      subscriptionCount: db.listWebPushSubscriptions().length,
+      vapidPublicKey: db.getVapidKeys().publicKey,
+    });
+  });
+
+  app.put('/api/remote/push/config', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Manage push notifications from the PC.' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<PushNotificationsConfig>;
+    if (typeof body.ntfyUrl === 'string' && body.ntfyUrl.trim().length > 0) {
+      const check = validateNtfyUrl(body.ntfyUrl);
+      if (!check.ok) return c.json({ error: check.error }, 400);
+      body.ntfyUrl = check.url;
+    }
+    const config = db.setPushNotificationsConfig(body);
+    return c.json({
+      config,
+      subscriptionCount: db.listWebPushSubscriptions().length,
+      vapidPublicKey: db.getVapidKeys().publicKey,
+    });
+  });
+
+  app.post('/api/remote/push/test', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Manage push notifications from the PC.' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as { channel?: unknown };
+    const channel =
+      body.channel === 'ntfy' || body.channel === 'web_push' || body.channel === 'all' ? body.channel : 'all';
+    const results = await pushService.sendTest(channel);
+    return c.json({ ok: results.length > 0 && results.every((r) => r.ok), results });
+  });
+
+  // Allowed on paired phone remote so the browser can register a Web Push subscription
+  app.get('/api/remote/push/vapid-public-key', (c) => {
+    const config = db.getPushNotificationsConfig();
+    return c.json({
+      publicKey: db.getVapidKeys().publicKey,
+      enabled: config.enabled && config.webPushEnabled,
+    });
+  });
+
+  app.post('/api/remote/push/subscribe', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      endpoint?: unknown;
+      keys?: Partial<WebPushSubscriptionKeys>;
+      userAgent?: unknown;
+    };
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    try {
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return c.json({ error: 'Push endpoint must use http:// or https://.' }, 400);
+      }
+    } catch {
+      return c.json({ error: 'A valid Web Push endpoint URL is required.' }, 400);
+    }
+    const p256dh = typeof body.keys?.p256dh === 'string' ? body.keys.p256dh.trim() : '';
+    const auth = typeof body.keys?.auth === 'string' ? body.keys.auth.trim() : '';
+    if (!p256dh || !auth) {
+      return c.json({ error: 'Push subscription keys (p256dh, auth) are required.' }, 400);
+    }
+    const userAgent =
+      typeof body.userAgent === 'string' ? body.userAgent : c.req.header('user-agent') || undefined;
+    const subscription = db.upsertWebPushSubscription({
+      endpoint,
+      keys: { p256dh, auth },
+      userAgent,
+    });
+    return c.json({
+      ok: true,
+      subscription,
+      subscriptionCount: db.listWebPushSubscriptions().length,
+    });
+  });
+
+  app.post('/api/remote/push/unsubscribe', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { endpoint?: unknown; id?: unknown };
+    const target =
+      (typeof body.id === 'string' && body.id.trim()) ||
+      (typeof body.endpoint === 'string' && body.endpoint.trim()) ||
+      '';
+    if (!target) {
+      return c.json({ error: 'Either id or endpoint is required.' }, 400);
+    }
+    const removed = db.removeWebPushSubscription(target);
+    return c.json({
+      ok: true,
+      removed,
+      subscriptionCount: db.listWebPushSubscriptions().length,
+    });
+  });
+
   app.get('/api/settings', (c) => {
     return c.json(db.getSettings());
   });
 
   app.put('/api/settings', async (c) => {
     const body = (await c.req.json()) as Partial<AppSettings>;
+    const before = db.getSettings();
     const updated = db.updateSettings(body);
+    if (HELPER_SETTINGS.some((key) => before[key] !== updated[key])) void sessions.helper.unload().catch(() => {});
     if (body.mcpServers) {
       sessions.mcp.loadConfigs(updated.mcpServers ?? []);
     }
@@ -190,7 +427,6 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
   // ---- Agent CLI update checks ----
   // Nothing from the request reaches a command: it only picks one of the known CLIs.
-  const fromPhone = (c: Context) => Boolean((c.env as { viaPhoneRemote?: boolean } | undefined)?.viaPhoneRemote);
   const cliUpdatesState = (c: Context) => ({ ...sessions.cliUpdates.state(), canInstallHere: !fromPhone(c) });
   const updatableCli = (raw: string) => UPDATABLE_CLIS.find((p) => p === raw) as UpdatableCli | undefined;
 
@@ -242,6 +478,47 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       return c.json(cliUpdatesState(c), 202);
     } else return c.json({ error: 'Unknown action.' }, 404);
     return c.json(cliUpdatesState(c));
+  });
+
+  // ---- rtk-oss (Apache-2.0) installer and Cloud CLI hooks ----
+  const getRtkStatus = async (c: Context) => {
+    const detect = rtkSetupTestHooks.detectFn ?? detectRtkStatus;
+    const status = await detect(rtkSetupTestHooks.detectOptions);
+    return { ...status, canInstallHere: !fromPhone(c) };
+  };
+
+  app.get('/api/rtk/status', async (c) => {
+    return c.json(await getRtkStatus(c));
+  });
+
+  app.post('/api/rtk/install', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Install rtk-oss from the PC.' }, 403);
+    const install = rtkSetupTestHooks.installFn ?? installRtkOss;
+    const result = await install(rtkSetupTestHooks.installOptions);
+    return c.json({ install: result, status: await getRtkStatus(c) });
+  });
+
+  app.post('/api/rtk/hooks', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Configure rtk-oss hooks from the PC.' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as { provider?: unknown };
+    const provider = parseRtkProvider(body.provider);
+    if (!provider) {
+      return c.json({ error: 'provider must be claude, codex, or antigravity.' }, 400);
+    }
+    const configure = rtkSetupTestHooks.configureHookFn ?? configureRtkHook;
+    const hook = await configure(provider, rtkSetupTestHooks.hookOptions);
+    return c.json({ hook, status: await getRtkStatus(c) });
+  });
+
+  app.delete('/api/rtk/hooks/:provider', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Configure rtk-oss hooks from the PC.' }, 403);
+    const provider = parseRtkProvider(c.req.param('provider'));
+    if (!provider) {
+      return c.json({ error: 'provider must be claude, codex, or antigravity.' }, 400);
+    }
+    const remove = rtkSetupTestHooks.removeHookFn ?? removeRtkHook;
+    const hook = await remove(provider, rtkSetupTestHooks.hookOptions);
+    return c.json({ hook, status: await getRtkStatus(c) });
   });
 
   // Plan / quota usage for the bottom-right meter: Claude (from its last rate_limit_event)
@@ -478,9 +755,54 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
   app.get('/api/native/status', async (c) => c.json(await sessions.native.status()));
 
+  app.get('/api/onboarding/status', async (c) => {
+    const [nativeStatus, nativeModels, claude, antigravity, codex] = await Promise.all([
+      sessions.native.status(),
+      sessions.native.listModels().catch(() => []),
+      detectClaudeCli(),
+      detectAntigravityCli(),
+      detectCodexCli(),
+    ]);
+    const recommendation = recommendStarterModel({
+      ...nativeStatus.memory,
+      shared: Boolean(nativeStatus.gpu.integrated),
+    });
+    const workspaceCount = db.listWorkspaces().length;
+    const sessionCount = db.listSessions().length;
+    return c.json({
+      native: {
+        engines: nativeStatus.engines,
+        memory: nativeStatus.memory,
+        gpu: nativeStatus.gpu,
+        recommendedVariant: nativeStatus.recommendedVariant,
+        selectedVariant: nativeStatus.selectedVariant,
+        localModelCount: nativeModels.length,
+        server: nativeStatus.server,
+        jobs: nativeStatus.jobs,
+      },
+      recommendation,
+      providers: {
+        claude,
+        antigravity,
+        codex,
+      },
+      workspaceCount,
+      sessionCount,
+    });
+  });
+
   app.get('/api/native/models', async (c) => {
     try {
       return c.json({ models: await sessions.native.listModelsWithFit(), server: sessions.native.server.getState() });
+    } catch (err) {
+      return nativeError(c, err);
+    }
+  });
+
+  /** Read-only: the helper is turned on and chosen in Settings. */
+  app.get('/api/native/helper', async (c) => {
+    try {
+      return c.json(await sessions.helper.describe());
     } catch (err) {
       return nativeError(c, err);
     }
@@ -513,6 +835,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       contextLength?: number;
       gpuLayers?: number;
       flashAttention?: 'auto' | 'on' | 'off';
+      kvCacheQuant?: 'auto' | 'f16' | 'q8_0';
       moeOffload?: 'auto' | 'on' | 'off';
       useMmproj?: boolean;
       extraArgs?: string;
@@ -524,6 +847,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
         contextLength: typeof body.contextLength === 'number' ? body.contextLength : undefined,
         gpuLayers: typeof body.gpuLayers === 'number' ? body.gpuLayers : undefined,
         flashAttention: body.flashAttention,
+        kvCacheQuant: body.kvCacheQuant,
         moeOffload: body.moeOffload,
         useMmproj: typeof body.useMmproj === 'boolean' ? body.useMmproj : undefined,
         extraArgs: typeof body.extraArgs === 'string' ? splitArgs(body.extraArgs) : undefined,
@@ -825,7 +1149,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   });
 
   app.post('/api/mcp/servers/:id/connect', async (c) => {
-    const status = await sessions.mcp.connectServer(c.req.param('id'));
+    const body = (await c.req.json().catch(() => ({}))) as { acceptSchemaChange?: boolean };
+    const status = await sessions.mcp.connectServer(c.req.param('id'), {
+      acceptSchemaChange: Boolean(body.acceptSchemaChange),
+    });
+    return c.json({ server: status });
+  });
+
+  app.post('/api/mcp/servers/:id/accept-schema', (c) => {
+    const status = sessions.mcp.acceptServerSchema(c.req.param('id'));
+    if (!status) return c.json({ error: 'MCP server not found.' }, 404);
     return c.json({ server: status });
   });
 
@@ -838,10 +1171,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   app.post('/api/mcp/import-claude', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: string };
     const ws = body.workspaceId ? db.getWorkspace(body.workspaceId) : null;
-    const found = await importClaudeMcpServers(ws?.path);
+    // Never import repo-local `.mcp.json` or project-scoped MCP entries from an untrusted workspace.
+    const repoTrusted = Boolean(ws?.trusted);
+    const found = await importClaudeMcpServers(repoTrusted ? ws?.path : undefined);
 
     if (found.length === 0) {
-      return c.json({ imported: [], servers: sessions.mcp.listStatuses() });
+      return c.json({
+        imported: [],
+        servers: sessions.mcp.listStatuses(),
+        ...(ws && !repoTrusted ? { skippedUntrustedRepo: true } : {}),
+      });
     }
 
     const settings = db.getSettings();
@@ -852,7 +1191,14 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const importedNames: string[] = [];
     for (const item of found) {
       const prev = merged.get(item.config.name);
-      const cfg = prev ? { ...item.config, id: prev.id } : item.config;
+      const isRepoConfig = Boolean(
+        ws && (item.source === '.mcp.json' || item.source.startsWith('~/.claude.json ('))
+      );
+      const cfg: McpServerConfig = {
+        ...item.config,
+        ...(prev ? { id: prev.id } : {}),
+        ...(isRepoConfig && ws ? { repoWorkspaceId: ws.id } : {}),
+      };
       merged.set(cfg.name, cfg);
       sessions.mcp.upsertServer(cfg);
       importedNames.push(`${cfg.name} (${item.source})`);
@@ -862,6 +1208,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     return c.json({
       imported: importedNames,
       servers: sessions.mcp.listStatuses(),
+      ...(ws && !repoTrusted ? { skippedUntrustedRepo: true } : {}),
     });
   });
 
@@ -878,7 +1225,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     sessions.mcp.upsertServer(config);
     let connectError: string | undefined;
     try {
-      const status = await sessions.mcp.connectServer(config.id);
+      const status = await sessions.mcp.connectServer(config.id, { acceptSchemaChange: true });
       setup.steps.push({ id: 'connect', label: `Connected to ${label}`, status: 'ok', detail: `${status.tools.length} tools ready.` });
     } catch (err) {
       connectError = err instanceof Error ? err.message : String(err);
@@ -902,6 +1249,23 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Playwright MCP')) });
   });
 
+  // One-click Context7 MCP (online docs via Streamable HTTP, PC only)
+  app.post('/api/mcp/setup/context7', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Set up MCP servers on the PC.' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      apiKey?: string;
+      probe?: boolean;
+      registerClis?: boolean;
+    };
+    const setup = await setupContext7Mcp({
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      probe: Boolean(body.probe),
+      registerClis: Boolean(body.registerClis),
+      ...context7SetupTestHooks.options,
+    });
+    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Context7 MCP')) });
+  });
+
   app.post('/api/mcp/setup/blender', async (c) => {
     const setup = await setupBlenderMcp();
     const settings = db.getSettings();
@@ -915,7 +1279,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
     let connectError: string | undefined;
     try {
-      const status = await sessions.mcp.connectServer(config.id);
+      const status = await sessions.mcp.connectServer(config.id, { acceptSchemaChange: true });
       setup.steps.push({
         id: 'connect',
         label: 'Connected to Blender MCP',
@@ -1037,12 +1401,14 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     for (const s of wsSessions) {
       sessions.abortTurn(s.id);
       if (s.worktreePath) {
+        await cleanupScopesForPath(s.worktreePath).catch(() => {});
         for (const proc of sessions.processes.list(s.worktreePath)) sessions.processes.stop(proc.id);
         sessions.lsp.stopWorkspace(s.worktreePath);
         await sessions.codeSearch.drop(s.worktreePath);
         await sessions.git.removeWorktree(ws.path, s.worktreePath).catch(() => {});
       }
     }
+    await cleanupScopesForPath(ws.path).catch(() => {});
     for (const proc of sessions.processes.list(ws.path)) sessions.processes.stop(proc.id);
     sessions.lsp.stopWorkspace(ws.path);
     await sessions.codeSearch.drop(ws.path);
@@ -1075,6 +1441,8 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   // Activity board: every running chat across workspaces, with approval waits
   app.get('/api/activity', (c) => c.json({ entries: sessions.activity() }));
 
+  registerAuditRoutes(app, db);
+
   // Planned work, finish times and predicted quota use (no model calls)
   app.get('/api/forecast', async (c) => c.json(await sessions.forecast()));
 
@@ -1100,6 +1468,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const sessionId = `sess_${crypto.randomUUID().slice(0, 10)}`;
     let worktreePath: string | null = null;
     let worktreeBranch: string | null = null;
+    let worktreeSetup: WorktreeSetupRunResult | undefined;
 
     if (body.isolatedWorktree) {
       const isRepo = await sessions.git.isGitRepo(workspace.path);
@@ -1115,6 +1484,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       const created = await sessions.git.createWorktree(workspace.path, branch, wtDir);
       worktreePath = created.path;
       worktreeBranch = created.branch;
+      worktreeSetup = await sessions.runWorktreeSetupForWorkspace(workspace.id, workspace.path, created.path);
     }
 
     const session = db.createSession({
@@ -1128,7 +1498,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       worktreePath,
       worktreeBranch,
     });
-    return c.json({ session }, 201);
+    return c.json({ session, ...(worktreeSetup ? { worktreeSetup } : {}) }, 201);
   });
 
   app.patch('/api/sessions/:id', async (c) => {
@@ -1189,6 +1559,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const existing = db.getSession(id);
     sessions.abortTurn(id);
     if (existing?.worktreePath) {
+      await cleanupScopesForPath(existing.worktreePath).catch(() => {});
       for (const proc of sessions.processes.list(existing.worktreePath)) {
         sessions.processes.stop(proc.id);
       }
@@ -1202,6 +1573,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const ok = db.deleteSession(id);
     sessions.drafts.remove(id);
     sessions.queue.removeSession(id);
+    await sessions.native.deleteSessionSlots(id).catch(() => {});
     return ok;
   };
 
@@ -1243,6 +1615,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       pendingApprovals: sessions.getPendingApprovals(id),
       turnUsage: db.listTurnUsage(id),
       turnFailures: db.listTurnFailures(id),
+      codexExecTurns: db.listCodexExecTurns(id),
       terminalHandoff: sessions.terminals.get(id),
     });
   });
@@ -1264,6 +1637,10 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       return c.json(started, 202);
     } catch (err) {
       if (err instanceof TerminalHandoffError) return c.json({ error: err.message }, err.status);
+      if (err instanceof WorkspaceTrustError) return c.json({ error: err.message }, err.status);
+      if (err instanceof SandboxUnavailableError) {
+        return c.json({ error: err.message, code: 'sandbox_unavailable' }, 400);
+      }
       throw err;
     }
   });
@@ -1292,9 +1669,18 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   });
 
   app.post('/api/sessions/:id/plan/approve', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { modelId?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      backend?: SessionBackend;
+      modelId?: string | null;
+      effort?: ThinkingMode;
+    };
+    const hasOverride = body.backend !== undefined || body.effort !== undefined;
     try {
-      return c.json(await sessions.approvePlan(c.req.param('id'), body.modelId), 202);
+      const result = await sessions.approvePlan(
+        c.req.param('id'),
+        hasOverride ? { backend: body.backend, modelId: body.modelId, effort: body.effort } : body.modelId ?? undefined
+      );
+      return c.json(result, 202);
     } catch (err) {
       if (err instanceof PlanApprovalError || err instanceof TerminalHandoffError) {
         return c.json({ error: err.message }, err.status);
@@ -1353,6 +1739,13 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
           fallbackAgents: body.fallbackAgents,
           allowParallel: body.allowParallel === true,
           maxParallel: body.maxParallel,
+          verifyCommand: body.verifyCommand,
+          maxVerifyRetries: body.maxVerifyRetries,
+          allowSensitiveEdits: body.allowSensitiveEdits === true,
+          deliveryMode: body.deliveryMode,
+          prBaseBranch: body.prBaseBranch,
+          prDraft: body.prDraft,
+          waitForCiChecks: body.waitForCiChecks,
           startAfter: body.startAfter,
           jobs: Array.isArray(body.jobs) ? (body.jobs as JobInput[]) : [],
         }),
@@ -1632,16 +2025,22 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   app.post('/api/workspaces/:id/git/commit-message', async (c) => {
     const ws = db.getWorkspace(c.req.param('id'));
     if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { modelId?: string };
-    const { modelId } = await sessions.resolveModelAndContext(body.modelId);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      modelId?: string;
+      mainModelId?: string;
+    };
     const status = await sessions.git.getStatus(ws.path);
     const diff = await sessions.git.getDiff(ws.path);
     const summary = status.files.map((f) => `${f.indexStatus}${f.workTreeStatus} ${f.path}`).join('\n');
-    const message = await generateCommitMessage(
-      await sessions.createLLMClient(),
-      modelId,
-      diff,
-      summary
+    const message = await sessions.smallJobs.run(
+      {
+        modelId: body.modelId,
+        mainModelId: body.mainModelId,
+        promptTokens: estimateMessagesTokens(commitMessagePrompt(diff, summary)),
+        replyTokens: COMMIT_MESSAGE_TOKENS,
+      },
+      // A small model's thinking would use up the short reply
+      ({ llm, modelId, isHelper }) => generateCommitMessage(llm, modelId, diff, summary, isHelper ? 'none' : undefined)
     );
     return c.json({ message });
   });
@@ -1907,7 +2306,9 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
     const body = (await c.req.json().catch(() => ({}))) as {
       base?: string;
+      /** Chosen for this request; `mainModelId` is only the main model to use without the helper */
       modelId?: string;
+      mainModelId?: string;
       sessionId?: string;
     };
     const status = await sessions.git.getStatus(ws.path);
@@ -1924,14 +2325,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       if (sess) contextHint = sess.title;
     }
 
-    const { modelId } = await sessions.resolveModelAndContext(body.modelId);
-    const draft = await generatePrDraft(await sessions.createLLMClient(), modelId, {
-      branch: status.branch,
-      base,
-      commits,
-      diff,
-      contextHint,
-    });
+    const params = { branch: status.branch, base, commits, diff, contextHint };
+    const draft = await sessions.smallJobs.run(
+      {
+        modelId: body.modelId,
+        mainModelId: body.mainModelId,
+        promptTokens: estimateMessagesTokens(prDraftPrompt(params)),
+        replyTokens: PR_DRAFT_TOKENS,
+      },
+      ({ llm, modelId, isHelper }) => generatePrDraft(llm, modelId, params, isHelper ? 'none' : undefined)
+    );
     return c.json({ ...draft, head: status.branch, base });
   });
 
@@ -2162,6 +2565,42 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     return c.json({ settings: sessions.reviews.setAutoReview(c.req.param('id'), body) });
   });
 
+  // ---- Workspace security & sandbox ----
+  app.get('/api/sandbox/availability', async (c) => {
+    const availability = await sessions.detectSandboxes();
+    return c.json(availability);
+  });
+
+  app.get('/api/workspaces/:id/security', (c) => {
+    const ws = db.getWorkspace(c.req.param('id'));
+    if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
+    const security = db.getWorkspaceSecurity(ws.id)!;
+    return c.json({ security, workspace: ws });
+  });
+
+  app.put('/api/workspaces/:id/security', async (c) => {
+    const ws = db.getWorkspace(c.req.param('id'));
+    if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const validSandboxModes: SandboxMode[] = ['off', 'bwrap', 'container'];
+    if (body.sandboxMode !== undefined && !validSandboxModes.includes(body.sandboxMode as SandboxMode)) {
+      return c.json({ error: 'sandboxMode must be "off", "bwrap", or "container".' }, 400);
+    }
+    const patch: Partial<WorkspaceSecuritySettings> = {};
+    if (typeof body.trusted === 'boolean') patch.trusted = body.trusted;
+    if (typeof body.allowAutonomousAutoAll === 'boolean') patch.allowAutonomousAutoAll = body.allowAutonomousAutoAll;
+    if (typeof body.baselineSafetyEnabled === 'boolean') patch.baselineSafetyEnabled = body.baselineSafetyEnabled;
+    if (body.sandboxMode !== undefined) patch.sandboxMode = body.sandboxMode as SandboxMode;
+    if (typeof body.sandboxAllowNetwork === 'boolean') patch.sandboxAllowNetwork = body.sandboxAllowNetwork;
+    if (body.sandboxContainerImage === null || typeof body.sandboxContainerImage === 'string') {
+      patch.sandboxContainerImage = body.sandboxContainerImage;
+    }
+    const updated = db.updateWorkspaceSecurity(ws.id, patch);
+    if (!updated) return c.json({ error: 'Workspace not found.' }, 404);
+    const security = db.getWorkspaceSecurity(ws.id)!;
+    return c.json({ security, workspace: updated });
+  });
+
   // ---- Permission rules (per workspace) ----
   app.get('/api/workspaces/:id/permission-rules', (c) => {
     const ws = db.getWorkspace(c.req.param('id'));
@@ -2186,7 +2625,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const session = sessionId ? db.getSession(sessionId) : null;
     return { ws, path: (session?.workspaceId === ws.id && session.worktreePath) || ws.path };
   };
-  const hooksStatus = async (workspaceId: string, folder: string) => {
+  const hooksStatus = async (workspaceId: string, folder: string, workspaceTrusted: boolean) => {
+    if (!workspaceTrusted) {
+      return {
+        exists: false,
+        hash: null,
+        trusted: false,
+        hooks: [],
+        error: null,
+      };
+    }
     const file = await loadHooksFile(folder);
     return {
       exists: Boolean(file),
@@ -2207,7 +2655,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   app.get('/api/workspaces/:id/hooks', async (c) => {
     const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
     if (!target) return c.json({ error: 'Workspace not found.' }, 404);
-    return c.json(await hooksStatus(target.ws.id, target.path));
+    return c.json(await hooksStatus(target.ws.id, target.path, Boolean(target.ws.trusted)));
   });
 
   app.put('/api/workspaces/:id/hooks/trust', async (c) => {
@@ -2217,6 +2665,9 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (typeof body.hash !== 'string' || !body.hash) {
       db.setTrustedHooksHash(target.ws.id, null);
     } else {
+      if (!target.ws.trusted) {
+        return c.json({ error: 'This workspace is untrusted. Trust the workspace before trusting its hooks.' }, 403);
+      }
       // Only what the user has seen can be trusted
       const file = await loadHooksFile(target.path);
       if (file?.hash !== body.hash) {
@@ -2224,7 +2675,93 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       }
       db.setTrustedHooksHash(target.ws.id, file.hash);
     }
-    return c.json(await hooksStatus(target.ws.id, target.path));
+    return c.json(await hooksStatus(target.ws.id, target.path, Boolean(target.ws.trusted)));
+  });
+
+  // ---- Worktree setup trust (.localcode/worktree.json) ----
+  const worktreeSetupStatus = async (workspaceId: string, repoRoot: string) => {
+    const status = await loadWorktreeSetup(repoRoot);
+    const trustedHash = db.getWorktreeSetupTrustHash(workspaceId);
+    return {
+      exists: status.exists,
+      commands: status.commands,
+      timeoutSeconds: status.timeoutSeconds,
+      hash: status.hash,
+      trusted: Boolean(status.hash && trustedHash && status.hash === trustedHash),
+      error: status.error ?? null,
+    };
+  };
+
+  app.get('/api/workspaces/:id/worktree-setup', async (c) => {
+    const ws = db.getWorkspace(c.req.param('id'));
+    if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
+    return c.json(await worktreeSetupStatus(ws.id, ws.path));
+  });
+
+  app.put('/api/workspaces/:id/worktree-setup/trust', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Manage worktree setup trust on the PC.' }, 403);
+    const ws = db.getWorkspace(c.req.param('id'));
+    if (!ws) return c.json({ error: 'Workspace not found.' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { hash?: unknown };
+    if (typeof body.hash !== 'string' || !body.hash) {
+      db.setWorktreeSetupTrustHash(ws.id, null);
+    } else {
+      const status = await loadWorktreeSetup(ws.path);
+      if (!status.exists || status.error || status.hash !== body.hash) {
+        return c.json({ error: 'The worktree setup file changed. Review it again before trusting it.' }, 409);
+      }
+      db.setWorktreeSetupTrustHash(ws.id, status.hash);
+    }
+    return c.json(await worktreeSetupStatus(ws.id, ws.path));
+  });
+
+  // ---- Project memory (.localcode/memory.md) ----
+  app.get('/api/workspaces/:id/memory', async (c) => {
+    const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
+    if (!target) return c.json({ error: 'Workspace not found.' }, 404);
+    const result = await readProjectMemory(target.path);
+    return c.json({ ...result, maxChars: PROJECT_MEMORY_MAX_CHARS, maxLines: PROJECT_MEMORY_MAX_LINES });
+  });
+
+  app.put('/api/workspaces/:id/memory', async (c) => {
+    const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
+    if (!target) return c.json({ error: 'Workspace not found.' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { content?: unknown };
+    if (typeof body.content !== 'string') {
+      return c.json({ error: 'content must be a string.' }, 400);
+    }
+    const result = await writeProjectMemory(target.path, body.content);
+    return c.json({ ...result, maxChars: PROJECT_MEMORY_MAX_CHARS, maxLines: PROJECT_MEMORY_MAX_LINES });
+  });
+
+  app.delete('/api/workspaces/:id/memory', async (c) => {
+    const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
+    if (!target) return c.json({ error: 'Workspace not found.' }, 404);
+    const deleted = await clearProjectMemory(target.path);
+    return c.json({ ok: true, deleted });
+  });
+
+  // ---- Curated starter skills (obra/superpowers MIT) ----
+  app.get('/api/workspaces/:id/starter-skills', async (c) => {
+    const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
+    if (!target) return c.json({ error: 'Workspace not found.' }, 404);
+    const skills = await listStarterSkills(target.path);
+    return c.json({ skills });
+  });
+
+  app.post('/api/workspaces/:id/starter-skills/install', async (c) => {
+    if (fromPhone(c)) return c.json({ error: 'Install starter skills on the PC.' }, 403);
+    const target = skillsAndHooksFolder(c.req.param('id'), c.req.query('sessionId'));
+    if (!target) return c.json({ error: 'Workspace not found.' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { skillId?: unknown; overwrite?: unknown };
+    const skillId = typeof body.skillId === 'string' ? body.skillId.trim() : '';
+    if (!skillId) return c.json({ error: 'skillId is required.' }, 400);
+    const result = await installStarterSkill(target.path, skillId, {
+      overwrite: Boolean(body.overwrite),
+      fetchFn: starterSkillsTestHooks.fetchFn,
+    });
+    const skills = await listStarterSkills(target.path);
+    return c.json({ ...result, skills }, result.ok ? 200 : 400);
   });
 
   // ---- Code diagnostics (local models) ----

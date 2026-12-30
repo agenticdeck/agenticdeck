@@ -4,37 +4,68 @@ This document describes how AgenticDeck – local-first agentic coding studio pr
 
 ## Trust model
 - AgenticDeck runs on your computer and can run commands there. Whoever can use its local API can do what you can do.
-- The daemon listens on `127.0.0.1` only. It has no login of its own: programs already running on the computer are trusted, web pages and other computers are not.
-- Agents act with your user rights. [Approval modes](#approval-modes) and permission rules limit what they do without asking; they are not an operating system sandbox. Open only repositories you trust.
+- The daemon listens on `127.0.0.1` by default. Its API and WebSocket need a random secret token that changes at every start and is kept in a file meant for your user account only (`daemon-auth.json` in the data folder; on Windows the folder's own permissions decide who can read it). Programs running as you can still read that file, so they are trusted.
+- Agents act with your user rights. [Workspace trust](#workspace-trust), [approval modes](#approval-modes), permission rules and [baseline safety rules](#baseline-safety-rules) limit what they do without asking. They are not an operating system sandbox: there is an optional [sandbox](#sandbox), **off by default**. Open only repositories you trust.
+
+## Workspace trust
+- A folder you add starts **untrusted**. Folders added before this was introduced stay trusted. Trust is set per folder in the banner or under **Chat settings → Security & Sandbox**.
+- An untrusted folder can't run Auto-All chats, job chains or schedules, and its repository hooks (`.localcode/hooks.json`) and repository MCP servers (`.mcp.json`) are not loaded. Chats in Ask and Auto-Edit still work.
+- Trust doesn't control what the agent CLIs read themselves: their own project settings, such as Claude Code's `.claude/` hooks or Codex's and Antigravity's configuration, work as the CLI decides.
 
 ## Approval modes
-Each chat has an approval mode. What it means depends on the agent, because Codex and Antigravity can't ask you anything while AgenticDeck runs them:
+Each chat has an approval mode. What it means depends on the agent, because Antigravity can't ask you anything while AgenticDeck runs it, and Codex only can through its app-server (used by default when the installed Codex supports it):
 
-| Mode | Local models, Claude Code | Codex | Antigravity |
+| Mode | Local models, Claude Code, Codex | Codex without approval cards | Antigravity |
 |---|---|---|---|
 | **Ask** | Asks in the chat before editing files or running commands | Read-only sandbox | Edits and commands that aren't already approved are denied |
 | **Auto-Edit** | Edits files, asks before running commands | Codex's workspace sandbox: edits and commands in the folder | Edits files; commands that aren't already approved are denied |
 | **Auto-All** | Never asks | No sandbox, never asks | Never asks |
 
-**Auto-All removes the safety checks.** Claude Code and Antigravity are started with `--dangerously-skip-permissions`, and Codex with `--dangerously-bypass-approvals-and-sandbox`. The agent can then run any command your user account can, also outside the project folder.
+**Auto-All removes the approval checks.** Claude Code and Antigravity are started with `--dangerously-skip-permissions`, and Codex without its own sandbox (without approval cards: `--dangerously-bypass-approvals-and-sandbox`). Apart from deny rules and the optional sandbox, the agent can then run any command your user account can, also outside the project folder.
 
 **Defaults**
 - A new chat starts in **Ask**. If you start it while another chat is open, it copies that chat's mode.
-- **Job chains and schedules start in Auto-All**, so that they don't stop to wait for an approval while you are away. This is also the case when the chat you start them from is in Ask.
+- **Job chains and schedules start in Auto-Edit.** Auto-All needs a trusted folder with **Allow autonomous Auto-All** turned on; then new chains and schedules start in Auto-All, so that they don't stop to wait for you.
 - The separate git worktrees of parallel jobs keep their file changes apart. They are not a sandbox.
+- A job chain pauses for your review when a job edits CI workflows, hooks or `package.json` scripts, unless you turn that off for the chain. This checks the files after the job has run, so it doesn't stop the job itself from running them.
 
 **How to change it**
 - **Chat:** the shield menu below the message box.
-- **Job chain:** before you start it, open the settings of a job in the chain window and choose **Ask** or **Auto-Edit**. Each job has its own mode.
+- **Job chain:** before you start it, open the settings of a job in the chain window and choose the mode. Each job has its own.
 - **Schedule:** choose the mode in the schedule's agent settings.
 
-In Ask, a chain with a local model or Claude Code waits at every approval until you answer it in the job's chat. Codex and Antigravity can't change files in Ask.
+A chain waits at every approval until you answer it in the job's chat: in Auto-Edit, that includes commands from a local model, Claude Code or Codex that no allow rule covers. Antigravity, and Codex without approval cards, can't change files in Ask.
 
-**Limits worth knowing**
-- **Allow All (Auto-All)** on an approval card switches the whole chat to Auto-All.
-- Permission settings you made in Claude Code or Antigravity themselves still apply, including looser ones.
-- Per-folder permission rules (Chat settings → Permission rules) work with local models and Claude Code. Their deny rules also apply in Auto-All. Codex and Antigravity don't use them. Command rules compare the text of a command, so they prevent accidents rather than stop a determined program.
-- For code you don't trust, or for unattended Auto-All runs, use a virtual machine, a container or a separate user account.
+## Baseline safety rules
+Built-in deny rules, on by default for each folder. They cover a short list of destructive commands (recursive forced deletion of `/` or your home folder, force-pushing to `main` or `master`, raw disk writes, piping a download into a shell) and file access to `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, AgenticDeck's data folder outside the project and `.git/hooks`.
+
+**They are a safety net, not a guarantee.** Command rules compare the text of a command, and the folder rules apply to file tools, not to what a command reads or writes.
+
+| Agent | Baseline rules and your permission rules |
+|---|---|
+| Local models | Checked before every file tool and command, in every mode |
+| Claude Code | Deny rules Claude Code can express are passed to it, in every mode. The full set is checked only when it asks for approval, so Auto-All gets a smaller set |
+| Codex with approval cards | Checked when Codex asks, which it does before commands and edits, also in Auto-All |
+| Codex without approval cards | Not applied |
+| Antigravity | Not applied |
+
+## Secrets in the environment
+Before agent CLIs and local-model shell commands start, AgenticDeck removes environment variables that look like secrets (cloud, git, package registry and AI provider tokens and keys, matched by name). Each CLI keeps its own provider's variables. This is matching by name, so a secret under an unusual name gets through. Hooks, MCP servers, background processes, verification commands and worktree setup commands get your environment unchanged.
+
+## Sandbox
+Optional and **off by default**, set per folder under **Chat settings → Security & Sandbox**:
+- **bubblewrap** (Linux): system folders are read-only, your home folder is hidden, the project (and a worktree's git folder) is writable, and the network is off unless you allow it.
+- **Container** (Docker or Podman): the agent runs in a container that sees the project folder, without network unless you allow it.
+
+It wraps agent CLI processes and local-model shell commands. It does **not** wrap local models' file tools, background processes, hooks, MCP servers, verification commands, worktree setup commands or side questions. If the selected sandbox isn't available, the turn doesn't start. A CLI needs the network to reach its service, and must be installed and signed in where the sandbox can see it: with the home folder hidden, or in the default container image, it often isn't.
+
+## Limits worth knowing
+- Codex runs without approval cards when the installed version doesn't support them (the chat says so under the prompt), when you turn them off in the Codex sign-in window, and always in code reviews and scheduled prompts.
+- **Allow All (Auto-All)** on an approval card switches the whole chat to Auto-All (not in an untrusted folder).
+- Permission settings you made in Claude Code, Codex or Antigravity themselves still apply, including looser ones.
+- Per-folder permission rules are under **Chat settings → Permission rules**. In Codex's read-only plan turns, deny rules for commands don't apply.
+- The audit log redacts known secret patterns on a best-effort basis. Treat exported bundles as private.
+- For code you don't trust, or for unattended Auto-All runs, use a virtual machine, a container or a separate user account. The built-in sandbox and safety rules don't replace that.
 
 ## No telemetry, local storage
 - There is no telemetry, analytics or AgenticDeck server.
@@ -45,10 +76,11 @@ In Ask, a chain with a local model or Claude Code waits at every approval until 
   - **GitHub:** if you are signed in, in the app or through `gh`, it checks that login with GitHub.
   - **Claude model list:** read from Anthropic's public documentation about once a day while a Claude Code chat is open, or when you set up a job chain.
   - **Spell checking:** Electron, which the desktop app is built on, may download a dictionary for your language from Google.
-- Everything else comes from what you use or turn on: agent CLIs, model servers, MCP servers, GitHub, chat sync and downloads. Agent CLIs also make connections of their own, which their vendors document.
+- Everything else comes from what you use or turn on: agent CLIs, model servers, MCP servers, GitHub, chat sync, phone alerts (ntfy or your browser's push service) and downloads. Agent CLIs also make connections of their own, which their vendors document.
 - Chats and settings are stored in a SQLite database inside the data folder: `local_code_data/` next to the portable exe or AppImage, or `~/.local_code`.
 
 ## Requests to the local API
+- API and WebSocket requests need the per-launch token described under [Trust model](#trust-model). `/api/health` answers without it, with minimal data. The phone remote uses its own device cookie.
 - An `Origin`, when sent, must be exactly the address the request went to. `null`, `file:` and other local ports are refused, over HTTP and WebSocket.
 - `Host` must be `localhost`, `127.0.0.1` or `[::1]` (or the address the daemon was started on), which stops DNS rebinding.
 - API requests that a browser marks as coming from another site are refused, also without an `Origin`.

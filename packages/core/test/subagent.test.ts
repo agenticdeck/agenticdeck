@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   MAX_SUBAGENTS_PER_TURN,
   runAgentTurn,
+  type AcquireSubagentHelper,
   type AgentEvent,
   type ApprovalRequest,
   type LMStudioClient,
@@ -29,7 +30,7 @@ afterEach(async () => {
 /** Parent and child share the model: the replies are consumed in call order. */
 async function run(
   replies: Reply[],
-  options: { mode?: 'ask' | 'auto-all'; rules?: PermissionRule[]; subagentMaxSteps?: number; approve?: boolean } = {}
+  options: { mode?: 'ask' | 'auto-all'; rules?: PermissionRule[]; subagentMaxSteps?: number; approve?: boolean; acquireSubagentHelper?: AcquireSubagentHelper } = {}
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-subagent-'));
   dirs.push(dir);
@@ -64,6 +65,7 @@ async function run(
     approvalMode: options.mode ?? 'auto-all',
     repoMapTokens: 0,
     subagentMaxSteps: options.subagentMaxSteps,
+    acquireSubagentHelper: options.acquireSubagentHelper,
     getPermissionRules: () => options.rules ?? [],
     onEvent: (e) => events.push(e),
     onMessagePersist: (m) => messages.push(m),
@@ -165,5 +167,80 @@ describe('subagents', () => {
       ['write_file', true],
     ]);
     await expect(fs.access(path.join(rejected.dir, 'b.txt'))).rejects.toThrow();
+  });
+});
+
+describe('subagents on the helper model', () => {
+  /** `replies` are used in order; an Error makes that request fail. */
+  function helper(replies: Array<Reply | Error>, maxContextTokens = 8192) {
+    const seen = { asked: 0, released: 0, requests: [] as Array<{ model: string; messages: Request['messages'] }> };
+    const acquireSubagentHelper: AcquireSubagentHelper = async () => {
+      seen.asked++;
+      const llm = {
+        streamChat: async (req: { model: string; messages: Request['messages'] }) => {
+          seen.requests.push({ model: req.model, messages: structuredClone(req.messages) });
+          const reply = replies[seen.requests.length - 1] ?? { content: 'helper done' };
+          if (reply instanceof Error) throw reply;
+          return {
+            content: reply.content ?? '',
+            thinking: '',
+            toolCalls: (reply.calls ?? []).map((c, i) => ({ id: `h${i}`, ...c })),
+            finishReason: 'stop',
+          };
+        },
+      } as unknown as LMStudioClient;
+      return { llm, modelId: 'small', maxContextTokens, release: () => void seen.released++ };
+    };
+    return { seen, acquireSubagentHelper };
+  }
+  const read = { calls: [{ name: 'read_file', arguments: { path: 'a.txt' } }] };
+
+  it('runs a read-only child on the helper', async () => {
+    const { seen, ...options } = helper([read, { content: 'found by the helper' }]);
+    const { requests, results } = await run([{ calls: [task()] }, { content: 'Parent answer' }], options);
+    expect(results[0].content).toBe('found by the helper');
+    expect(seen.requests.map((r) => r.model)).toEqual(['small', 'small']);
+    expect(requests).toHaveLength(2);
+    expect(seen).toMatchObject({ asked: 1, released: 1 });
+  });
+
+  it('keeps a child that can write or run commands on the main model', async () => {
+    const { seen, ...options } = helper([]);
+    const { results } = await run(
+      [{ calls: [task({ tools: ['read_file', 'write_file'] })] }, { content: 'main did it' }],
+      options
+    );
+    expect(results[0].content).toBe('main did it');
+    expect(seen.asked).toBe(0);
+  });
+
+  it('uses the main model when the helper is unavailable, fails or answers nothing', async () => {
+    const replies = [{ calls: [task()] }, { content: 'main did it' }];
+    const none = await run(replies, { acquireSubagentHelper: async () => null });
+    expect(none.results[0].content).toBe('main did it');
+    for (const reply of [new Error('stopped'), { content: ' ' }]) {
+      const { seen, ...options } = helper([reply]);
+      const { results } = await run(replies, options);
+      expect(results[0].content).toBe('main did it');
+      expect(results[0].subagent?.status).toBe('completed');
+      expect(seen).toMatchObject({ asked: 1, released: 1 });
+    }
+  });
+
+  it('goes on with the main model and the whole history when the helper stops half-way', async () => {
+    const { seen, ...options } = helper([read, new Error('stopped')]);
+    const { requests, results } = await run([{ calls: [task()] }, { content: 'main finished it' }], options);
+    expect(results[0].content).toBe('main finished it');
+    expect(JSON.stringify(requests[1].messages)).toContain('needle');
+    expect(seen.released).toBe(1);
+  });
+
+  it('moves to the main model when the history outgrows the smaller context', async () => {
+    const { seen, ...options } = helper([{ content: 'z'.repeat(8000), ...read }], 3000);
+    const { requests, results } = await run([{ calls: [task()] }, { content: 'main finished it' }], options);
+    expect(results[0].content).toBe('main finished it');
+    expect(seen.requests).toHaveLength(1);
+    expect(JSON.stringify(requests[1].messages)).toContain('z'.repeat(8000));
+    expect(seen.released).toBe(1);
   });
 });

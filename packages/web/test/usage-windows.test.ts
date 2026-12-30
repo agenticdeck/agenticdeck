@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expireUsageWindows, formatReset, nextResetAt, sortUsageWindows } from '../src/utils/usage-windows';
+import { expireUsageWindows, formatReset, formatResetShort, nextResetAt, sortUsageWindows } from '../src/utils/usage-windows';
 
 const now = Date.parse('2026-12-22T10:00:00Z');
 const windows = [
@@ -28,6 +28,16 @@ describe('usage meter reset time', () => {
     expect(formatReset({ resetsAt: '2026-12-22T12:30:00Z' }, now)).toBe('resets in 2h 30m');
     expect(formatReset({ resetsAt: '2026-12-22T10:20:00Z' }, now)).toBe('resets in 20m');
     expect(formatReset({ resetsAt: null }, now)).toBe('');
+  });
+
+  it('formats compact reset countdowns (m, h, d) and hides reset or missing times', () => {
+    expect(formatResetShort({ resetsAt: '2026-12-22T10:00:00Z', reset: true }, now)).toBe('');
+    expect(formatResetShort({ resetsAt: null }, now)).toBe('');
+    expect(formatResetShort({ resetsAt: '2026-12-22T10:00:20Z' }, now)).toBe('now');
+    expect(formatResetShort({ resetsAt: '2026-12-22T10:45:00Z' }, now)).toBe('45m');
+    expect(formatResetShort({ resetsAt: '2026-12-22T12:10:00Z' }, now)).toBe('2h');
+    expect(formatResetShort({ resetsAt: '2026-12-23T09:40:00Z' }, now)).toBe('1d');
+    expect(formatResetShort({ resetsAt: '2026-12-25T10:00:00Z' }, now)).toBe('3d');
   });
 
   it('orders 5-hour limits before weekly limits across all agents while preserving group order', () => {

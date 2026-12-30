@@ -100,6 +100,7 @@ async function setup(dbPath = ':memory:', repo?: string) {
   };
   await call('PUT', '/api/settings', { localProvider: 'lmstudio', lmStudioUrl: llm.url });
   const { workspace } = (await call<{ workspace: { id: string } }>('POST', '/api/workspaces', { path: work })).body;
+  daemon!.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
   const newChat = async () =>
     (await call<{ session: { id: string } }>('POST', '/api/sessions', { workspaceId: workspace.id, approvalMode: 'auto-all' })).body.session;
   const source = await newChat();

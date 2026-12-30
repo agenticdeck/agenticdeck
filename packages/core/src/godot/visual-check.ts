@@ -1,9 +1,9 @@
-import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getAugmentedEnv } from '../config/env.js';
 import { findGodotBinary } from '../mcp/godot-setup.js';
+import { spawnIsolatedProcess } from '../process/process-isolation.js';
 import { decodePng, encodePng, shrinkImage } from './png.js';
 
 /**
@@ -142,41 +142,40 @@ interface RunResult {
   spawnError?: string;
 }
 
-function runProcess(
+async function runProcess(
   file: string,
   args: string[],
   opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }
 ): Promise<RunResult> {
+  const isolated = await spawnIsolatedProcess(file, args, {
+    cwd: opts.cwd,
+    env: opts.env,
+    label: 'AgenticDeck Godot check',
+    scopePrefix: 'godot',
+  });
+  const { child } = isolated;
   return new Promise((resolve) => {
     let head = '';
     let tail = '';
     let timedOut = false;
     let done = false;
-    // Own process group on POSIX, so wrappers (Flatpak, scripts) are stopped together with Godot
-    const child = spawn(file, args, { cwd: opts.cwd, env: opts.env, detached: process.platform !== 'win32' });
     const collect = (chunk: Buffer) => {
       const text = chunk.toString('utf8');
       if (head.length < LOG_HEAD_CHARS * 2) head += text;
       else tail = (tail + text).slice(-LOG_TAIL_CHARS * 2);
     };
     const kill = () => {
-      if (!child.pid) return;
-      if (process.platform === 'win32') {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => undefined);
-      } else {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch {
-          child.kill('SIGKILL');
-        }
-      }
+      void isolated.terminateTree({ immediate: true });
     };
     const finish = (code: number | null, spawnError?: string) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', kill);
-      resolve({ output: head + tail, code, timedOut, spawnError });
+      void Promise.race([
+        isolated.cleanupSurvivors({ graceMs: 500 }),
+        new Promise<void>((r) => setTimeout(r, 2000).unref()),
+      ]).then(() => resolve({ output: head + tail, code, timedOut, spawnError }));
     };
     const timer = setTimeout(() => {
       timedOut = true;

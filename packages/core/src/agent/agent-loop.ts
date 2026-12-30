@@ -7,8 +7,11 @@ import type {
   ApprovalMode,
   ApprovalRequest,
   CheckpointInfo,
+  EnvHygieneOptions,
+  LLMMessage,
   PermissionRule,
   PlanItem,
+  SandboxConfig,
   StoredMessage,
   SubagentRun,
   ToolCall,
@@ -16,11 +19,21 @@ import type {
   ToolRiskLevel,
 } from '../types/index.js';
 import {
+  COMPACT_THRESHOLD,
   compactHistory,
   computeContextUsage,
+  maskOldObservations,
+  OBSERVATION_MASK_THRESHOLD,
   STATIC_SYSTEM_PROMPT,
   storedMessagesToLLM,
 } from '../context/context-manager.js';
+import { loadPathRules, PathRuleTracker } from '../context/path-rules.js';
+import {
+  buildMemoryCaptureMessages,
+  mergeMemoryNotes,
+  readProjectMemory,
+  writeProjectMemory,
+} from '../context/project-memory.js';
 import { getRepoMap, repoMapBudget } from '../context/repo-map.js';
 import { loadProjectInstructionsDetailed } from '../context/system-prompts.js';
 import { CheckpointManager } from '../git/checkpoint-manager.js';
@@ -29,16 +42,17 @@ import type { GitHubService } from '../github/github-service.js';
 import { ContextOverflowError, type LMStudioClient } from '../llm/lmstudio-client.js';
 import type { ProcessManager } from '../process/process-manager.js';
 import { ToolRegistry } from '../tools/registry.js';
-import type { ToolContext } from '../tools/types.js';
+import type { AgentTool, ToolContext } from '../tools/types.js';
 import type { LspManager } from '../lsp/manager.js';
 import { formatDiagnostics } from '../lsp/format.js';
 import { evaluatePermission, suggestRuleForToolCall } from '../permissions/permission-rules.js';
 import { TurnUsageTracker } from './turn-usage.js';
-import { createSubagentRunner, SUBAGENT_MAX_STEPS } from './subagent.js';
+import { createSubagentRunner, SUBAGENT_MAX_STEPS, type AcquireSubagentHelper } from './subagent.js';
 import { createHookRunner } from '../hooks/hooks.js';
 import { RepeatDetector, repeatNote, repeatStopReason } from './repeat-detector.js';
 import { formatSkillsPreamble, listSkills } from '../skills/skills.js';
 import { loadSkillTool } from '../tools/load-skill-tool.js';
+import { prepareMcpToolsForRegistry } from '../tools/mcp-search-tool.js';
 
 export interface AgentLoopOptions {
   llm: LMStudioClient;
@@ -57,11 +71,17 @@ export interface AgentLoopOptions {
   systemPrompt?: string;
   /** Send repo AGENTS.md / CLAUDE.md / LOCAL_CODE.md to the model (default true). */
   includeProjectInstructions?: boolean;
+  /** Optional cross-chat project memory markdown (`.localcode/memory.md`), injected after project instructions. */
+  projectMemory?: string;
+  /** When true, run one best-effort non-tool completion before `compactHistory` to capture durable notes into `.localcode/memory.md`. */
+  captureMemoryBeforeCompact?: boolean;
   /** Repo map budget in tokens (0 = off; undefined = default), capped to 10% of the context. */
   repoMapTokens?: number;
   /** Thinking control for reasoning models ('none' disables thinking); undefined = model default. */
   reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
   tools?: ToolRegistry;
+  /** Enabled MCP tools for this turn; registered directly when <=8 or deferred behind `search_tools`. */
+  mcpTools?: AgentTool[];
   git?: GitService;
   checkpoints?: CheckpointManager;
   github?: GitHubService;
@@ -70,6 +90,8 @@ export interface AgentLoopOptions {
   maxSteps?: number;
   /** Model calls one subagent may make (default `SUBAGENT_MAX_STEPS`). */
   subagentMaxSteps?: number;
+  /** Optional small model for read-only subagents. */
+  acquireSubagentHelper?: AcquireSubagentHelper;
   signal?: AbortSignal;
   onEvent: (event: AgentEvent) => void;
   onMessagePersist: (message: StoredMessage) => void;
@@ -80,6 +102,12 @@ export interface AgentLoopOptions {
   requestApproval: (request: ApprovalRequest) => Promise<ApprovalDecision>;
   /** Workspace permission rules, read before each tool call (so "Always allow" applies mid-turn). */
   getPermissionRules?: () => PermissionRule[];
+  /** Built-in baseline safety deny rules (default: true). */
+  baselineSafety?: boolean;
+  /** Child-process env secret stripping config for local tools. */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config for shell command execution. */
+  sandbox?: SandboxConfig;
   /** Hash of the folder's hooks file the user trusted; hooks run only when it matches. */
   trustedHooksHash?: string | null;
   /** Language servers: errors are appended to edits and the `diagnostics` tool uses them. */
@@ -166,6 +194,7 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
   );
   // Resolved once per turn so the prompt stays byte-identical across steps (KV-cache reuse)
   const systemPrompt = options.systemPrompt?.trim() || STATIC_SYSTEM_PROMPT;
+  const projectMemory = options.projectMemory ?? null;
 
   let currentApprovalMode: ApprovalMode = options.approvalMode;
   let currentPlan: PlanItem[] = options.plan ? [...options.plan] : [];
@@ -176,10 +205,18 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
   let cumulativeOutputTokens = 0;
   const repeats = new RepeatDetector();
 
-  // Skills and hooks are read once per turn: the preamble stays stable and a hooks file
-  // edited mid-turn doesn't change what runs
+  // Skills, deferred MCP catalog, path rules and hooks are read once per turn:
+  // the preamble stays stable and files edited mid-turn don't change what runs
   const skills = formatSkillsPreamble(await listSkills(workspacePath).catch(() => []));
   if (skills) registry.register(loadSkillTool);
+  let mcpToolsCatalog: string | null = null;
+  if (!options.readOnly && options.mcpTools && options.mcpTools.length > 0) {
+    mcpToolsCatalog = prepareMcpToolsForRegistry(options.mcpTools, registry).catalog;
+  }
+  const pathRuleTracker = new PathRuleTracker(
+    await loadPathRules(workspacePath).catch(() => []),
+    workspacePath
+  );
   const hooks = await createHookRunner({
     workspacePath,
     sessionId,
@@ -188,28 +225,86 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
     signal,
   });
 
-  const toolSchemas = registry.schemas();
   const codeSearch = registry.get('search_code') !== undefined;
-  const toolSchemasTokens = Math.ceil(JSON.stringify(toolSchemas).length / 3.8);
+  const currentToolSchemas = () => registry.schemas();
+  const estimateToolSchemasTokens = (schemas = currentToolSchemas()) =>
+    Math.ceil(JSON.stringify(schemas).length / 3.8);
 
-  const maybeCompact = () => {
-    const llmMsgs = storedMessagesToLLM(activeHistory, {
+  const buildLLMMessages = () =>
+    storedMessagesToLLM(activeHistory, {
       systemPrompt,
       compactedSummary,
       repoInstructions,
+      projectMemory,
       repoMap,
       codeSearch,
       skills,
+      mcpToolsCatalog,
       plan: currentPlan,
     });
-    const usage = computeContextUsage(llmMsgs, maxContextTokens, compactedCount, toolSchemasTokens);
+
+  const captureMemoryBestEffort = async (dropped: StoredMessage[]) => {
+    try {
+      const existing = await readProjectMemory(workspacePath);
+      const captureMessages = buildMemoryCaptureMessages(dropped, existing.content);
+      const captureRes = await llm.streamChat({
+        model,
+        messages: captureMessages,
+        temperature: 0.1,
+        maxTokens: 300,
+        signal,
+      });
+      const merged = mergeMemoryNotes(existing.content, captureRes.content);
+      if (merged !== existing.content) {
+        await writeProjectMemory(workspacePath, merged);
+      }
+    } catch {
+      // Best-effort: never fail compaction if memory capture errors or aborts.
+    }
+  };
+
+  const maybeCompact = async () => {
+    const toolSchemasTokens = estimateToolSchemasTokens();
+    let llmMsgs = buildLLMMessages();
+    let usage = computeContextUsage(llmMsgs, maxContextTokens, compactedCount, toolSchemasTokens);
+
+    // Tier 1: Deterministic observation masking before hard compaction.
+    // Replaces bulky old tool results from earlier turns while keeping the preamble
+    // and active turn prefix intact for KV-cache reuse.
+    if (usage.ratio >= OBSERVATION_MASK_THRESHOLD) {
+      const masked = maskOldObservations(activeHistory, { activeTurnId: turnId });
+      if (masked.maskedCount > 0) {
+        activeHistory = masked.messages;
+        llmMsgs = buildLLMMessages();
+        usage = computeContextUsage(llmMsgs, maxContextTokens, compactedCount, toolSchemasTokens);
+      }
+    }
+
+    // Tier 1b: Last-resort observation masking on older active-turn tool outputs
+    // before falling back to hard compaction (e.g. a very long single turn).
+    if (usage.ratio >= COMPACT_THRESHOLD) {
+      const maskedActive = maskOldObservations(activeHistory, {
+        activeTurnId: turnId,
+        includeActiveTurn: true,
+      });
+      if (maskedActive.maskedCount > 0) {
+        activeHistory = maskedActive.messages;
+        llmMsgs = buildLLMMessages();
+        usage = computeContextUsage(llmMsgs, maxContextTokens, compactedCount, toolSchemasTokens);
+      }
+    }
+
     onEvent({ type: 'context_usage', sessionId, turnId, usage });
 
-    if (usage.ratio >= 0.72 && activeHistory.length > 8) {
+    // Tier 2: Hard compaction safety net when masking alone isn't enough.
+    if (usage.ratio >= COMPACT_THRESHOLD && activeHistory.length > 8) {
       // Preserve the most recent 6 messages (and ensure we don't split a tool_call/tool pair)
       const compacted = compactHistory(activeHistory, compactedSummary);
       if (compacted) {
         const { dropped } = compacted;
+        if (options.captureMemoryBeforeCompact && !signal?.aborted) {
+          await captureMemoryBestEffort(dropped);
+        }
         activeHistory = compacted.kept;
         compactedSummary = compacted.summary;
         compactedCount++;
@@ -233,6 +328,7 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
     llm,
     model,
     maxContextTokens,
+    acquireHelper: options.acquireSubagentHelper,
     reasoningEffort: options.reasoningEffort,
     signal,
     sessionId,
@@ -299,6 +395,9 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
       diagnostics: options.diagnostics,
       getCheckCommand: options.getCheckCommand,
       searchCode: options.searchCode,
+      baselineSafety: options.baselineSafety,
+      envHygiene: options.envHygiene,
+      sandbox: options.sandbox,
       runSubagent: parentToolCallId ? undefined : runSubagent,
       onPlanUpdated: (nextPlan) => {
         currentPlan = nextPlan;
@@ -318,11 +417,12 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
       return failed('This is a read-only turn: nothing may be changed or run. Describe it in your reply instead.');
     }
 
-    // Workspace permission rules: deny blocks the call, allow skips the approval gate
+    // Workspace permission rules + baseline safety: deny blocks the call, allow skips the approval gate
     const rules = options.getPermissionRules?.();
-    let permission = evaluatePermission(rules, tc.name, tc.arguments, workspacePath);
+    const permOpts = { baselineSafety: options.baselineSafety };
+    let permission = evaluatePermission(rules, tc.name, tc.arguments, workspacePath, permOpts);
     if (shellCommand && permission.verdict !== 'deny') {
-      permission = evaluatePermission(rules, 'run_command', { command: shellCommand }, workspacePath);
+      permission = evaluatePermission(rules, 'run_command', { command: shellCommand }, workspacePath, permOpts);
     }
     if (permission.verdict === 'deny') {
       return failed(
@@ -402,6 +502,7 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
 
     try {
       const isFileEdit = tc.name === 'write_file' || tc.name === 'edit_file';
+      const isFileReadOrEdit = isFileEdit || tc.name === 'read_file';
       if (isFileEdit) options.diagnostics?.noteWrite(workspacePath, String(tc.arguments.path ?? ''));
       const result = await tool.execute(
         tc.arguments,
@@ -415,7 +516,13 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
         isFileEdit && options.diagnostics
           ? await appendDiagnostics(options.diagnostics, workspacePath, result, signal)
           : result;
-      return withNotes(checked, [...(pre?.notes ?? []), ...post]);
+      // Lazily attach matching path-scoped rules once per turn (parent turn only)
+      const targetFile = result.filePath ?? (typeof tc.arguments.path === 'string' ? tc.arguments.path : null);
+      const pathRuleNote =
+        !parentToolCallId && isFileReadOrEdit && !result.isError && targetFile
+          ? pathRuleTracker.matchForFile(targetFile)
+          : null;
+      return withNotes(checked, [...(pre?.notes ?? []), ...post, ...(pathRuleNote ? [pathRuleNote] : [])]);
     } catch (err) {
       return failed(`Tool "${tc.name}" failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -427,17 +534,11 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
       return { status: 'aborted' };
     }
 
-    maybeCompact();
+    await maybeCompact();
 
-    const llmMessages = storedMessagesToLLM(activeHistory, {
-      systemPrompt,
-      compactedSummary,
-      repoInstructions,
-      repoMap,
-      codeSearch,
-      skills,
-      plan: currentPlan,
-    });
+    const toolSchemas = currentToolSchemas();
+    const toolSchemasTokens = estimateToolSchemasTokens(toolSchemas);
+    const llmMessages = buildLLMMessages();
 
     const usageBefore = computeContextUsage(
       llmMessages,
@@ -597,6 +698,25 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
   return { status: 'max_steps' };
 }
 
+/** Longest replies, for callers that check the context first. */
+export const COMMIT_MESSAGE_TOKENS = 120;
+export const PR_DRAFT_TOKENS = 600;
+
+/** The prompt of `generateCommitMessage`, so callers can tell whether it fits a model's context. */
+export function commitMessagePrompt(diff: string, statusSummary: string): LLMMessage[] {
+  return [
+    {
+      role: 'system',
+      content:
+        'You write concise, conventional git commit messages (e.g. "feat: add game pause menu"). Return ONLY the single-line commit message with no quotes or markdown.',
+    },
+    {
+      role: 'user',
+      content: `Changed files:\n${statusSummary}\n\nDiff excerpt:\n${diff.slice(0, 6000)}`,
+    },
+  ];
+}
+
 /**
  * Uses the local model to draft a clean conventional commit message from the git diff.
  */
@@ -604,25 +724,47 @@ export async function generateCommitMessage(
   llm: LMStudioClient,
   model: string,
   diff: string,
-  statusSummary: string
+  statusSummary: string,
+  reasoningEffort?: 'none'
 ): Promise<string> {
   const res = await llm.streamChat({
     model,
     temperature: 0.1,
-    maxTokens: 120,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You write concise, conventional git commit messages (e.g. "feat: add game pause menu"). Return ONLY the single-line commit message with no quotes or markdown.',
-      },
-      {
-        role: 'user',
-        content: `Changed files:\n${statusSummary}\n\nDiff excerpt:\n${diff.slice(0, 6000)}`,
-      },
-    ],
+    maxTokens: COMMIT_MESSAGE_TOKENS,
+    messages: commitMessagePrompt(diff, statusSummary),
+    reasoningEffort,
   });
   return res.content.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, '').trim() || 'chore: update workspace';
+}
+
+export interface PrDraftParams {
+  branch: string;
+  base: string;
+  commits: string;
+  diff: string;
+  contextHint?: string;
+}
+
+/** The prompt of `generatePrDraft`, so callers can tell whether it fits a model's context. */
+export function prDraftPrompt(params: PrDraftParams): LLMMessage[] {
+  return [
+    {
+      role: 'system',
+      content:
+        'You draft clear GitHub Pull Request titles and descriptions. Respond strictly in JSON: {"title": "...", "body": "..."} where body is concise markdown with "## Summary" and "## Changes" sections.',
+    },
+    {
+      role: 'user',
+      content: [
+        `Branch: ${params.branch} -> ${params.base}`,
+        params.contextHint ? `Task context: ${params.contextHint}` : '',
+        `Commits:\n${params.commits || '(none)'}`,
+        `Diff excerpt:\n${params.diff.slice(0, 8000)}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    },
+  ];
 }
 
 /**
@@ -631,30 +773,15 @@ export async function generateCommitMessage(
 export async function generatePrDraft(
   llm: LMStudioClient,
   model: string,
-  params: { branch: string; base: string; commits: string; diff: string; contextHint?: string }
+  params: PrDraftParams,
+  reasoningEffort?: 'none'
 ): Promise<{ title: string; body: string }> {
   const res = await llm.streamChat({
     model,
     temperature: 0.2,
-    maxTokens: 600,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You draft clear GitHub Pull Request titles and descriptions. Respond strictly in JSON: {"title": "...", "body": "..."} where body is concise markdown with "## Summary" and "## Changes" sections.',
-      },
-      {
-        role: 'user',
-        content: [
-          `Branch: ${params.branch} -> ${params.base}`,
-          params.contextHint ? `Task context: ${params.contextHint}` : '',
-          `Commits:\n${params.commits || '(none)'}`,
-          `Diff excerpt:\n${params.diff.slice(0, 8000)}`,
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      },
-    ],
+    maxTokens: PR_DRAFT_TOKENS,
+    messages: prDraftPrompt(params),
+    reasoningEffort,
   });
 
   try {

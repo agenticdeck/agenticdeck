@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { api } from '../api';
 import { confirmDialog } from '../utils/app-dialog';
 import type { ChainJobSettings, JobChain, ModelInfo, SavedPrompt, Schedule, Session, Workspace } from '../types';
-import { AGENT_LABELS, jobDefaultsFrom } from '../utils/job-chains';
+import { AGENT_LABELS, autonomyWarnings, defaultAutonomousApproval, jobDefaultsFrom } from '../utils/job-chains';
 import { SCHEDULES_CHANGED, ruleDraftFrom, ruleFromDraft, ruleLabel, type RuleDraft } from '../utils/schedules';
 import { JobSettingsEditor } from './JobChainUi';
 
@@ -12,6 +13,7 @@ export interface SchedulesPanelProps {
   source: Session | null;
   localModels: ModelInfo[];
   defaultWorkspaceId?: string;
+  codexTransport?: string | null;
 }
 
 interface Draft {
@@ -30,7 +32,7 @@ interface Draft {
 
 const workspaceName = (w: Workspace | undefined) => w?.displayName || w?.name || 'Workspace';
 
-export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, source, localModels, defaultWorkspaceId }) => {
+export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, source, localModels, defaultWorkspaceId, codexTransport }) => {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
@@ -85,16 +87,17 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, sour
   const edit = (s: Schedule | null) => {
     setError(null);
     const rule = ruleDraftFrom(s?.rule ?? null);
+    const workspaceId = s?.workspaceId ?? defaultWorkspaceId ?? workspaces[0]?.id ?? '';
     setDraft({
       id: s?.id ?? null,
-      workspaceId: s?.workspaceId ?? defaultWorkspaceId ?? workspaces[0]?.id ?? '',
+      workspaceId,
       name: s?.name ?? '',
       kind: s?.target.kind ?? 'prompt',
       prompt: s?.target.kind === 'prompt' ? s.target.prompt : '',
       jobs: s?.target.kind === 'chain' ? s.target.jobs : [{ title: 'Job 1', prompt: '' }],
       rule,
       savedRule: s ? JSON.stringify(ruleFromDraft(rule)) : '',
-      settings: s?.settings ?? jobDefaultsFrom(source),
+      settings: s?.settings ?? jobDefaultsFrom(source, workspaces.find((w) => w.id === workspaceId)),
       catchUp: s?.catchUp ?? false,
     });
   };
@@ -129,7 +132,7 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, sour
     >
       <p className="field-help">
         Schedules run only while AgenticDeck is open: closing the window quits the app. In the Ask approval mode a run
-        waits for you (Codex is read-only).
+        waits for you, except a Codex prompt: it runs without approval cards and is read-only.
       </p>
       {error && <div className="toast-banner error">{error}</div>}
 
@@ -205,7 +208,14 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, sour
               className="select-control"
               value={draft.workspaceId}
               disabled={Boolean(draft.id)}
-              onChange={(e) => patch({ workspaceId: e.target.value })}
+              onChange={(e) => {
+                // Each folder has its own default approval mode
+                const next = workspaces.find((w) => w.id === e.target.value);
+                patch({
+                  workspaceId: e.target.value,
+                  settings: { ...draft.settings, approvalMode: defaultAutonomousApproval(next) },
+                });
+              }}
             >
               {workspaces.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -374,6 +384,13 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, sour
               localModels={localModels}
               onChange={(change) => patch({ settings: { ...draft.settings, ...change } })}
             />
+            {autonomyWarnings([draft.settings], workspaces.find((w) => w.id === draft.workspaceId), codexTransport).map(
+              (w) => (
+                <div key={w} className="chain-warning">
+                  <AlertTriangle size={13} /> {w}
+                </div>
+              )
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8 }}>

@@ -17,6 +17,8 @@ export default defineConfig({
     environment: 'node',
     include: ['packages/**/test/**/*.test.ts', 'scripts/**/test/**/*.test.ts'],
     testTimeout: 15000,
+    // Adds the per-launch daemon token to tests' loopback /api fetches (see the file)
+    setupFiles: ['./scripts/test-setup/local-auth-fetch.ts'],
     // Run samples must not read the real Antigravity / Codex plan usage
     env: { LOCAL_CODE_SKIP_USAGE_PROBE: '1' },
     server: {

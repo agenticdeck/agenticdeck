@@ -81,6 +81,7 @@ const request = async (url: string, method: string, body?: object) => {
 
 function newChat(backend: 'claude-code' | 'lmstudio' = 'claude-code') {
   const workspaceId = daemon.db.createOrOpenWorkspace(repo).id;
+  daemon.db.updateWorkspaceSecurity(workspaceId, { trusted: true, allowAutonomousAutoAll: true });
   return daemon.db.createSession({ workspaceId, title: 'chat', backend, approvalMode: 'auto-all' });
 }
 

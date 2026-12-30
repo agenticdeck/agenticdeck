@@ -25,6 +25,7 @@ import { AboutPanel } from './AboutPanel';
 import { AppUpdatePanel, type AppUpdateController } from './AppUpdate';
 import { CredentialProtectionPanel } from './CredentialProtectionPanel';
 import { CliUpdatesPanel } from './CliUpdates';
+import { RtkSetupPanel } from './RtkSetupPanel';
 import { VoicePanel, type VoiceForm } from './VoicePanel';
 import { ChatSyncPanel } from './ChatSyncPanel';
 import { RulesetPresetsPanel } from './RulesetPresetsPanel';
@@ -146,7 +147,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     nativeModelSpeculation: draft.nativeModelSpeculation,
     nativeGpuLayers: draft.nativeGpuLayers,
     nativeFlashAttention: draft.nativeFlashAttention,
+    kvCacheQuant: draft.kvCacheQuant,
     nativeMoeOffload: draft.nativeMoeOffload,
+    nativeHelperEnabled: draft.nativeHelperEnabled,
+    nativeHelperModelId: draft.nativeHelperModelId,
     nativeUseMmproj: draft.nativeUseMmproj,
     nativeExtraArgs: draft.nativeExtraArgs,
   };
@@ -402,6 +406,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <RtkSetupPanel />
               </>
             )}
 

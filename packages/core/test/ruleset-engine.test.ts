@@ -75,6 +75,22 @@ describe('ruleset sections and single source of truth', () => {
     expect(byId.get('releases')?.renderedBlock).toContain('on `dev`');
   });
 
+  it('adds visual-style only for repos that list it in enabledSections', async () => {
+    const dir = await makeTempRepo();
+    const off = await planRulesetSync(dir);
+    expect(off.blocks.map((b) => b.id)).not.toContain('visual-style');
+
+    await fs.mkdir(path.join(dir, '.localcode'), { recursive: true });
+    await fs.writeFile(path.join(dir, RULESET_CONFIG_FILE), JSON.stringify({ enabledSections: ['visual-style'] }));
+    const on = await planRulesetSync(dir);
+    const block = on.blocks.find((b) => b.id === 'visual-style');
+    expect(block?.action).toBe('insert');
+    for (const text of ['docs/STYLE_GUIDE.md', 'need_improvement/new_version/', 'Only the owner approves']) {
+      expect(block?.renderedBlock).toContain(text);
+    }
+    expect(on.config.enabledSections).toEqual(['visual-style']);
+  });
+
   it('keeps branchWorkflowRules in sync with the managed branch-workflow block', () => {
     const config = normalizeRepoRulesetConfig({ branches: { work: 'work', main: 'main' } });
     const section = BUILTIN_RULESET_SECTIONS.find((s) => s.id === 'branch-workflow')!;

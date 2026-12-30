@@ -10,7 +10,7 @@ vi.mock('@local-code/core', async (importOriginal) => {
   // A turn that stays running until it is stopped
   const hang = (o: { signal?: AbortSignal; abortSignal?: AbortSignal }) =>
     new Promise<void>((resolve) => (o.signal ?? o.abortSignal)?.addEventListener('abort', () => resolve()));
-  return { ...core, runClaudeCodeTurn: hang, runAntigravityTurn: hang, runCodexTurn: hang };
+  return { ...core, runClaudeCodeTurn: hang, runAntigravityTurn: hang, runCodexTurn: hang, runCodexAppServerTurn: hang };
 });
 
 const json = { 'Content-Type': 'application/json' };

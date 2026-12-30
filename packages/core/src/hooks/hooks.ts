@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawnIsolatedProcess } from '../process/process-isolation.js';
 
 /**
  * Folder hooks for the local loop: `.localcode/hooks.json`, a subset of Claude Code's hook
@@ -120,19 +120,7 @@ interface HookRun {
   timedOut: boolean;
 }
 
-function killTree(pid: number): void {
-  try {
-    if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
-    } else {
-      process.kill(-pid, 'SIGKILL');
-    }
-  } catch {
-    // Already gone
-  }
-}
-
-function runHookCommand(
+async function runHookCommand(
   hook: HookCommand,
   input: string,
   workspacePath: string,
@@ -143,29 +131,38 @@ function runHookCommand(
     process.platform === 'win32'
       ? hook.command.replace(/\$\{?CLAUDE_PROJECT_DIR\}?/g, '%CLAUDE_PROJECT_DIR%')
       : hook.command;
+  const isolated = await spawnIsolatedProcess(command, [], {
+    cwd: workspacePath,
+    shell: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, CLAUDE_PROJECT_DIR: workspacePath },
+    label: 'AgenticDeck hook',
+    scopePrefix: 'hook',
+  });
+  const { child } = isolated;
   return new Promise<HookRun>((resolve) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const child = spawn(command, {
-      cwd: workspacePath,
-      shell: true,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      env: { ...process.env, CLAUDE_PROJECT_DIR: workspacePath },
-    });
+    let settled = false;
     const stop = () => {
-      if (child.pid !== undefined) killTree(child.pid);
+      void isolated.terminateTree({ immediate: true });
     };
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
     }, hook.timeoutMs);
-    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
     const done = (code: number | null) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
-      resolve({ code, stdout, stderr, timedOut });
+      void Promise.race([
+        isolated.cleanupSurvivors({ graceMs: 500 }),
+        new Promise<void>((r) => setTimeout(r, 2000).unref()),
+      ]).then(() => resolve({ code, stdout, stderr, timedOut }));
     };
     child.stdout?.on('data', (d: Buffer) => {
       if (stdout.length < MAX_OUTPUT_CHARS) stdout += d.toString('utf8');

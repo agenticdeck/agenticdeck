@@ -1,5 +1,5 @@
 import React from 'react';
-import { Gamepad2, MonitorPlay, Plug, SquareTerminal } from 'lucide-react';
+import { ClipboardCopy, FileDown, Gamepad2, MonitorPlay, Plug, SquareTerminal } from 'lucide-react';
 import { formatMcpConnectionCount, mcpStatusTone } from '../utils/topbar-more';
 import { RulesetMenuSection, type RulesetMenuSectionProps } from './RulesetPicker';
 
@@ -24,11 +24,16 @@ export interface TopbarMoreMenuProps {
     title: string;
     onClick: () => void;
   };
+  /** The active chat's audit log */
+  audit?: {
+    onDownload: () => void;
+    onCopySummary: () => void;
+  };
 }
 
 /**
  * Uniform icon + label rows shown inside the top-bar ⋯ menu:
- * Ruleset, MCP servers, Dev server, Check game visually and Continue in terminal.
+ * Ruleset, MCP servers, Dev server, Check game visually, Continue in terminal and the audit export.
  */
 export const TopbarMoreMenu: React.FC<TopbarMoreMenuProps> = ({
   ruleset,
@@ -36,6 +41,7 @@ export const TopbarMoreMenu: React.FC<TopbarMoreMenuProps> = ({
   devServer,
   godotCheck,
   continueTerminal,
+  audit,
 }) => {
   const mcpCount = formatMcpConnectionCount(mcp.connectedCount, mcp.totalCount);
   const mcpTone = mcpStatusTone(mcp.connectedCount, mcp.totalCount);
@@ -111,6 +117,35 @@ export const TopbarMoreMenu: React.FC<TopbarMoreMenuProps> = ({
           <SquareTerminal size={15} className="more-menu-icon" aria-hidden="true" />
           <span className="more-menu-label">Continue in terminal</span>
         </button>
+      )}
+
+      {audit && (
+        <>
+          <button
+            type="button"
+            id="btn-export-audit"
+            role="menuitem"
+            data-closes-menu
+            className="more-menu-row"
+            title="Download this chat's audit log as JSON with a SHA-256 manifest"
+            onClick={audit.onDownload}
+          >
+            <FileDown size={15} className="more-menu-icon" aria-hidden="true" />
+            <span className="more-menu-label">Export audit bundle</span>
+          </button>
+          <button
+            type="button"
+            id="btn-copy-audit-summary"
+            role="menuitem"
+            data-closes-menu
+            className="more-menu-row"
+            title="Copy a Markdown audit summary for a pull request or CI"
+            onClick={audit.onCopySummary}
+          >
+            <ClipboardCopy size={15} className="more-menu-icon" aria-hidden="true" />
+            <span className="more-menu-label">Copy audit summary</span>
+          </button>
+        </>
       )}
     </div>
   );

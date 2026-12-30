@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import type { NativeEngineVariant } from './engine-installer.js';
 import type { GpuInfo } from './gpu.js';
+import { kvBytesPerToken } from './kv-cache.js';
 import type { NativeModelFile } from './model-library.js';
 
 const MIB = 1024 * 1024;
@@ -55,17 +56,23 @@ export function freeMemory(gpu: GpuInfo, variant: NativeEngineVariant, available
 type PlannedModel = Pick<NativeModelFile, 'sizeBytes' | 'contextBytesPerToken'>;
 
 /** Estimated memory of a loaded model. */
-export function loadBytes(model: PlannedModel, contextLength: number): number {
-  return model.sizeBytes + LOAD_OVERHEAD_BYTES + contextLength * (model.contextBytesPerToken ?? 0);
+export function loadBytes(model: PlannedModel, contextLength: number, kvQuant: 'f16' | 'q8_0' = 'f16'): number {
+  return model.sizeBytes + LOAD_OVERHEAD_BYTES + contextLength * kvBytesPerToken(model.contextBytesPerToken ?? 0, kvQuant);
 }
 
 /**
  * Context to really load a model with. A default (`chosen` false) is lowered to what fits everywhere;
  * a context the user chose only where the GPU shares the RAM.
  */
-export function planLoad(model: PlannedModel, wanted: number, chosen: boolean, free: FreeMemory | undefined): LoadPlan {
+export function planLoad(
+  model: PlannedModel,
+  wanted: number,
+  chosen: boolean,
+  free: FreeMemory | undefined,
+  kvQuant: 'f16' | 'q8_0' = 'f16'
+): LoadPlan {
   if (!free || (chosen && !free.shared)) return { contextLength: wanted };
-  const perToken = model.contextBytesPerToken;
+  const perToken = model.contextBytesPerToken ? kvBytesPerToken(model.contextBytesPerToken, kvQuant) : undefined;
   let ctx = wanted;
   if (!chosen && free.shared) {
     if (free.ramBytes < 32 * GIB) ctx = Math.min(ctx, SMALL_SHARED_DEFAULT_CONTEXT);
@@ -73,13 +80,13 @@ export function planLoad(model: PlannedModel, wanted: number, chosen: boolean, f
   }
   const smallest = Math.min(ctx, MIN_FITTED_CONTEXT);
   if (perToken) {
-    let room = free.bytes - loadBytes(model, 0);
+    let room = free.bytes - loadBytes(model, 0, kvQuant);
     // Elsewhere the weights may stay on disk, so the context can use up to half the memory
     if (!free.shared) room = Math.max(room, (free.bytes - LOAD_OVERHEAD_BYTES) / 2);
     const fitting = Math.floor(room / perToken / 1024) * 1024;
     if (ctx > fitting) ctx = Math.max(smallest, fitting);
   }
-  const neededBytes = loadBytes(model, smallest);
+  const neededBytes = loadBytes(model, smallest, kvQuant);
   if (!free.shared || neededBytes <= free.bytes) return { contextLength: ctx };
   return { contextLength: ctx, short: { neededBytes, freeBytes: free.bytes } };
 }

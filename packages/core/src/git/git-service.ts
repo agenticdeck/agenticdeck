@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GitBranchInfo, GitFileStatus, GitStatusInfo } from '../types/index.js';
+import { copyWorktreeLocalFiles } from './worktree-setup.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -454,6 +455,7 @@ export class GitService {
       ? ['worktree', 'add', worktreeDir, cleanBranch]
       : ['worktree', 'add', '-b', cleanBranch, worktreeDir];
     await runGit(args, { cwd: repoRoot });
+    await copyWorktreeLocalFiles(repoRoot, worktreeDir).catch(() => {});
     return { path: worktreeDir, branch: cleanBranch };
   }
 

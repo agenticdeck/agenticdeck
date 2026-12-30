@@ -22,7 +22,7 @@ in the same commit when you add, change, rename or remove a feature.
 | `packages/daemon` | Hono HTTP API + WebSocket `/ws` events, SQLite state (`state.db`), `SessionManager` runs turns. |
 | `packages/web` | React/Vite UI. Talks only to the daemon (`api.ts` + WebSocket). |
 | `packages/desktop` | Electron shell: starts the daemon in-process and opens the web UI. Builds `releases/AgenticDeck-win-x64.exe` / AppImage. |
-| `packages/cli` | `local_code` terminal command and Ink TUI, uses the same daemon. |
+| `packages/cli` | `local_code` terminal command, Ink TUI and headless `run-chain`, uses the same daemon. |
 
 Data flow for a chat turn: UI → `POST /api/sessions/:id/turns` → `SessionManager.startTurn`
 (`daemon/src/runtime/session-manager.ts`) → one of three backends → `AgentEvent`s over `/ws` → UI.
@@ -35,17 +35,112 @@ Data folder (`getLocalCodeHome()`, `core/src/config/paths.ts`): `LOCAL_CODE_HOME
 `local_code_data/` next to the portable exe/AppImage, else `~/.local_code`. Holds `state.db`, credentials,
 attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
+<!-- glossary-index:start -->
+## Quick index
+
+| Feature | Section | Lines |
+| --- | --- | --- |
+| Local-model agent loop | Chat & agent backends | L135-L182 |
+| Repo map (workspace outline for local models) | Chat & agent backends | L184-L200 |
+| Import graph (`code_impact` tool for local models) | Chat & agent backends | L202-L219 |
+| Local model runner: built-in engine, LM Studio or OpenAI-compatible endpoint | Chat & agent backends | L221-L243 |
+| Built-in engine ("native models", lightweight LM Studio) | Chat & agent backends | L245-L278 |
+| Helper model (built-in engine) | Chat & agent backends | L280-L296 |
+| Claude Code CLI backend | Chat & agent backends | L298-L336 |
+| Antigravity CLI backend (`agy`) | Chat & agent backends | L338-L374 |
+| Codex CLI backend | Chat & agent backends | L376-L433 |
+| Turn outcomes & failed turns | Chat & agent backends | L435-L465 |
+| CLI history import | Chat & agent backends | L467-L475 |
+| Continue in terminal (Claude Code, Antigravity, Codex chats) | Chat & agent backends | L477-L499 |
+| Tools available to local models | Chat & agent backends | L501-L525 |
+| Subagents (local) | Chat & agent backends | L527-L558 |
+| Skills (local) | Chat & agent backends | L560-L576 |
+| Hooks (local) | Chat & agent backends | L578-L598 |
+| Code diagnostics (language servers for local models) | Chat & agent backends | L600-L618 |
+| Search by meaning (embeddings index for local models) | Chat & agent backends | L620-L638 |
+| Permission rules (per-folder allow / deny) | Chat & agent backends | L640-L665 |
+| Chats, rename, delete, groups | Chat features | L671-L693 |
+| Chat navigation & notifications (sidebar header Back / Forward & Bell) | Chat features | L695-L711 |
+| Resizable sidebar | Chat features | L713-L724 |
+| New Chat button & default folder | Chat features | L726-L730 |
+| First-run onboarding card | Chat features | L732-L739 |
+| Message actions (copy / edit / retry / delete) | Chat features | L741-L755 |
+| Per-chat settings (⚙ next to the rename pencil) | Chat features | L757-L771 |
+| Settings dialog | Chat features | L773-L793 |
+| System prompt presets & project instructions | Chat features | L795-L804 |
+| Project rulesets (Settings box + top-bar ⋯ menu Ruleset picker) | Chat features | L806-L821 |
+| Thinking control | Chat features | L823-L829 |
+| First-run onboarding card | Chat features | L831-L838 |
+| Model pickers | Chat features | L840-L850 |
+| Agent handover (switching agents mid-chat) | Chat features | L852-L869 |
+| Attachments | Chat features | L871-L876 |
+| Usage meter (bottom right) | Chat features | L878-L889 |
+| Per-turn tokens & cost | Chat features | L891-L907 |
+| Audit log & audit bundles | Chat features | L909-L923 |
+| Activity board | Chat features | L925-L955 |
+| Live activity restore (coming back to a running chat) | Chat features | L957-L977 |
+| Top bar overflow menu | Chat features | L979-L992 |
+| Agent menu (top bar) | Chat features | L994-L1011 |
+| Chat scrolling | Chat features | L1013-L1017 |
+| Slash commands (`/btw`, `/mcp`, `/model`, `/effort`, `/compact`, `/clear`, `/undo`) | Chat features | L1019-L1049 |
+| Saved prompts (reusable `/` prompts per folder) | Chat features | L1051-L1065 |
+| `@` mentions (`@file`, `@folder/`, `@diff`, `@process`) | Chat features | L1067-L1085 |
+| Live plan checklist (above the composer) | Chat features | L1087-L1104 |
+| Plan first (per-chat switch in the composer) | Chat features | L1106-L1124 |
+| In-app dialogs (confirm / prompt) | Chat features | L1126-L1140 |
+| Composer | Chat features | L1142-L1169 |
+| Voice input (local speech-to-text, whisper.cpp) | Chat features | L1171-L1192 |
+| Job chains (job prompts run sequentially or in parallel worktrees, each in a new chat) | Chat features | L1196-L1242 |
+| Headless chain runner (`local_code run-chain`) | Chat features | L1244-L1252 |
+| Schedules (prompts or job chains that start by themselves) | Chat features | L1254-L1273 |
+| Forecast (planned work & finish times) | Chat features | L1275-L1301 |
+| Quota run-out prediction | Chat features | L1303-L1318 |
+| Code review (read-only review of a branch, PR or turn) | Git & GitHub | L1322-L1346 |
+| Checkpoints / Undo turn | Git & GitHub | L1348-L1357 |
+| Change review (per-hunk Accept / Reject) | Git & GitHub | L1359-L1370 |
+| Isolated worktree chats | Git & GitHub | L1372-L1386 |
+| Always push (auto commit & push on a work branch) | Git & GitHub | L1388-L1412 |
+| Turn file tracking (per-folder registry of running turns) | Git & GitHub | L1414-L1439 |
+| Git panel (right drawer) | Git & GitHub | L1441-L1469 |
+| Chat sync (format, encryption, merge planner, git branch, daemon API, recap, UI) | Git & GitHub | L1471-L1499 |
+| GitHub sign-in & tools setup | Git & GitHub | L1501-L1520 |
+| Agent CLI install | Git & GitHub | L1522-L1537 |
+| Shell output compression (rtk-oss) | Git & GitHub | L1539-L1554 |
+| Agent CLI updates | Git & GitHub | L1556-L1577 |
+| MCP servers & Blender MCP | Integrations & tools | L1583-L1598 |
+| Godot MCP | Integrations & tools | L1600-L1616 |
+| Godot visual check ("Check game visually") | Integrations & tools | L1618-L1632 |
+| Dev processes & preview | Integrations & tools | L1634-L1641 |
+| Browser testing | Integrations & tools | L1643-L1658 |
+| Phone remote (pairing) | Phone remote & security | L1664-L1684 |
+| Origin protection (local API) | Phone remote & security | L1686-L1698 |
+| Verified downloads | Phone remote & security | L1700-L1711 |
+| Workspace Trust & security profile | Phone remote & security | L1713-L1729 |
+| Baseline safety, env hygiene & OS sandbox (core) | Phone remote & security | L1731-L1745 |
+| Local daemon auth | Phone remote & security | L1747-L1755 |
+| App self-update | App shell & builds | L1774-L1785 |
+| About & license files | App shell & builds | L1787-L1799 |
+| Media rig (landing page screenshots and videos) | App shell & builds | L1801-L1823 |
+| Public source export | App shell & builds | L1825-L1838 |
+| Public release | App shell & builds | L1840-L1855 |
+| VirusTotal scans | App shell & builds | L1857-L1869 |
+| Public docs and third-party notices | App shell & builds | L1871-L1884 |
+| Local eval harness | App shell & builds | L1886-L1893 |
+<!-- glossary-index:end -->
+
 ---
 
 ## Chat & agent backends
 
 ### Local-model agent loop
 - **What:** Runs a turn against an OpenAI-compatible server with tools, approvals, plan, context usage and compaction. Repeated calls: when the same tool call (name and normalized arguments) returns the same result a 3rd time in a turn, a note tells the model to change approach; a 4th ends the turn with `turn_error` (reason `incomplete`), and the calls left in that reply get "Not run". Counts start over when a result changes, a file edit changes something (non-empty diff) or a non-read call not seen before in the turn runs; results dropped by compaction are forgotten.
-- **Where:** `core/src/agent/agent-loop.ts`, `core/src/llm/lmstudio-client.ts` (streaming, `reasoning_effort`, SSE errors, `ContextOverflowError`), `core/src/llm/think-parser.ts`, `core/src/llm/tool-parser.ts`, `core/src/context/context-manager.ts`. `core/src/agent/repeat-detector.ts`.
+- **Where:** `core/src/agent/agent-loop.ts`, `core/src/llm/lmstudio-client.ts` (streaming, `reasoning_effort`, SSE errors, `ContextOverflowError`), `core/src/llm/think-parser.ts`, `core/src/llm/tool-parser.ts`, `core/src/context/context-manager.ts`, `core/src/context/path-rules.ts`, `core/src/agent/repeat-detector.ts`, `core/src/tools/mcp-search-tool.ts` (deferred MCP tool loading when > 8 tools).
 - **Depends on:**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - **Code diagnostics**
   - **Hooks (local)**
   - MCP servers enabled for the chat
+  - **Permission rules** (`pathMatches`, `toWorkspaceRelative` reused by `path-rules.ts`)
   - project instructions
   - **Repo map**
   - **Search by meaning** (`search_code`, preamble note)
@@ -55,6 +150,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - the local model runner (built-in engine, LM Studio or OpenAI-compatible endpoint)
   - tool registry
   - **Turn outcomes & failed turns**
+  - **Workspace Trust & security profile** (safety settings)
 - **Used by:**
   - **`@` mentions** (mention attachments in the history)
   - **Activity board** (approval events)
@@ -80,10 +176,10 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Taskbar alert** (via `SessionManager.subscribe`)
   - **Turn file tracking** (`write_file` / `edit_file` → `tool_call_start`)
   - **Turn outcomes & failed turns**
-- **Notes:** empty replies are not stored and raise `turn_error`. Context overflow gives an actionable message with a token breakdown.
+- **Notes:** empty replies are not stored and raise `turn_error`. Context overflow gives an actionable message with a token breakdown. Deferred MCP tools: when enabled MCP servers expose more than 8 tools (`DEFERRED_MCP_TOOL_THRESHOLD`), step 1 puts a compact `[MCP Tools]` catalog in the preamble and registers `search_tools`; calling `search_tools` returns up to 5 matching schemas and registers them into the turn's `ToolRegistry` for subsequent steps (tool schemas are read from the registry each step).
 - **Stream watchdog:** `LMStudioClient.streamChat` fails with `StreamTimeoutError` (a plain error, not an abort, so it becomes `turn_error`) when the server sends nothing for `firstTokenTimeoutMs` (default 15 min) or goes silent mid-stream for `idleTimeoutMs` (default 5 min). A user Stop stays an abort.
-- **Compaction:** `compactHistory` (`context-manager.ts`) keeps the last 6 messages without splitting a tool call from its results; the loop runs it at 72% context, `/compact` runs it on demand (`SessionManager.compactNow`).
-- **Tests:** `core/test/llm-parsers.test.ts`, `core/test/stream-timeout.test.ts` (watchdog), `core/test/side-question.test.ts` (`compactHistory`), `daemon/test/thinking-usage-errors.test.ts`, `daemon/test/daemon-integration.test.ts`, `daemon/test/slash-commands.test.ts`, `daemon/test/activity-and-usage.test.ts`. `core/test/repeat-detector.test.ts`.
+- **Compaction:** before hard compaction, `maskOldObservations` (`context-manager.ts`) replaces bulky (>600 chars) non-error tool outputs older than the most recent 6 tool messages with compact placeholders (preserving tool name, path/command, line/char count, overflow log path, and the latest `update_plan` result) once context crosses 58% (`OBSERVATION_MASK_THRESHOLD`), leaving the active turn's prefix untouched unless usage is still >= 72% (`COMPACT_THRESHOLD`). `compactHistory` stays as the safety net at 72% (and `/compact` on demand via `SessionManager.compactNow`), keeping the last 6 messages without splitting a tool call from its results.
+- **Tests:** `core/test/llm-parsers.test.ts`, `core/test/stream-timeout.test.ts` (watchdog), `core/test/side-question.test.ts` (`compactHistory`), `daemon/test/thinking-usage-errors.test.ts`, `daemon/test/daemon-integration.test.ts`, `daemon/test/slash-commands.test.ts`, `daemon/test/activity-and-usage.test.ts`, `core/test/repeat-detector.test.ts`, `core/test/mcp-deferred-tools.test.ts`, `core/test/observation-masking.test.ts`, `core/test/path-rules.test.ts`.
 
 ### Repo map (workspace outline for local models)
 - **What:** a compact outline of the chat's folder (file paths plus exported / top-level symbols: TS/JS, Python, Go, Rust, GDScript, C#/Java/Kotlin, found with line regexes; no embeddings) sent to local models as `[Repo Map]` in the preamble after the project instructions, so they search less. Budget: Settings → Local models → Advanced → **Repo map budget** (`repoMapTokens`, default 1500, 0 = off), capped at 10% of the context window; files with symbols are kept first (shallow, non-test and much-imported files before others), then bare paths, then a "+N more files" note.
@@ -133,6 +229,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Used by:**
   - commit message and PR draft generation (all through `createLLMClient`)
   - every local-model turn
+  - **First-run onboarding card** (`starter-models.ts` uses `modelFit` / `MemoryBudget`)
   - **Forecast (planned work & finish times)**
   - **Godot visual check** (`vision`)
   - **Live activity restore** (`model_loading` / `model_ready` set the loading phase)
@@ -147,17 +244,21 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Built-in engine ("native models", lightweight LM Studio)
 - **What:** Downloads llama.cpp `llama-server` (CUDA / Vulkan / CPU / Metal), scans GGUF models, downloads from Hugging Face, loads one model at a time, auto-loads the model a chat picks.
-- **Where:** `core/src/native/` (`engine-installer.ts`, `gpu.ts`, `model-library.ts`, `model-fit.ts`, `load-plan.ts`, `moe-offload.ts`, `speculation.ts`, `gguf.ts`, `native-server.ts`, `hf-hub.ts`, `download.ts`), `daemon/src/runtime/native-service.ts`, routes `/api/native/*`, UI `web/src/components/NativeModelsPanel.tsx`, `SpeculationSetting.tsx`.
-- **Key rules:** context default = 70% of the model's max (`nativeContextFor`), lowered to what fits in free memory (`planLoad`), per-model override in `nativeModelContext`. Out-of-memory loads retry with half the context (down to 8K). GPU layers `-1` = llama.cpp auto-fit. Thinking Off also sends `chat_template_kwargs.enable_thinking=false` (`templateThinkingToggle`). The server is killed on daemon close and on process exit.
+- **Where:** `core/src/native/` (`engine-installer.ts`, `gpu.ts`, `kv-cache.ts`, `model-library.ts`, `model-fit.ts`, `load-plan.ts`, `moe-offload.ts`, `slot-cache.ts`, `speculation.ts`, `systemd-scope.ts`, `gguf.ts`, `native-server.ts`, `hf-hub.ts`, `download.ts`), `daemon/src/runtime/native-service.ts`, routes `/api/native/*`, UI `web/src/components/NativeModelsPanel.tsx`, `SpeculationSetting.tsx`.
+- **Key rules:** context default = 70% of the model's max (`nativeContextFor`), lowered to what fits in free memory (`planLoad`), per-model override in `nativeModelContext`. Out-of-memory loads retry with half the context (down to 8K). GPU layers `-1` = llama.cpp auto-fit. Thinking Off also sends `chat_template_kwargs.enable_thinking=false` (`templateThinkingToggle`). On Linux when `systemd-run --user --scope` is available (`spawnInIsolatedScope`), `llama-server` (and `whisper-server`) runs in its own transient systemd scope so a kernel OOM kill doesn't trigger `OOMPolicy=stop` against AgenticDeck's own desktop unit. The server is killed on daemon close and on process exit.
 - **Free memory check:** `core/src/native/load-plan.ts` compares file size + about 1 GB + context (`contextBytesPerToken` from the GGUF header) with the memory free right now (`readAvailableRam`; none on macOS). Where the GPU shares the RAM (`FreeMemory.shared`, e.g. Steam Deck), the loaded model is unloaded first, chosen contexts are lowered too (with a note), the default is at most 32K under 32 GB of RAM, and a model that doesn't fit even at 8K is refused unless `allowLowMemory` (the panel asks first). Elsewhere only the default is lowered. `/api/native/models` sends `defaultContextLength` and `memoryShort`; the UI never works them out itself. Why: `dev-docs/DECISIONS.md`.
 - **Model folders:** Add / Remove in My models save at once (`saveModelDirs`) and rescan; `~` is expanded. A missing engine is shown above the models with an Install button.
 - **Automatic MoE offloading:** setting `nativeMoeOffload` (`auto` | `on` | `off`; `auto` = on for CUDA only, never on the CPU engine) passes `--moe-cache-fit` to models whose GGUF header has `{arch}.expert_count` above 0. Skipped when GPU layers is set by hand or the extra arguments already control offloading (`controlsOffloading`), and when the installed engine doesn't list the flag (`engineFlags`: `llama-server --help`, cached per engine build). A failed load is retried once without the flag, before any context halving; the load note says so.
+- **Automatic KV-cache quantization:** setting `kvCacheQuant` (`auto` default | `f16` | `q8_0`; UI offers `Auto (q8_0)` and `Full precision (f16)`) passes `-ctk q8_0 -ctv q8_0` when the installed engine lists `--cache-type-k` and `--cache-type-v` (`engineFlags`), flash attention is not `off`, and `extraArgs` do not already set `-ctk`/`--cache-type-k`/`-ctv`/`--cache-type-v`. `model-fit.ts` and `load-plan.ts` scale KV bytes by `Q8_0_KV_RATIO` (`17/32`) under `q8_0`, letting shared-RAM devices fit more default context. A failed load retries once with `f16` before context halving, with a load note.
+- **KV-cache disk slots & prefix reuse (core helpers):** `core/src/native/slot-cache.ts` provides flag checks (`--slot-save-path`, `--slots`, `--cache-reuse`, plus `controlsSlotSave`/`controlsCacheReuse`), deterministic safe slot filenames (`slotFilenameFor`), `getKvSlotsDir()` (`<data>/kv-slots`), RAM-scaled LRU disk caps (`slotCacheMaxBytes`: 2 GiB when RAM <= 16 GiB, else 4 GiB), `pruneSlotCache`/`removeSessionSlots`/`touchSlotFile`, and HTTP `saveSlot`/`restoreSlot` helpers for slot `0`. `NativeLoadOptions` accepts `slotSavePath`, `enableSlotsEndpoint`, and `cacheReuse`; `buildServerArgs` forwards them when not overridden by `extraArgs` (`buildEmbeddingArgs` is untouched), and `NativeModelServer.load` ensures `slotSavePath` exists before spawning.
+- **KV-cache disk slots & prefix reuse (daemon wiring):** `NativeModelService.loadUnlocked` enables `--slot-save-path` (`getKvSlotsDir()`), `--slots`, and `--cache-reuse` (`DEFAULT_CACHE_REUSE_MIN`) when supported by `engineFlags` and not overridden in `extraArgs`; failed loads retry without `--cache-reuse`, then without `--slot-save-path` (before dropping MoE/`q8_0`/speculation or halving context), recording a `lastLoadNote`. `NativeModelService` serializes slot `0` saves/restores (`prepareSlotForSession`, `saveActiveSlot`, `markSlotDirty`, `deleteSessionSlots`), skips redundant restores for the active chat, disables `/slots/0` on 404/501, runs LRU pruning after saves, and best-effort saves the active slot before `unload`, `close`, and model switches. `SessionManager.runLocalTurn` prepares/saves slots for normal native turns and marks slot dirty for `readOnly` turns and `/btw`. `deleteSessionById` deletes the session's slot files.
 - **Speculative decoding (no separate draft model):** setting `nativeModelSpeculation` (per model id: `off` default | `ngram` → `--spec-type ngram-mod`, shown as "Repeated text" | `mtp` → `--spec-type draft-mtp`, "Built-in MTP heads"), chosen under Load settings. MTP is offered only when `mtpHeads`: the GGUF has `{arch}.nextn_predict_layers` above 0 (and below `block_count`) **and** `blk.N.nextn.*` tensors (in any shard), and isn't an `mtp-*.gguf`. Skipped when the extra arguments include `--spec-*` (`controlsSpeculation`) or the engine lacks `--spec-type` (`engineFlags`; status `speculationSupported`). A failed load drops MoE offloading, then speculation (n-gram is kept on memory errors), then halves the context; the load note says so. `ensureLoaded` reloads on the next turn when the setting changed.
 - **Compare speed:** `POST /api/native/compare-speed` starts a `compare` job (`NativeModelService.compareSpeed`): loads the model once per option, streams `SPEED_TEST_PROMPT` and reports tok/s from `timings` (`results`), then restores the previous load (or unloads). Uses the saved settings. Refused during a local-model turn; a chat turn, load or unload cancels it. The UI offers to apply the fastest (kept on Save).
 - **GPU and memory hints:** `detectNvidia` alone is fast and is all voice input needs; the AMD lookup starts PowerShell on Windows and can take many seconds, so never wait for it where only NVIDIA matters. `detectGpu` reads NVIDIA (`nvidia-smi`), then AMD (Linux: amdgpu files in `/sys/class/drm`; Windows: PowerShell, display driver registry key) with `integrated` and `sharedMiB` for GPUs that share RAM. `memoryBudget` counts shared RAM once; `modelFit` (`gpu` / `moe-ram` / `dense-ram` / `disk`) is sent as `fit` by `/api/native/models` and shown in My models (`FIT_LABELS`). Hugging Face files use `downloadFitLabel` with `memory` from `/api/native/status`.
 - **Scans:** `<data>/models`, LM Studio's `~/.lmstudio/models` and its `downloadsFolder` (from `~/.lmstudio/settings.json`), plus `nativeModelDirs`.
 - **Depends on:**
   - GitHub releases of `ggml-org/llama.cpp` (tags `bNNNN`, asset names)
+  - **Helper model (built-in engine)** (`NativeHelperHook`: evicted before every main-model load)
   - Hugging Face API
   - **In-app dialogs** (load despite short memory)
   - `llama-server --help` (flag names at the start of each line)
@@ -166,24 +267,46 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - `tar.exe` (Windows) / `tar` / `unzip`
   - **Verified downloads**
 - **Used by:**
+  - **First-run onboarding card** (`starter-models.ts` uses `modelFit` / `MemoryBudget`)
   - **Forecast (planned work & finish times)**
   - **Godot visual check** (`vision`)
+  - **Helper model (built-in engine)** (a second `NativeModelServer`, `planLoad`, `freeMemory`, `activeEngine`, `listModels`)
   - Local model runner when `localProvider = 'native'`
   - **Search by meaning** (a second `NativeModelServer` with `buildEmbeddingArgs`, `downloadToFile`, the download jobs, `activeEngine`)
   - **Settings dialog**
-  - **Voice input** (reuses `extractArchive`, `findFile`, `gatherLibraries`, `downloadToFile`, `freePort`, `trackChild`, GPU detection, and reads the loaded model's state to pick CPU or GPU for speech)
-- **Tests:** `core/test/native-engine.test.ts`, `core/test/load-plan.test.ts`, `core/test/moe-offload.test.ts`, `daemon/test/native-memory.test.ts`, `web/test/native-models-panel.test.ts`, `daemon/test/native-models.test.ts`, `daemon/test/moe-offload.test.ts`, `daemon/test/speculation.test.ts`.
+  - **Voice input** (reuses `extractArchive`, `findFile`, `gatherLibraries`, `downloadToFile`, `freePort`, `trackChild`, `spawnInIsolatedScope`, GPU detection, and reads the loaded model's state to pick CPU or GPU for speech)
+- **Tests:** `core/test/native-engine.test.ts`, `core/test/load-plan.test.ts`, `core/test/moe-offload.test.ts`, `core/test/kv-cache.test.ts`, `core/test/slot-cache.test.ts`, `core/test/systemd-scope.test.ts`, `daemon/test/kv-cache.test.ts`, `daemon/test/slot-cache.test.ts`, `daemon/test/native-memory.test.ts`, `web/test/native-models-panel.test.ts`, `daemon/test/native-models.test.ts`, `daemon/test/moe-offload.test.ts`, `daemon/test/speculation.test.ts`. Also `daemon/test/native-helper.test.ts`.
+
+### Helper model (built-in engine)
+- **What:** Optional small model in a second `llama-server` next to the main local model (setting `nativeHelperEnabled`, default off). It loads only if it fully fits in the memory left over; otherwise callers use the main model.
+- **Settings:** `nativeHelperEnabled`, `nativeHelperModelId`. Every problem means "not available".
+- **Rules:** fixed 8192-token context and one load attempt (given up after 2 minutes); unloaded after 10 idle minutes; a main-model load evicts it first, waiting up to 5 seconds for a running request; the main model itself and embedding/reranking models are refused; also refused where free memory can't be read (macOS).
+- **Use:** `ensureLoaded()` never throws and returns a lease (`baseUrl`, `modelId`, `contextLength`, `release()`) or `{ available: false, reason }`. Always call `release()`. A main-model load can stop the server in mid-request, so a failed request must fall back to the main model. Creating the service registers it as `NativeModelService.helper`; `NativeModelService.close()` closes it.
+- **Where:** `daemon/src/runtime/native-helper-service.ts` (`NativeHelperService`), hook `NativeHelperHook` / `withoutHelper` in `daemon/src/runtime/native-service.ts`, settings in `core/src/types/index.ts`.
+- **Depends on:**
+  - **Built-in engine** (`NativeModelServer`, `planLoad`, `freeMemory`, `loadBytes`, `activeEngine`, `listModels`, the main server's state)
+- **Used by:**
+  - **Built-in engine** (evicts it before main loads and speed comparisons, closes it on shutdown)
+  - **Git panel** (commit messages and PR drafts)
+  - **Settings dialog** (`HelperModelSetting`, inside `NativeModelsPanel`)
+  - **Slash commands** (`/btw` in local-model chats)
+  - **Subagents (local)** (only children whose tools are all read-only)
+- **Routing:** `SmallJobModels` (`daemon/src/runtime/small-job-model.ts`, `sessions.smallJobs`) picks the model. `run()` repeats a job on the main model when the helper is off, unavailable, too small for the prompt plus its reply, or fails. An explicit `modelId` always means the main server; `mainModelId` is only the main model to fall back to (the Git drawer sends the chat's model this way). Commit messages and PR drafts turn the helper's thinking off, because their replies are short.
+- **Settings and status:** `GET /api/native/helper` (`describe()`) checks the memory again without loading anything and lists the models to choose from. Saving a change to the helper settings or the provider unloads it. Like the other native routes, it isn't restricted on the phone remote.
+- **Tests:** `daemon/test/native-helper.test.ts`, `daemon/test/native-helper-routing.test.ts`, `core/test/subagent.test.ts`, `web/test/settings-draft.test.ts`.
 
 ### Claude Code CLI backend
-- **What:** Runs `claude` in stream-json mode with `--resume`, `--model`, `--effort`, interactive permission prompts, checkpoints and usage events.
+- **What:** Runs `claude` in stream-json mode with `--resume`, `--model`, `--effort`, interactive permission prompts, checkpoints and usage events. Sets `ENABLE_TOOL_SEARCH=auto` in the spawned `claude` environment via `applyClaudeToolSearchEnv` when the user has not already defined it, so MCP tool schemas are lazy-loaded on demand.
 - **Where:** `core/src/providers/claude-code-runner.ts`, `cli-auth-manager.ts` (sign-in inside the app), `cli-models.ts` (model list), `usage.ts` (`rate_limit_event`).
 - **Depends on:**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - `claude` on PATH
   - `claudeModel`
   - `Session.claudeSessionId`
   - `Session.plan` and `core/src/agent/plan-sources.ts` (`ClaudePlanTracker`)
   - `thinkingMode`
   - **Turn outcomes & failed turns** (`runCliProcess`, `cliTurnFailure`)
+  - **Workspace Trust & security profile** (safety settings, `--strict-mcp-config` when untrusted)
 - **Used by:**
   - **`@` mentions** (paths note in the prompt)
   - **Activity board** (approval events)
@@ -204,12 +327,13 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Permission rules** (`--disallowedTools`, `can_use_tool` auto-answers)
   - **Plan first**
   - `SessionManager.startTurn`
+  - **Shell output compression (rtk-oss)** (optional managed `PreToolUse` Bash hook in `~/.claude/settings.json`)
   - **Slash commands** (`/btw` forks `Session.claudeSessionId`; `/mcp` runs `claude mcp list`)
   - **Taskbar alert** (via `SessionManager.subscribe`)
   - **Turn file tracking** (`Edit` / `Write` / `MultiEdit` / `NotebookEdit` tool_use → `tool_call_start`)
   - **Turn outcomes & failed turns**
   - usage meter
-- **Tests:** `daemon/test/mcp-and-claude.test.ts`, `daemon/test/models-and-rename.test.ts`, `daemon/test/slash-commands.test.ts`, `core/test/plan-sources.test.ts`, `core/test/turn-usage.test.ts`.
+- **Tests:** `daemon/test/mcp-and-claude.test.ts`, `daemon/test/models-and-rename.test.ts`, `daemon/test/slash-commands.test.ts`, `core/test/plan-sources.test.ts`, `core/test/turn-usage.test.ts`, `core/test/claude-tool-search.test.ts`.
 
 ### Antigravity CLI backend (`agy`)
 - **What:** Runs `agy -p --output-format stream-json` with `--conversation`, `--add-dir` (for the chat's attachments folder, including on follow-up turns), `--model`, `--effort` (omitted when `--model` already embeds an effort suffix like `-high` / `-low` / `-xhigh`, since `agy` rejects conflicting `--model` + `--effort`, via `antigravityModelHasEmbeddedEffort`), `agy models`, `agy usage`. Headless `agy -p` cannot prompt interactively: `ask` appends `ANTIGRAVITY_READ_ONLY_NOTE` so it sticks to read-only tools, `auto-edit` passes `--mode accept-edits`, `auto-all` passes `--dangerously-skip-permissions`, and `readOnly` passes `--mode plan --sandbox`. Finalizes both `DONE` and `ERROR`/`FAILED`/`CANCELLED` tool steps, and converts `result.denied_actions` (also after partial text, unless it replied after every denied step) or empty exit-0 runs into a `turn_error` instead of a silent empty completion.
@@ -219,9 +343,11 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - `agy` on PATH
   - `antigravityModel`
   - **App shell & builds** (keychain in Gaming Mode)
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - `core/src/agent/plan-sources.ts` (`planFromAgyUpdateSteps`)
   - `Session.antigravityConversationId`
   - **Turn outcomes & failed turns** (`runCliProcess`, `cliTurnFailure`)
+  - **Workspace Trust & security profile** (`envHygiene`, `sandbox`)
 - **Used by:**
   - **Agent CLI install**
   - **Agent CLI updates** (version and install detection, `agy update`)
@@ -238,6 +364,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Per-turn tokens & cost** (output tokens only; `agy` reports no input)
   - **Plan first**
   - `SessionManager.startTurn`
+  - **Shell output compression (rtk-oss)** (reports `supported: false` because headless `agy` has no `PreToolUse` hook file)
   - **Slash commands** (`/btw`: `agy` can't fork, so a fresh call gets the transcript)
   - **Taskbar alert** (via `SessionManager.subscribe`)
   - **Turn file tracking** (write-like tool steps with `TargetFile` / `AbsolutePath` / `Path` / `file_path` / `path`)
@@ -247,17 +374,25 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `core/test/antigravity-runner.test.ts`, `daemon/test/models-and-rename.test.ts`, `daemon/test/thinking-usage-errors.test.ts`, `core/test/plan-sources.test.ts`, `core/test/turn-usage.test.ts`.
 
 ### Codex CLI backend
-- **What:** Agent id `codex`: runs `codex exec --json` (`exec resume <thread id>` for later turns, prompt on stdin, `--model`, `--effort`, images with `-i`). `codex exec` can't ask for approval, so approval modes are sandbox levels: `ask` = read-only (the prompt says so), `auto-edit` = `workspace-write` with `-a never` and the MCP servers in Codex's `config.toml` set to `default_tools_approval_mode="approve"` (otherwise every MCP call is cancelled), `auto-all` = `--dangerously-bypass-approvals-and-sandbox`. On Windows it passes `windows.sandbox="unelevated"` unless the user's config picks one (without it every edit is rejected). Sign-in (`codex login`, `--device-auth`, `login status`) inside the app; install is only hinted.
-- **Where:** `core/src/providers/codex-runner.ts` (turn, argument building, event mapping), `codex-files.ts` (binary lookup: on Windows the native exe inside the npm package, since `spawn` can't run `codex.cmd`; `CODEX_HOME`, session files, token and rate-limit parsing, `codex mcp add`), `cli-models.ts` (`codex debug models`), `cli-auth-manager.ts`, `side-question.ts`, `GET /api/providers/codex`, columns `codex_thread_id` / `codex_model`.
+- **What:** Agent id `codex`: runs each turn with `codex app-server` (streamed text and approval cards), falling back to `codex exec --json` when the installed Codex has no usable app-server. Sign-in runs inside the app; install is only hinted.
+- **Where:** `core/src/providers/codex-runner.ts` (turn, argument building, event mapping), `codex-files.ts` (binary lookup: on Windows the native exe inside the npm package, since `spawn` can't run `codex.cmd`; `CODEX_HOME`, session files, token and rate-limit parsing, `codex mcp add`), `cli-models.ts` (`codex debug models`), `cli-auth-manager.ts`, `side-question.ts`, `GET /api/providers/codex`, columns `codex_thread_id` / `codex_model`. App-server: `codex-app-server-client.ts` (process, framing, handshake, requests both ways, shutdown of the whole process group), `codex-app-server-approvals.ts` (`codexThreadPolicy`: approval policy + sandbox per mode, with what Codex may still run unasked; `CodexApprovals`: answers every server request), `codex-app-server-runner.ts` (`runCodexAppServerTurn`, `CodexThreadResumeError`), `codex-events.ts` (shared by both runners: items → tool calls, `CodexTurnEmitter`), `daemon/src/runtime/codex-turn.ts` (`runCodexChatTurn`: app-server, new thread with a recap, fallback to `codex exec`), `daemon/src/runtime/pending-approvals.ts` (`PendingApprovals.asker`: the one `requestApproval` of local models, Claude Code and Codex), `web/src/utils/codex-transport.ts` (texts per transport).
+- **Shared by both transports:** app-server speaks JSON-RPC over stdio, one server per turn. Both transports share threads (`Session.codexThreadId`), the Windows sandbox override (`windows.sandbox="unelevated"` unless the user's config picks one) and the MCP approval settings. Sign-in: `codex login`, `--device-auth`, `login status`.
+- **`codex exec` fallback:** `exec resume <thread id>` for later turns, prompt on stdin, `--model`, `--effort`, images with `-i`. It can't ask for approval, so modes are sandbox levels: `ask` = read-only (the prompt says so), `auto-edit` = `workspace-write` with `-a never` and the MCP servers in Codex's `config.toml` set to `default_tools_approval_mode="approve"` (otherwise every MCP call is cancelled), `auto-all` = `--dangerously-bypass-approvals-and-sandbox`.
+- **Transport:** setting `codexTransport` (`auto` default, `exec`; ⚙ Codex sign-in window → Approval cards). Code reviews (`readOnly: true`), scheduled prompts (`codexExec: true`) and side questions always use `codex exec`; plan turns, review fixes and chain jobs follow the setting. A turn that fell back, or a scheduled prompt, is stored as a `CodexExecTurn` (meta `codexExecTurns:<session>`, event `codex_exec_turn`, `codexExecTurns` in `GET /api/sessions/:id/messages`) and shown under its prompt. Not for turns run with the `exec` setting.
+- **App-server approvals:** `ask` and `auto-edit` = `untrusted` + `workspace-write`, `auto-all` = `untrusted` + `danger-full-access` answered automatically, read-only turns = `never` + `read-only`. Rules are checked first (deny declines, allow accepts); without a matching rule the mode decides. `auto-edit` accepts edits whose real path is inside the workspace, except in `.git`, `.agents`, `.codex` and `.aws`. Unknown requests are refused; `experimentalApi` stays off.
+- **App-server results:** `{ status: 'unsupported', reason }` = nothing ran and no event was sent, so run the turn with `runCodexTurn`; never returned once `turn/start` was sent. `CodexThreadResumeError` = the saved thread can't be opened and nothing ran: clear `codexThreadId` and start a new thread with a recap.
 - **Session files** (`~/.codex/sessions/**/rollout-*.jsonl`): the only source of usage windows, and of per-turn tokens (`turn.completed` counts the whole thread, so earlier turns are subtracted). No cost is reported. Fixtures recorded from codex-cli 0.180.0 are in `core/test/fixtures/codex/`.
 - **Depends on:**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - **Checkpoints / Undo turn**
   - `codex` installed
   - `codexModel`
+  - **Permission rules** (`evaluatePermission`, `suggestRuleForToolCall`)
   - `Session.codexThreadId`
   - `thinkingMode`
   - **Turn outcomes & failed turns** (`runCliProcess`, `cliTurnFailure`)
   - `TurnUsageTracker`
+  - **Workspace Trust & security profile** (safety settings)
 - **Used by:**
   - **`@` mentions** (paths note in the prompt)
   - **Activity board**
@@ -283,20 +418,23 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - message edit/retry (detaches the CLI session)
   - **Model pickers**
   - **Per-turn tokens & cost**
-  - **Plan first**
+  - **Permission rules** (answers `codex app-server` approval requests)
+  - **Plan first** (read-only turns; `planFirstGuarantee` text)
+  - **Schedules** (`codexExec`)
   - `SessionManager.startTurn`
+  - **Shell output compression (rtk-oss)** (optional fenced `rtk-oss` instruction block in `~/.codex/AGENTS.md`)
   - **Slash commands** (`/btw`: a fresh `--ephemeral` read-only call with the transcript)
   - **Taskbar alert**
   - **Turn file tracking** (`file_change` items become `Write` / `Edit` tool calls)
   - **Turn outcomes & failed turns**
   - **Usage meter**
-- **Not covered:** permission deny rules (Codex gets none), interactive approvals.
+- **Not covered:** `codex exec` turns get no permission rules and no approvals. With app-server, the text typed when declining a card doesn't reach Codex (the protocol has no field for it), and deny rules for commands don't hold in read-only turns.
 - **Test hooks:** `binaryOverride` / `argsOverride` / `skipAuthCheck` / `codexHome`.
-- **Tests:** `core/test/codex-runner.test.ts`.
+- **Tests:** `core/test/codex-runner.test.ts`. Also `daemon/test/codex-app-server-session.test.ts`, `web/test/codex-transport.test.ts`, `core/test/codex-app-server.test.ts` (stand-in server: `core/test/fixtures/codex/fake-app-server.cjs`; its protocol was written from the openai/codex `rust-v0.180.0` source, not recorded from a real run).
 
 ### Turn outcomes & failed turns
 - **What:** Every turn of every agent ends with exactly one outcome: completed (with a reply), stopped by the user, or an error (`max_steps` of the local loop also counts as an end, and is explained in the chat). A failed turn shows a card under its prompt, or under the partial reply, with **Retry**, expandable details (exit code, signal, stderr tail) and, on the chat's last turn, **Continue with …** another agent. The card is still there after a reload, reconnect or app restart; a turn cut off by a crash gets one at the next start. After 3 minutes without output (10 while a tool runs; never while an approval is pending or a model loads) the live activity shows "No output for N min" with **Stop** and **Keep waiting**; nothing is ever stopped automatically. A local turn stopped for repeating itself is an error with that reason on the card.
-- **Where:** daemon `SessionManager.superviseTurn` (runs every backend; reports whatever a runner leaves out: it threw, returned silently, or didn't come back within `abortGraceMs` after Stop) and `closeTurn` (called by `emit` for `turn_complete` / `turn_error`: drops a second one, turns a completion without a reply into an error, keeps streamed text, saves the outcome). Core `providers/cli-process.ts` (`runCliProcess`: the one place that spawns the three CLIs, reads their JSON lines and kills them on Stop; `cliTurnFailure`: decides whether a finished CLI turn failed), `agent/turn-failure.ts` (`TurnFailedError`, `redactSecrets`, `sanitizeTurnFailure`). Table `turn_failures` (`state` `running` / `failed`), `turnFailures` in `GET /api/sessions/:id/messages`, `details` on `turn_error`, `lastOutputAt` in `TurnLiveState`. Web: `TurnFailureCard.tsx`, `utils/turn-failure.ts`, `silentMinutes` in `utils/live-state.ts`, notice in `LiveActivityBar.tsx`.
+- **Where:** daemon `SessionManager.superviseTurn` (runs every backend; reports whatever a runner leaves out: it threw, returned silently, or didn't come back within `abortGraceMs` after Stop) and `closeTurn` (called by `emit` for `turn_complete` / `turn_error`: drops a second one, turns a completion without a reply into an error, keeps streamed text, saves the outcome). Core `providers/cli-process.ts` (`runCliProcess`: the one place that spawns the three CLIs, reads their JSON lines and kills them on Stop; except `codex app-server`, which `CodexAppServerClient` spawns; it returns the same `CliProcessResult`, so `cliTurnFailure` decides for it too; `cliTurnFailure`: decides whether a finished CLI turn failed), `process/process-isolation.ts` (`spawnIsolatedProcess`, `cleanupScopesForPath`, `cleanupAllScopes`: isolates CLI turns, `run_command`, hooks, worktree setup, Godot checks and chain verify commands in transient Linux `systemd-run --user --scope` cgroups with POSIX process-group/descendant fallback and Windows `taskkill /T /F`, reaping detached/sandboxed orphans on completion, abort, worktree teardown and shutdown), `agent/turn-failure.ts` (`TurnFailedError`, `redactSecrets`, `sanitizeTurnFailure`). Table `turn_failures` (`state` `running` / `failed`), `turnFailures` in `GET /api/sessions/:id/messages`, `details` on `turn_error`, `lastOutputAt` in `TurnLiveState`. Web: `TurnFailureCard.tsx`, `utils/turn-failure.ts`, `silentMinutes` in `utils/live-state.ts`, notice in `LiveActivityBar.tsx`.
 - **Rules:** a CLI turn is fine when it replied and either reported its end or replied last; a successful end wins over a bad exit code. New backends must go through `superviseTurn`. Failures are stored on this computer only (not in **Chat sync**).
 - **Depends on:**
   - **Agent handover** (`isQuotaError`, `handOverTo`)
@@ -311,6 +449,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Agent handover**
   - **Always push** (a failed turn isn't committed)
   - **Antigravity CLI backend**
+  - **Audit log & audit bundles**
   - **Claude Code CLI backend**
   - **Code review**
   - **Codex CLI backend**
@@ -323,7 +462,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Plan first**
   - **Schedules**
   - **Taskbar alert**
-- **Tests:** `daemon/test/turn-failures.test.ts` (fake CLIs for the three agents, central guarantees, persistence), `core/test/turn-failure.test.ts` (redaction), `web/test/turn-failure.test.ts`, `web/test/live-state.test.ts` (silence notice).
+- **Tests:** `daemon/test/turn-failures.test.ts` (fake CLIs for the three agents, central guarantees, persistence), `core/test/process-isolation.test.ts` (detached/sandboxed orphan cleanup on completion, abort and worktree teardown), `core/test/turn-failure.test.ts` (redaction), `web/test/turn-failure.test.ts`, `web/test/live-state.test.ts` (silence notice).
 
 ### CLI history import
 - **What:** Finds local Claude Code / Antigravity / Codex sessions on disk and imports them as chats that can resume.
@@ -360,13 +499,17 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `core/test/cli-terminal.test.ts`, `core/test/cli-transcript.test.ts`, `daemon/test/terminal-handoff.test.ts`, `web/test/terminal-handoff.test.ts`.
 
 ### Tools available to local models
-- `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`, `code_impact`, `run_command`, `manage_process`, `update_plan`, `diagnostics`, `task`, `search_code` (only when the index is ready), `load_skill` (only when the folder has skills), `git_status_diff`, `git_branch_commit`, `github_pr`, plus enabled MCP tools.
-- **Where:** `core/src/tools/*.ts`, `registry.ts`. Approval modes `ask | auto-edit | auto-all` gate them (`tool_approval_required` event); **Permission rules** are checked first (deny blocks, allow skips the card).
+- `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`, `code_impact`, `run_command`, `manage_process`, `update_plan`, `diagnostics`, `lsp_symbols`, `lsp_definition`, `lsp_references` (only when an LSP server is available for the folder), `task`, `search_code` (only when the index is ready), `load_skill` (only when the folder has skills), `search_tools` (only when enabled MCP servers expose more than 8 tools), `git_status_diff`, `git_branch_commit`, `github_pr`, plus enabled MCP tools.
+- **Where:** `core/src/tools/*.ts` (including `shell-output-filter.ts`), `registry.ts`. Approval modes `ask | auto-edit | auto-all` gate them (`tool_approval_required` event); **Permission rules** are checked first (deny blocks, allow skips the card).
 - **Notes:** `resolveWorkspacePath` follows links and refuses those that leave the workspace.
+  - `read_file` prefixes every line with a deterministic 2-char hex content hash (`line:hash| <line>`, from trimmed line content). `edit_file` accepts line-hash anchors (`start_anchor` / `end_anchor`, or an `edits` array verified atomically and applied bottom-to-top) and returns nearby current anchors on stale-anchor drift; `old_text` / `new_text` (plus trimmed-line fuzzy fallback) remains supported.
+  - `run_command` runs `filterShellOutput` (`core/src/tools/shell-output-filter.ts`) before `truncateToolOutput`: strips ANSI codes and `\r` progress spam, collapses repetitive passing-test/boilerplate lines (`vitest`, `jest`, `pytest`, `cargo test`, `go test`, `git status`, `pnpm`/`npm` install logs) while preserving errors, diffs, stack traces, file:line refs, and exit status. When significant noise is removed, saves full raw output to `overflowDir` and appends a one-line pointer.
 - **Depends on:**
-  - **Code diagnostics** (the `diagnostics` tool)
+  - **Baseline safety, env hygiene & OS sandbox (core)**
+  - **Code diagnostics** (`diagnostics`, `lsp_symbols`, `lsp_definition`, `lsp_references`)
   - **Hooks**
   - **Import graph** (`code_impact`)
+  - **MCP servers & Blender MCP** (direct tools when ≤ 8, or `search_tools` when > 8)
   - **Search by meaning** (`search_code`)
   - **Skills (local)** (`load_skill`)
   - **Subagents (local)** (the `task` tool)
@@ -374,11 +517,12 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Code diagnostics**
   - **Hooks (local)**
   - **Import graph**
-  - **Permission rules** (`toolTargets` reads their `command` / `path` args: rename an arg there too)
+  - **MCP servers & Blender MCP** (`search_tools` and wrapped MCP tools)
+  - **Permission rules** (`toolTargets` reads their `command` / `path` args, including `lsp_symbols`, `lsp_definition`, and `lsp_references` via `path`: rename an arg there too)
   - **Search by meaning**
   - **Skills (local)**
   - **Subagents (local)**
-- **Tests:** `core/test/tools-and-checkpoints.test.ts`, `core/test/workspace-links.test.ts`.
+- **Tests:** `core/test/hashline-edit.test.ts`, `core/test/shell-output-filter.test.ts`, `core/test/tools-and-checkpoints.test.ts`, `core/test/workspace-links.test.ts`, `core/test/mcp-deferred-tools.test.ts`, `core/test/lsp-symbol-tools.test.ts`.
 
 ### Subagents (local)
 - **What:** the `task` tool (`description`, `prompt`, optional `tools`) runs a child agent loop with its own context on the same local model and returns only its final summary to the parent (at most 8000 characters). Default tools are read-only (`read_file`, `list_dir`, `grep`, `glob`, `code_impact`, `search_code`, `diagnostics`, as far as the parent has them); other tools of the parent can be named, never `task` or `update_plan` (depth 1). At most 3 per turn (`MAX_SUBAGENTS_PER_TURN`), one after another, 10 model calls each (`SUBAGENT_MAX_STEPS`; the last one gets no tools and must summarize). Each child has its own repeat detector (see **Local-model agent loop**); a repeating child ends with status `error` and the reason (on its card), and the parent goes on. A change made by a child also resets the parent's counts.
@@ -386,9 +530,11 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Chat:** a collapsible card (tool calls, status, tokens, summary) while running and after. Child messages are not stored; the card is saved as `StoredMessage.subagent` (column `messages.subagent_json`, not synced by chat sync).
 - **Events:** `subagent_progress` carries the card's state; child `tool_call_start` events have `parentToolCallId` (used by turn file tracking, ignored by the live bar) and no `tool_result`.
 - **Where:** `core/src/agent/subagent.ts`, `core/src/tools/task-tool.ts`, `runToolCall` in `agent/agent-loop.ts`, `SessionManager.trackLive`, `daemon/src/db/database.ts`, `web/src/components/SubagentCard.tsx`, `web/src/utils/subagent.ts`, `LiveActivityBar.tsx`, type `SubagentRun` (duplicated in core and web).
+- **Rules:** A child whose tools are all read-only runs on the helper model when it is available (`acquireSubagentHelper`, asked once per child). When the helper fails, answers nothing, or the history outgrows its context, the main model goes on from the same history. Children that can write or run commands always use the main model.
 - **Depends on:**
   - **Activity board**
   - **Code diagnostics**
+  - **Helper model (built-in engine)** (`SmallJobModels.acquireHelper`)
   - **Hooks (local)** (child calls run them)
   - **Import graph** (`code_impact`)
   - **Live activity restore**
@@ -412,7 +558,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `core/test/subagent.test.ts`. `core/test/repeat-detector.test.ts`.
 
 ### Skills (local)
-- **What:** skills from `.localcode/skills/*/SKILL.md` and `.claude/skills/*/SKILL.md` (front matter `name`, `description`, including `>` / `|` block scalars; the folder name is the fallback; an AgenticDeck skill wins a name clash). Names and descriptions go into the preamble as `[Skills]` (at most 50 skills, ~4000 chars); the `load_skill` tool returns a body (file up to 64 KB). The tool exists only when the folder has skills. Read once per turn. Read-only list in ⚙ Chat settings.
+- **What:** skills from `.localcode/skills/*/SKILL.md` and `.claude/skills/*/SKILL.md` (front matter `name`, `description`, including `>` / `|` block scalars; the folder name is the fallback; an AgenticDeck skill wins a name clash). Names and descriptions go into the preamble as `[Skills]` (at most 50 skills, ~4000 chars); the `load_skill` tool returns a body (file up to 64 KB). The tool exists only when the folder has skills. Read once per turn. List in ⚙ Chat settings (`SkillsHooksPanel.tsx`), with a collapsible **Starter skills (`obra/superpowers`, MIT)** helper to install curated skills one-click via `api.installStarterSkill(...)`.
 - **Where:** `core/src/skills/skills.ts`, `core/src/tools/load-skill-tool.ts`, `agent/agent-loop.ts`, `context/context-manager.ts`, route `GET /api/workspaces/:id/skills` (`?sessionId=` reads a worktree chat's files), `web/src/components/SkillsHooksPanel.tsx`, type `SkillSummary` (web).
 - **Depends on:**
   - **Local-model agent loop**
@@ -441,6 +587,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Permission rules**
   - **Subagents**
   - **Tools available to local models** (tool and argument names)
+  - **Workspace Trust & security profile** (no repository hooks while untrusted)
 - **Used by:** Claude Code and Antigravity handle their own hooks.
   - **Git panel**
   - **Git panel → Change folder** (the trust is per workspace id and follows a moved folder)
@@ -451,10 +598,10 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `core/test/skills-and-hooks.test.ts`, `daemon/test/permissions-and-mentions.test.ts`.
 
 ### Code diagnostics (language servers for local models)
-- **What:** after `write_file` / `edit_file` in the local loop, the edited file's errors (not warnings, at most 20 lines) are added to the tool result; the `diagnostics` tool reports one file or every open one. Servers: `typescript-language-server`, `pyright-langserver`, `gopls`, `rust-analyzer`, `csharp-ls`, and Godot's own LSP on TCP 6005 while the editor is open. They are looked up in the folder's `node_modules/.bin`, then on PATH; missing ones are skipped and nothing is installed. One server per language per folder, started on first use, stopped after 5 min idle, before its folder is removed and on shutdown.
+- **What:** after `write_file` / `edit_file` in the local loop, the edited file's errors (not warnings, at most 20 lines) are added to the tool result; the `diagnostics` tool reports one file or every open one. Servers: `typescript-language-server`, `pyright-langserver`, `gopls`, `rust-analyzer`, `csharp-ls`, and Godot's own LSP on TCP 6005 while the editor is open; missing ones are skipped and one server per language per folder runs on demand (5 min idle timeout). Also provides read-only symbol navigation (`textDocument/documentSymbol`, `textDocument/definition`, `textDocument/references`, tight 5 s timeout, capped at 40 results) via `lsp_symbols`, `lsp_definition`, and `lsp_references`, registered in local turns only when `LspManager.hasAvailableServer` finds a server for the folder.
 - **Check command (fallback):** optional per folder (⚙ Chat settings, e.g. `pnpm typecheck`), run only by the tool (`check: true`, or when no server fits), never after an edit. It is gated like `run_command`: `shell` risk, command permission rules, "Always allow", checkpoint (`AgentTool.resolveShellCommand` → `ToolContext.approvedCommand`).
 - **Safety:** if the model writes inside `node_modules`, that folder's `node_modules/.bin` servers are no longer run (until restart); relative PATH entries are ignored. A server already in the folder, and what a server runs itself (e.g. rust-analyzer build scripts), is trusted as in any editor.
-- **Where:** `core/src/lsp/` (`jsonrpc.ts`, `client.ts`, `manager.ts`, `servers.ts`, `format.ts`), `core/src/tools/diagnostics-tool.ts`, `appendDiagnostics` in `agent/agent-loop.ts`, `SessionManager.lsp`, routes `GET /api/language-servers` and `GET/PUT /api/workspaces/:id/check-command`, DB column `workspaces.check_command`, `web/src/components/DiagnosticsPanels.tsx` (found servers in Settings → Local models → Advanced, check command in `ChatSettingsModal`).
+- **Where:** `core/src/lsp/` (`jsonrpc.ts`, `client.ts`, `manager.ts`, `servers.ts`, `format.ts`), `core/src/tools/diagnostics-tool.ts`, `core/src/tools/lsp-symbol-tools.ts`, `appendDiagnostics` in `agent/agent-loop.ts`, `SessionManager.lsp`, routes `GET /api/language-servers` and `GET/PUT /api/workspaces/:id/check-command`, DB column `workspaces.check_command`, `web/src/components/DiagnosticsPanels.tsx` (found servers in Settings → Local models → Advanced, check command in `ChatSettingsModal`).
 - **Depends on:**
   - `getAugmentedEnv`
   - **Local-model agent loop**
@@ -463,11 +610,12 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Tools available to local models** (`run_command` runs the check command)
 - **Used by:** Claude Code and Antigravity don't use it (they have their own).
   - **Isolated worktree chats** (stops a worktree's servers before removing it)
+  - **Job chains** (workspace check command pre-fills the opt-in verification gate in **Run as chain**)
   - **Local-model agent loop**
   - **Settings dialog**
   - **Subagents (local)**
   - **Tools available to local models**
-- **Tests:** `core/test/code-diagnostics.test.ts` (with `core/test/fake-lsp-server.mjs`; no real server needed).
+- **Tests:** `core/test/code-diagnostics.test.ts` (with `core/test/fake-lsp-server.mjs`; no real server needed), `core/test/lsp-symbol-tools.test.ts`.
 
 ### Search by meaning (embeddings index for local models)
 - **What:** off by default, per folder (⚙ Chat settings, with index status and **Rebuild index**). Adds the `search_code` tool (query → top 8 chunks as `path:start-end` plus a snippet) and a preamble note, only once the folder's index is ready. Embeddings come from a second `llama-server --embedding` on the CPU running `nomic-embed-text-v1.5` (downloaded from Settings → Local models → Advanced into `<data>/embeddings/`), separate from the chat model, stopped after 10 min idle. Needs the built-in engine installed even when another runner serves the chat.
@@ -491,10 +639,12 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Permission rules (per-folder allow / deny)
 - **What:** allow / deny lists for commands and paths, per workspace, on top of the three approval modes. Deny wins and blocks in every mode; allow skips the approval card when every command / path of the call matches. Commands: `*` = any text. Paths: workspace-relative, `*` in one folder, `**` across folders, a plain folder covers its contents. "Always allow this <command|path>" on an approval card writes an allow rule with the exact command or path (`suggestedRule` on `ApprovalRequest`); the Auto-All button changes the mode and writes no rule. Edited in ⚙ Chat settings → Permission rules (saved right away).
-- **Per backend:** local loop checks before the approval gate (`getPermissionRules`, read before each call, so a new rule applies mid-turn). Claude Code: deny rules also go to `--disallowedTools` (`Bash(prefix:*)`, `Read/Edit/Write(./path)`), so they hold in Auto-All; at `can_use_tool` prompts deny auto-denies and allow auto-approves; Claude's own "always allow" suggestions are still sent too. Antigravity doesn't ask AgenticDeck, so rules don't apply there.
-- **Where:** `core/src/permissions/permission-rules.ts` (`evaluatePermission`, `toolTargets`, `suggestRuleForToolCall`, `sanitizePermissionRules`, `claudeDisallowedTools`), `agent/agent-loop.ts`, `providers/claude-code-runner.ts`, `SessionManager.resolveApproval` / `addPermissionRule`, DB column `workspaces.permission_rules_json` (`getPermissionRules` / `setPermissionRules`), routes `GET/PUT /api/workspaces/:id/permission-rules`, `web/src/components/PermissionRulesPanel.tsx` (inside `ChatSettingsModal`), approval card in `App.tsx`.
+- **Per backend:** local loop checks before the approval gate (`getPermissionRules`, read before each call, so a new rule applies mid-turn). Claude Code: deny rules also go to `--disallowedTools` (`Bash(prefix:*)`, `Read/Edit/Write(./path)`), so they hold in Auto-All; at `can_use_tool` prompts deny auto-denies and allow auto-approves; Claude's own "always allow" suggestions are still sent too. Antigravity doesn't ask AgenticDeck, so rules don't apply there. Codex (`codex app-server`): it asks before every command and edit, and `CodexApprovals` applies the rules before the mode, in `auto-all` too. An allowed command that fails in the sandbox is also allowed to run again without it. `codex exec` turns get no rules.
+- **Where:** `core/src/permissions/permission-rules.ts` (`evaluatePermission`, `toolTargets`, `suggestRuleForToolCall`, `sanitizePermissionRules`, `claudeDisallowedTools`), `agent/agent-loop.ts`, `providers/claude-code-runner.ts`, `SessionManager.resolveApproval` / `addPermissionRule`, DB column `workspaces.permission_rules_json` (`getPermissionRules` / `setPermissionRules`), routes `GET/PUT /api/workspaces/:id/permission-rules`, `web/src/components/PermissionRulesPanel.tsx` (inside `ChatSettingsModal`), approval card in `App.tsx`, `core/src/permissions/baseline-safety.ts` (built-in baseline deny rules, on by default in `evaluatePermission`, opt-in via `{ baselineSafety: true }` in `claudeDisallowedTools`).
 - **Depends on:**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - **Claude Code CLI backend**
+  - **Codex CLI backend**
   - **Hooks**
   - **Local-model agent loop**
   - **Per-chat settings**
@@ -502,11 +652,15 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Subagents**
   - **Tools available to local models** (arg names)
 - **Used by:**
+  - **Audit log & audit bundles**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
   - **Code diagnostics** (tool path and check command)
   - **Code review** (a review denies writes whatever the rules allow)
+  - **Codex CLI backend** (`CodexApprovals`)
   - **Git panel → Change folder** (rules are stored per workspace id, so they follow a moved folder)
   - **Hooks (local)** (deny rules run first)
   - **Import graph** (`code_impact` path)
+  - **Local-model agent loop** (`pathMatches`, `toWorkspaceRelative` reused by `path-rules.ts`)
   - **Subagents (local)** (rules and approvals apply to child calls)
 - **Tests:** `core/test/permission-rules.test.ts`, `daemon/test/permissions-and-mentions.test.ts`.
 
@@ -553,6 +707,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Used by:**
   - **Agent CLI updates**
   - **App self-update**
+  - **Phone remote (pairing)** (push alert event semantics)
 - **Tests:** `web/test/chat-nav.test.ts`, `daemon/test/session-status.test.ts`.
 
 ### Resizable sidebar
@@ -571,7 +726,17 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 ### New Chat button & default folder
 - Main button opens a chat in `<data>/default-workspace` (`POST /api/workspaces/default`). The side part opens a local folder (`AddWorkspaceModal`). `/clear` (**Slash commands**) opens a new chat in the current folder with the same settings.
 - **Used by:**
+  - **First-run onboarding card**
   - **Slash commands**
+
+### First-run onboarding card
+- **What:** Dismissible empty-state welcome card for new users that pairs folder selection (`Open a folder` / `Start in default workspace`) with cloud CLI detection/sign-in and one-click built-in engine install plus hardware-sized starter GGUF download (`STARTER_GGUF_CATALOG`, `recommendStarterModel`).
+- **Where:** `core/src/native/starter-models.ts`, route `GET /api/onboarding/status` (`daemon/src/server/app.ts`), `web/src/utils/onboarding.ts`, `web/src/components/OnboardingCard.tsx`, wired in `web/src/App.tsx` (CSS `.onboarding-*`).
+- **Depends on:**
+  - **Agent menu (top bar)** (`ProviderAuthModal` sign-in flow and backend switching)
+  - **Built-in engine** (`native.status`, `POST /api/native/engine/install`, `POST /api/native/hf/download`, `modelFit`, `MemoryBudget`, `recommendStarterModel`)
+  - **New Chat button & default folder** (`POST /api/workspaces/default`, `AddWorkspaceModal`)
+- **Tests:** `core/test/starter-models.test.ts`, `daemon/test/onboarding.test.ts`, `web/test/onboarding.test.ts`.
 
 ### Message actions (copy / edit / retry / delete)
 - **What:** Under prompts: copy, edit (resend from there), retry (resend unchanged from there, after an "Are you sure?" confirm), delete (whole turn). Under replies: copy (all text of the turn), retry, delete (reply only). Each code block in a reply has its own copy button (`CodeBlock`), which copies only that block, and a **New chat** button beside it: it opens a chat in the same folder with the same agent, local model, Claude/Antigravity model, effort, approval mode and MCP servers, and puts the block's text in that chat's composer draft (not sent). The button only shows inside the chat view (`CodeBlockActionsContext`, provided in `App.tsx`; `handleNewChatWithText`, settings from `web/src/utils/new-chat-from.ts`). **Run as chain** shows under a reply whose turn text holds two or more numbered job blocks (bold title + code block, `parseJobBlocks` in `web/src/utils/job-blocks.ts`); it opens the Run as chain dialog (see **Job chains**).
@@ -590,15 +755,17 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `daemon/test/message-actions.test.ts`, `web/test/new-chat-from.test.ts`, `web/test/job-blocks.test.ts`.
 
 ### Per-chat settings (⚙ next to the rename pencil)
-- System prompt preset or custom prompt, project-instructions toggle, `AGENTS.md`/`CLAUDE.md` editor, thinking mode, "Send full history to the agent after sync" (`chatSyncFullHistory`, default off = short recap; saved in a separate `PATCH` so it doesn't bump `updated_at`).
+- System prompt preset or custom prompt, project-instructions toggle, `AGENTS.md`/`CLAUDE.md` editor, thinking mode, "Send full history to the agent after sync" (`chatSyncFullHistory`, default off = short recap; saved in a separate `PATCH` so it doesn't bump `updated_at`), and `.localcode/memory.md` editor (`ProjectMemoryPanel.tsx`: view/edit/save/clear with 8,000-char / 200-line cap counters and pre-compaction auto-capture toggle `memoryAutoCapture`).
 - **Where:** `web/src/components/ChatSettingsModal.tsx`, `PATCH /api/sessions/:id`, `/api/workspaces/:id/instructions`.
 - **Permission rules:** the folder's allow / deny rules (`PermissionRulesPanel.tsx`); see **Permission rules**.
 - **Depends on:**
   - **Chat sync** (`chatSyncFullHistory` and the recap it switches)
+  - **Workspace Trust & security profile** (**Security & Sandbox** panel)
 - **Used by:**
   - **Chat sync** (full-history toggle lives here)
   - **Code diagnostics** (check command panel)
   - **Hooks (local)**
+  - **Isolated worktree chats** (mounts `WorktreeSetupPanel`)
   - **Permission rules** (panel lives here)
   - **Search by meaning**
   - **Skills (local)**
@@ -614,28 +781,31 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Built-in engine** (`NativeModelsPanel`)
   - **Chat sync** (`ChatSyncPanel`)
   - **Code diagnostics** (`LanguageServersPanel`)
+  - **Helper model (built-in engine)** (`HelperModelSetting`, draft fields `nativeHelperEnabled` and `nativeHelperModelId`)
   - **Local model runner**
   - **Phone remote (pairing)** (`RemotePanel`)
   - **Project rulesets** (`RulesetPresetsPanel`)
   - **Repo map** (`repoMapTokens`)
   - **Search by meaning** (`EmbeddingModelPanel`)
+  - **Shell output compression (rtk-oss)** (`RtkSetupPanel`)
   - **System prompt presets & project instructions**
   - **Voice input** (`VoicePanel`)
 - **Tests:** `web/test/settings-draft.test.ts`.
 
 ### System prompt presets & project instructions
-- **What:** Presets in Settings → Prompts & rulesets. Resolution: chat custom prompt → chat preset → global preset → built-in. Project files `LOCAL_CODE.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md` are appended (deduped) with an adaptive character budget based on the model's context window (15% of tokens × 3.8 chars/token, clamped 4k–48k; 18k default when unknown). When over budget, instructions are cut at markdown section boundaries (ignoring fenced code blocks) with a note naming omitted (and any partial) sections; `agent-loop.ts` emits `instructions_truncated` for a warning banner in `App.tsx`, and `ChatSettingsModal.tsx` warns when combined files exceed the default limit. The **Repo map** follows them in the same preamble.
-- **Where:** `core/src/context/system-prompts.ts` (`normalizePromptSettings`, `projectInstructionsMaxChars`, `buildProjectInstructions`, `loadProjectInstructionsDetailed`), `context-manager.ts`, `agent-loop.ts`, `daemon/src/server/app.ts` (`/api/workspaces/:id/instructions` also returns `truncation`), `web/src/components/ChatSettingsModal.tsx`, `web/src/App.tsx`.
+- **What:** Presets in Settings → Prompts & rulesets resolve from chat custom prompt → chat preset → global preset → built-in, appending deduped `LOCAL_CODE.md`, `AGENTS.md`, `CLAUDE.md`, and `.claude/CLAUDE.md` within an adaptive budget (15% of context × 3.8 chars/token, clamped 4k–48k, 18k default) cut at section boundaries with `instructions_truncated` warnings. Path-scoped rules (`.localcode/rules/*.md` and `.claude/rules/*.md` with YAML frontmatter `paths:` globs) are discovered by `core/src/context/path-rules.ts` and appended lazily once per turn to matching `read_file`/`write_file`/`edit_file` tool results (capped per rule and per turn) instead of bloating the global preamble.
+- **Where:** `core/src/context/system-prompts.ts` (`normalizePromptSettings`, `projectInstructionsMaxChars`, `buildProjectInstructions`, `loadProjectInstructionsDetailed`), `core/src/context/path-rules.ts`, `context-manager.ts`, `agent-loop.ts`, `daemon/src/server/app.ts` (`/api/workspaces/:id/instructions` also returns `truncation`), `web/src/components/ChatSettingsModal.tsx`, `web/src/App.tsx`.
 - **Depends on:**
   - **Skills (local)** (preamble list)
 - **Used by:**
+  - **First-run onboarding card**
   - **Settings dialog**
   - **Skills (local)**
-- **Tests:** `core/test/project-instructions.test.ts`, `daemon/test/system-prompts.test.ts`.
+- **Tests:** `core/test/project-instructions.test.ts`, `core/test/path-rules.test.ts`, `daemon/test/system-prompts.test.ts`.
 
 ### Project rulesets (Settings box + top-bar ⋯ menu Ruleset picker)
-- **What:** Named rulesets (the agent rules repos are set up with, including smallest-complete-change guidance in "Doing a change") in Settings → Prompts & rulesets, wired to the deterministic managed ruleset engine in `core` for the unedited built-in **AgenticDeck** ruleset (`NEW_PROJECT_STARTER_PROMPT`, whose rules are generated from `BUILTIN_RULESET_SECTIONS`). Daemon endpoints `POST /api/workspaces/:id/ruleset/plan` and `/apply` compute per-file unified diffs, run the real managed-repo health check (`ruleset-health.ts`: managed blocks matching hashes, `CLAUDE.md` importing `@AGENTS.md`, valid `.claude/settings.json` limits/deny rules, `GLOSSARY.md` present, work branch + `origin` remote existing, and combined instruction chars within the default 18k local-model limit), detect empty repos and duplicated hand-written rules outside managed blocks (for active sections), verify file snapshots, block applies while a turn runs in that folder, and support per-block `keep`/`replace` choices for locally edited blocks. The top-bar menu drives its amber dot from failures, fixable warnings, or pending sync/conflicts for managed repos, shows pass/warn/fail checks (with detail text inline on non-passing rows) and a **Fix** button where the engine can repair them, offers **Set up / update rules…** (`RulesetSetupModal`), direct chat-free sync in **Sync all repos…**, a one-time cleanup prompt for older repos with duplicated hand-written rules, and an architecture-planning prompt (`ARCHITECTURE_PLANNING_PROMPT`) after setup in a new repo; custom rulesets (and edited built-ins) keep the two-phase prompt sync and `<!-- localcode-ruleset: <id>@<hash> -->` header marker.
-- **Where:** `core/src/context/ruleset-sections.ts` (`BUILTIN_RULESET_SECTIONS`, `normalizeRepoRulesetConfig`, `renderStarterPromptRules`, `renderBranchWorkflowBody`), `core/src/context/ruleset-blocks.ts` (`parseManagedBlocks`, `renderManagedBlock`, `planAgentsMd`, `planClaudeMd`, `planClaudeSettings`, `planGlossaryMd`, `detectLegacyDuplicateRules`, `parseLegacyRulesetMarker`), `core/src/context/ruleset-engine.ts` (`planRulesetSync`, `applyRulesetSync`, `readRepoRulesetConfig`, `isManagedBuiltinRuleset`), `core/src/context/ruleset-health.ts` (`evaluateRepoRulesetHealth`, `computeRepoRulesetHealth`, `countProjectInstructionChars`), `core/src/context/rulesets.ts` (`normalizeRulesetSettings`, called in `database.ts` `getSettings`), `daemon/src/runtime/ruleset-sync.ts` (`buildRulesetPlanResponse`, `applyRulesetForWorkspace`, `buildSimpleUnifiedDiff`, `isEmptyRepoForRuleset`), `daemon/src/server/app.ts` (`POST /api/workspaces/:id/ruleset/plan`, `/apply`), `web/src/utils/rulesets.ts` (`listRulesets`, `rulesetsToStore`, `rulesetForWorkspace`, `isManagedRuleset`, `rulesetSyncStatus`, `buildRulesetSyncPrompt`, `buildLegacyRulesCleanupPrompt`), `web/src/utils/ruleset-setup.ts` (`rulesetStatusFromHealth`, `summarizeManagedPlanStatus`), `web/src/components/RulesetSetupModal.tsx`, `web/src/components/RulesetPresetsPanel.tsx` (used in `SettingsModal.tsx`), `web/src/utils/ruleset-sync-all.ts` and `web/src/components/RulesetSyncAllModal.tsx` (sync all repos), `web/src/components/RulesetPicker.tsx` (`RulesetMenuSection`, rendered inside `TopbarMoreMenu.tsx` in `App.tsx`; `handlePickRuleset`, `insertIntoComposer`), `web/src/starter-prompts.ts` (`NEW_PROJECT_STARTER_PROMPT`, `ARCHITECTURE_PLANNING_PROMPT`), CSS `.ruleset-*`, `.more-menu-*`. Settings keys `rulesetPresets`, `defaultRulesetPresetId`, `workspaceRulesetIds` (workspace id → ruleset id).
+- **What:** Named rulesets in Settings → Prompts & rulesets wired to the deterministic managed ruleset engine in `core` for the unedited built-in **AgenticDeck** ruleset (`NEW_PROJECT_STARTER_PROMPT`, generated from `BUILTIN_RULESET_SECTIONS`), whose `saving-quota-and-context` section includes concise-reply guidance (brief prose, no filler/restating, verbatim code/paths/errors/safety warnings; new hash appended to `SHIPPED_BUILTIN_HASHES` in `web/src/utils/rulesets.ts`). Optional sections (`local-builds`, `releases`, `visual-style`) are switched per repo in `.localcode/ruleset.json` (`enabledSections`) or the setup dialog's checkboxes. Daemon endpoints `POST /api/workspaces/:id/ruleset/plan` and `/apply` compute diffs, run `ruleset-health.ts` checks, detect empty repos and duplicated legacy rules, block applies while a turn runs, and support per-block `keep`/`replace` choices; custom rulesets keep the two-phase prompt sync and `<!-- localcode-ruleset: <id>@<hash> -->` header marker.
+- **Where:** `core/src/context/ruleset-sections.ts` (`BUILTIN_RULESET_SECTIONS`, `normalizeRepoRulesetConfig`, `renderStarterPromptRules`, `renderBranchWorkflowBody`), `core/src/context/ruleset-blocks.ts` (`parseManagedBlocks`, `renderManagedBlock`, `planAgentsMd`, `planClaudeMd`, `planClaudeSettings`, `planGlossaryMd`, `detectLegacyDuplicateRules`, `parseLegacyRulesetMarker`), `core/src/context/ruleset-engine.ts` (`planRulesetSync`, `applyRulesetSync`, `readRepoRulesetConfig`, `isManagedBuiltinRuleset`), `core/src/context/ruleset-health.ts` (`evaluateRepoRulesetHealth`, `computeRepoRulesetHealth`, `countProjectInstructionChars`, including `glossary-hygiene` and `glossary-notes` checks), `core/src/context/glossary-hygiene.ts` (`extractGlossaryEntries`, `renderGlossaryIndex`, `applyGlossaryIndex`, `validateGlossaryHygiene`, `findLeftoverGlossaryNotes`), `scripts/check-hygiene.mjs` (`pnpm run check:hygiene`, supports `--write-index`), `core/src/context/rulesets.ts` (`normalizeRulesetSettings`, called in `database.ts` `getSettings`), `daemon/src/runtime/ruleset-sync.ts` (`buildRulesetPlanResponse`, `applyRulesetForWorkspace`, `buildSimpleUnifiedDiff`, `isEmptyRepoForRuleset`), `daemon/src/server/app.ts` (`POST /api/workspaces/:id/ruleset/plan`, `/apply`), `web/src/utils/rulesets.ts` (`listRulesets`, `rulesetsToStore`, `rulesetForWorkspace`, `isManagedRuleset`, `rulesetSyncStatus`, `buildRulesetSyncPrompt`, `buildLegacyRulesCleanupPrompt`), `web/src/utils/ruleset-setup.ts` (`rulesetStatusFromHealth`, `summarizeManagedPlanStatus`), `web/src/components/RulesetSetupModal.tsx`, `web/src/components/RulesetPresetsPanel.tsx` (used in `SettingsModal.tsx`), `web/src/utils/ruleset-sync-all.ts` and `web/src/components/RulesetSyncAllModal.tsx` (sync all repos), `web/src/components/RulesetPicker.tsx` (`RulesetMenuSection`, rendered inside `TopbarMoreMenu.tsx` in `App.tsx`; `handlePickRuleset`, `insertIntoComposer`), `web/src/starter-prompts.ts` (`NEW_PROJECT_STARTER_PROMPT`, `ARCHITECTURE_PLANNING_PROMPT`), CSS `.ruleset-*`, `.more-menu-*`. Settings keys `rulesetPresets`, `defaultRulesetPresetId`, `workspaceRulesetIds` (workspace id → ruleset id).
 - **Depends on:**
   - `GET /api/workspaces/:id/instructions` (reads `AGENTS.md` for custom rulesets)
   - `GET/PUT /api/settings`
@@ -648,14 +818,24 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Composer** (empty-chat setup card; `NEW_PROJECT_STARTER_PROMPT` renders its rules from `BUILTIN_RULESET_SECTIONS`)
   - **Git panel → Change folder** (`workspaceRulesetIds` is keyed by workspace id, so it follows a moved folder)
   - **Settings dialog**
-- **Tests:** `core/test/ruleset-duplicates.test.ts`, `core/test/ruleset-engine.test.ts`, `core/test/ruleset-health.test.ts`, `daemon/test/ruleset-sync.test.ts`, `daemon/test/rulesets.test.ts`, `web/test/ruleset-setup.test.ts`, `web/test/ruleset-sync-all.test.ts`, `web/test/rulesets.test.ts`.
+- **Tests:** `core/test/glossary-hygiene.test.ts`, `core/test/ruleset-duplicates.test.ts`, `core/test/ruleset-engine.test.ts`, `core/test/ruleset-health.test.ts`, `daemon/test/ruleset-sync.test.ts`, `daemon/test/rulesets.test.ts`, `web/test/ruleset-setup.test.ts`, `web/test/ruleset-sync-all.test.ts`, `web/test/rulesets.test.ts`.
 
 ### Thinking control
 - `Session.thinkingMode`: `default | none | low | medium | high | xhigh | max`. LM Studio: `reasoning_effort` (`none` disables). Built-in engine: also `enable_thinking=false`. Claude: `--effort` (Off → low; `xhigh`/`max` passed through). Antigravity and local models: `xhigh`/`max` are capped to `high` (`cappedEffort` in `session-manager.ts`); Antigravity models also carry the effort in their id (e.g. `-high`).
 - **Where:** per-chat settings, plus the **Effort** select next to the model picker for Claude Code chats (`App.tsx`, `#claude-effort-select`), and the `/effort` command (**Slash commands**).
 - **Tests:** `daemon/test/thinking-usage-errors.test.ts`.
 - **Used by:**
+  - **First-run onboarding card**
   - **Slash commands**
+
+### First-run onboarding card
+- **What:** Dismissible empty-state welcome card for new users that pairs folder selection (`Open a folder` / `Start in default workspace`) with cloud CLI detection/sign-in and one-click built-in engine install plus hardware-sized starter GGUF download (`STARTER_GGUF_CATALOG`, `recommendStarterModel`).
+- **Where:** `core/src/native/starter-models.ts`, route `GET /api/onboarding/status` (`daemon/src/server/app.ts`), `web/src/utils/onboarding.ts`, `web/src/components/OnboardingCard.tsx`, wired in `web/src/App.tsx` (CSS `.onboarding-*`).
+- **Depends on:**
+  - **Agent menu (top bar)** (`ProviderAuthModal` sign-in flow and backend switching)
+  - **Built-in engine** (`native.status`, `POST /api/native/engine/install`, `POST /api/native/hf/download`, `modelFit`, `MemoryBudget`, `recommendStarterModel`)
+  - **New Chat button & default folder** (`POST /api/workspaces/default`, `AddWorkspaceModal`)
+- **Tests:** `core/test/starter-models.test.ts`, `daemon/test/onboarding.test.ts`, `web/test/onboarding.test.ts`.
 
 ### Model pickers
 - Local: chat model select (`App.tsx`, `#model-select`); with the built-in engine, picking a model starts loading it; with the OpenAI-compatible runner it lists the endpoint's `/v1/models`. CLI: `CliModelPicker.tsx` (`#cli-model-select`) with `/api/providers/:provider/models` (exposes `refreshRef` for **Agent menu (top bar)**'s unified Refresh action to force `?refresh=1`; the picker also re-asks hourly). Every cloud backend's list comes from `MODEL_SOURCES` + `listProviderModels` (`core/src/providers/cli-models.ts`): checked at most once a day, cached in memory and `<data>/cache/models-<backend>.json`, last good or built-in list on failure, dropped after sign-in/out in the app (`cli-auth-manager.ts`). Claude Code has no list command, so it reads the pinned IDs from Anthropic's public models page (`CLAUDE_MODELS_URL`) and merges them with `CLAUDE_CODE_MODELS`. The family aliases (`fable`, `opus`, `sonnet`, `haiku`) are stored as such, but `resolveClaudeModel` turns them into the newest listed ID when a turn or side question starts, because the CLI resolves them to what was newest at its own release; the picker shows the version ("Opus (latest: 5.6)", `describeClaudeModels`). The alias goes through unchanged when an `ANTHROPIC_DEFAULT_<FAMILY>_MODEL`, `ANTHROPIC_BASE_URL` or `CLAUDE_CODE_USE_*` provider setting (environment or Claude Code settings files) redirects it; Antigravity runs `agy models` and enriches each entry with live capability `tier` (`high` / `medium` / `low`) and `preferred` default flags parsed from `ANTIGRAVITY_MODELS_URL` (`https://antigravity.google/docs/models.md`, `parseAntigravityModelTiers` / `applyAntigravityModelTiers`, falling back gracefully offline so `model-matching.ts` stays accurate across new releases); Codex runs `codex debug models` (see **Codex CLI backend**). Tests: `core/test/cli-models.test.ts`, `daemon/test/models-and-rename.test.ts`, `web/test/model-matching.test.ts`. "Default model" passes no `--model`, so the CLI uses its own default (for Claude Code: the account's default from `/model`). The `/model` command (**Slash commands**) switches or focuses these pickers (`#model-select`, `#cli-model-select`).
@@ -684,6 +864,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Continue in terminal**
   - **Job chains** (copy of `isQuotaError` decides the `usage_limit` pause; keep in sync)
   - **Media rig** (`handover` scene and the hero video)
+  - **Plan first** (optional agent/model/effort handoff on **Approve plan**)
   - **Turn outcomes & failed turns**
 - **Tests:** `daemon/test/handover.test.ts`, `web/test/handover.test.ts`, `daemon/test/chat-sync.test.ts`.
 
@@ -719,14 +900,31 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - `SessionManager.emit`
   - **Subagents (local)** (child calls are added to the turn)
 - **Used by:**
+  - **Audit log & audit bundles**
   - **Built-in engine** (Compare speed reads `timings`)
   - **Composer** (`ChatContextMeter` pill in `.composer-footer-right`)
   - **Subagents (local)**
 - **Tests:** `core/test/local-speed.test.ts`, `core/test/turn-usage.test.ts`, `daemon/test/activity-and-usage.test.ts`, `web/test/turn-usage.test.ts`.
 
+### Audit log & audit bundles
+- **What:** Append-only local record of agent turns, tool calls, approval decisions, chain verify gates and pauses, and AgenticDeck's commits, with secrets redacted. **Export audit bundle** downloads JSON with a SHA-256 manifest; **Copy audit summary** gives PR-ready Markdown.
+- **Where:** `daemon/src/runtime/audit-log.ts` (redaction, Markdown, `buildAuditBundle`, `verifyAuditBundleSha256`), `daemon/src/runtime/audit-recorder.ts` (`AuditRecorder`, fed by `SessionManager.emit`), `JobChainRunner` (`verify_gate`, merge `git_commit`, `chain_pause` / `chain_done`), table `audit_events` in `daemon/src/db/database.ts` (triggers refuse UPDATE / DELETE; rows outlive deleted chats), `daemon/src/server/audit-routes.ts` (`GET /api/audit/events`, `GET /api/audit/export`), `web/src/utils/audit-export.ts`. Types duplicated in `web/src/types.ts`.
+- **Contract:** `manifest.sha256` = SHA-256 of `JSON.stringify({ version, scope, events, summaryMarkdown })`, `scope` being `manifest.scope`. `ruleOutcome` is what the workspace's rules say about a call, not proof the agent's CLI enforced it.
+- **Depends on:**
+  - **Always push (auto commit & push on a work branch)** (turn-end commits, merged files)
+  - **Job chains** (`chainIdForSession`, verify gates, merges)
+  - **Per-turn tokens & cost** (`turn_usage`)
+  - **Permission rules (per-folder allow / deny)** (`evaluatePermission`, `toolTargets`)
+  - **Turn outcomes & failed turns** (`redactSecrets`, final turn events)
+- **Used by:**
+  - **Headless chain runner (`local_code run-chain`)**
+  - **Job chains** (records; panel export; Pull Request body)
+  - **Top bar overflow menu** (export actions)
+- **Tests:** `daemon/test/audit-log.test.ts`.
+
 ### Activity board
 - **What:** the sidebar row next to New Chat has **Activity** (`#btn-activity-board`, pulse icon), **Dashboard** (`#btn-dashboard`) and a ⋯ menu (`#btn-sidebar-more`, holds **Import & resume CLI chats**, see **CLI history import**); the icon buttons wrap under New Chat on a narrow sidebar. Activity and Dashboard open the same window on their own tab, and switching tabs keeps it open. The Activity button shows a badge with the number of running chats (amber when one waits for approval).
-  - **Activity tab** (summary, actionable): four cards (active now; planned work still to start and blocked; estimated finish as time from now and clock time, with confidence; quota outlook = highest used plan window per agent, current values only); **Needs attention** (chats waiting for approval, then paused or pausing job chains, then other blocked work; work blocked behind a listed chain or chat is counted on its card) with **Open chat**, **Pause chain** / **Resume chain**, **Auto-resume** and **Agent fallback**; **Running chats** across workspaces: title, workspace, agent, branch, plan progress (`3/5 steps`, when the chat has a plan), chain title and `job 2/4`, state ("Running" / "Waiting for approval: <tool>") and elapsed time. Waiting chats come first; clicking a row opens that chat.
+  - **Activity tab** (summary, actionable): four cards (active now; planned work still to start and blocked; estimated finish as time from now and clock time, with confidence; quota outlook = highest 5-hour and weekly plan windows per agent with compact reset countdowns like `95% / 3d`, current values only); **Needs attention** (chats waiting for approval, then paused or pausing job chains, then other blocked work; work blocked behind a listed chain or chat is counted on its card) with **Open chat**, **Pause chain** / **Resume chain**, **Auto-resume** and **Agent fallback**; **Running chats** across workspaces: title, workspace, agent, branch, plan progress (`3/5 steps`, when the chat has a plan), chain title and `job 2/4`, state ("Running" / "Waiting for approval: <tool>") and elapsed time. Waiting chats come first; clicking a row opens that chat.
   - **Dashboard tab** (full report): planned work grouped **By workspace** (and chain / queued messages / schedules / chats) or **By agent**, including queued turns and schedules due in 24 h, each with its time left, start / end and basis ("based on 24 past runs" / "rough estimate"), blocked work with its reason; a timeline with one lane per workspace (parallel work stacks in sub-rows), a "now" line, running (solid) and planned (dashed) blocks, replaced by a list on phones; quota per agent (current % per window, headroom, reset countdown, planned and blocked jobs; local models show "No quota"). Loading, empty and error states. Both tabs also show the predicted quota use (see **Quota run-out prediction**).
   - **Schedules tab**: hosts `SchedulesPanel` (create, edit, enable, run now, delete schedules).
   - Both Activity and Dashboard tabs refresh on `session_status` and job chain updates, with a 30 s safety poll, only while the window is open. Antigravity quotas are asked for only when the window opens and on the Dashboard's Refresh button, never with `refresh=1`, so the daemon's 60 s cache decides whether `agy usage` runs.
@@ -782,6 +980,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **What:** Single ⋯ menu always at the right end of the top bar (`#btn-topbar-more`), holding uniform icon + label rows for **Ruleset** (inline picker and sync actions), **MCP servers** (connected/total count), **Dev server** (toggles the preview drawer) and **Continue in terminal**. Shows the amber ruleset warning dot on the closed ⋯ button when the repo needs sync. Top-bar controls that don't fit on narrow windows (right-most first) move into the top of this same menu (no horizontal scrollbar, never a second "more" button) and move back when there is room. On phones the toolbar gets its own line.
 - **Where:** `web/src/components/OverflowToolbar.tsx` (each child has its own DOM node, moved between row and menu so it keeps its state), `web/src/components/TopbarMoreMenu.tsx`, `web/src/utils/topbar-more.ts` (`countFitting`, `rulesetNeedsSync`, `formatMcpConnectionCount`, `mcpStatusTone`, `moreMenuButtonLabel`), `web/src/components/RulesetPicker.tsx` (`RulesetMenuSection`), used in the `App.tsx` header. Buttons with `data-closes-menu` close the menu. CSS `.toolbar-*`, `.more-menu-*`, `.topbar-controls`.
 - **Depends on:**
+  - **Audit log & audit bundles**
   - children having the same natural width in the row and the menu (`.toolbar-item`)
 - **Used by:**
   - **Agent menu (top bar)** (first item in the toolbar)
@@ -808,6 +1007,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Top bar overflow menu**
 - **Tests:** `web/test/agent-menu.test.ts`.
 - **Used by:**
+  - **First-run onboarding card**
   - **Settings dialog**
 
 ### Chat scrolling
@@ -818,9 +1018,9 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Slash commands (`/btw`, `/mcp`, `/model`, `/effort`, `/compact`, `/clear`, `/undo`)
 - **What:** Typing `/` in the composer opens a menu (↑/↓, Tab or Enter to pick, Esc to hide) of the commands AgenticDeck runs itself; they never reach the agent. Below them come the saved prompts and, tagged with the agent's name, the selected CLI agent's own skills and custom commands (`listAgentCommands`: Claude Code reads `.claude/skills` and `.claude/commands` in the project and home folder plus account-synced skills; Antigravity reads `.agents/skills` and its variants, `~/.gemini/config/skills` and its built-in skills; nothing for Codex and local models; plugins and the CLIs' interactive built-ins are not listed). On a name clash AgenticDeck wins, then saved prompts. Any other `/command` is sent as text. The CLIs only expand a command at the very start of a prompt and take everything after it as arguments, so when history or a handover note comes first, `agentCommandNote` adds a line right before the command telling the agent to run it. `/compact` is handled only for local-model chats; Claude Code and Antigravity get it as text (their own command). Only `/btw` and `/mcp` run while a turn is in progress.
-- **Commands:** `/btw <question>` side answer card (closable, not stored, not sent to the CLI session); `/mcp` opens the MCP panel; `/model [name]` switches the chat's model (local: exact or unique partial id; CLI: passed as `--model`, `default` = CLI default) or opens the picker; `/effort [default|off|low|medium|high|xhigh|max]` sets `thinkingMode`; `/compact` summarizes older local messages now; `/clear` opens a new chat in the same folder with the same settings (`handleNewChatWithText`); `/undo` restores the newest checkpoint after a confirm.
+- **Commands:** `/btw <question>` side answer card (closable, collapsible, scrollable stack above the composer so multiple answers never hide the input box, not stored, not sent to the CLI session); `/mcp` opens the MCP panel; `/model [name]` switches the chat's model (local: exact or unique partial id; CLI: passed as `--model`, `default` = CLI default) or opens the picker; `/effort [default|off|low|medium|high|xhigh|max]` sets `thinkingMode`; `/compact` summarizes older local messages now; `/clear` opens a new chat in the same folder with the same settings (`handleNewChatWithText`); `/undo` restores the newest checkpoint after a confirm.
 - **`/btw` per backend:** Claude Code runs `claude -p --resume <id> --fork-session --no-session-persistence --tools "" --strict-mcp-config --disable-slash-commands --output-format json` (no session yet: transcript instead). Antigravity (`agy` has no fork flag) gets the recent transcript in a fresh `agy -p` call, which `agy` does save as its own conversation. Local models: one completion with the transcript, no tools; on the built-in engine it refuses while a local turn runs (one request at a time).
-- **Where:** `core/src/prompts/agent-commands.ts` (`listAgentCommands`, `agentCommandNote`, used by `withCliHistory`), route `GET /api/workspaces/:id/agent-commands?backend=`; `web/src/utils/slash-commands.ts` (registry, `agentCommandEntries`, `parseSlashCommand`, `slashSuggestions`, `parseEffortArg`), `web/src/components/SlashCommandUi.tsx` (`SlashMenu`, `BtwCard`), `runSlashCommand` / `askBtw` in `App.tsx`; `core/src/providers/side-question.ts`; `SessionManager.askSideQuestion` / `compactNow`; routes `POST /api/sessions/:id/btw`, `POST /api/sessions/:id/compact`, `GET /api/sessions/:id/cli-mcp`, `POST /api/sessions/:id/cli-terminal`.
+- **Where:** `core/src/prompts/agent-commands.ts` (`listAgentCommands`, `agentCommandNote`, used by `withCliHistory`), route `GET /api/workspaces/:id/agent-commands?backend=`; `web/src/utils/slash-commands.ts` (registry, `agentCommandEntries`, `parseSlashCommand`, `slashSuggestions`, `parseEffortArg`), `web/src/components/SlashCommandUi.tsx` (`SlashMenu`, `BtwStack`, `BtwCard`, `syncBtwCollapsed`), `runSlashCommand` / `askBtw` in `App.tsx`; `core/src/providers/side-question.ts`; `SessionManager.askSideQuestion` / `compactNow`; routes `POST /api/sessions/:id/btw`, `POST /api/sessions/:id/compact`, `GET /api/sessions/:id/cli-mcp`, `POST /api/sessions/:id/cli-terminal`.
 - **Depends on:**
   - `AgentCommand` (duplicated in core and web types)
   - **Antigravity CLI backend**
@@ -829,6 +1029,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Codex CLI backend**
   - `collectPromptFiles` (**Saved prompts**)
   - **Composer**
+  - **Helper model (built-in engine)** (`/btw` in a local-model chat works during a turn with it, and leaves the main model's KV slot alone)
   - **In-app dialogs** (`/undo`)
   - **Local model runner: built-in engine, LM Studio or OpenAI-compatible endpoint**
   - **Local-model agent loop** (`compactHistory`, LLM client)
@@ -885,7 +1086,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Live plan checklist (above the composer)
 - **What:** read-only, collapsible checklist (pending / in progress / done / blocked) pinned above the composer, updated live during a turn and saved with the chat.
-- **Where:** `core/src/agent/plan-sources.ts` (turns each backend's plan calls into `PlanItem[]`), `tools/plan-git-tools.ts` (`update_plan`), the two CLI runners, `SessionManager.startTurn` (`onPlanPersist` → `db.updateSession({ plan })`, column `plan_json`), `web/src/components/PlanPanel.tsx`; collapsed state in `localStorage` (`local_code.planCollapsed`).
+- **Where:** `core/src/agent/plan-sources.ts` (turns each backend's plan calls into `PlanItem[]`), `formatCurrentPlanBlock` in `core/src/context/context-manager.ts` (shared with `tools/plan-git-tools.ts` so `update_plan` returns the formatted `[Current Plan]` checklist in its own tool result, keeping step 1's user-message reminder in `storedMessagesToLLM` untouched for mid-turn KV-cache reuse), the two CLI runners, `SessionManager.startTurn` (`onPlanPersist` → `db.updateSession({ plan })`, column `plan_json`), `web/src/components/PlanPanel.tsx`; collapsed state in `localStorage` (`local_code.planCollapsed`).
 - **Event:** one shared daemon event, `plan_updated` (`{ sessionId, turnId, plan }`), from every backend; the chat's saved `Session.plan` is loaded on open.
 - **Sources:** local loop `update_plan`; Claude Code `TodoWrite` (whole list) or `TaskCreate` / `TaskUpdate` (per item, id from the "Task #N" result); Antigravity `update_steps` (whole list, `done` → completed). Claude Code 2.1.x print mode didn't expose any to-do tool when checked, so Claude chats only show a plan when the CLI offers one.
 - **Depends on:**
@@ -900,13 +1101,14 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Composer** (rendered above the box)
   - **Media rig** (`chat` and `phone` scenes)
   - the CLI TUI (`cli/src/tui.tsx` also reads `plan_updated`)
-- **Tests:** `core/test/plan-sources.test.ts`.
+- **Tests:** `core/test/plan-sources.test.ts`, `core/test/observation-masking.test.ts`.
 
 ### Plan first (per-chat switch in the composer)
-- **What:** while the switch is on, every turn of the chat runs read-only (the same `startTurn` `readOnly` mechanism as **Code review**) with a model-only note: restate the goal, ask up to 5 clarifying questions with default answers, propose a plan with scope, risks and "done" checks, write no code. **Approve plan** (above the composer, once a plan turn has completed) turns the switch off and starts a normal turn that implements the plan and reports each "done" check. The daemon decides, so queued messages, retries, schedules, the phone remote and review "Fix these" turns in that chat obey it too; code review turns keep their own note. Approval modes are unchanged.
+- **What:** While the switch is on, every turn runs read-only (`startTurn` `readOnly`, shared with **Code review**) with a model-only note to clarify, propose a plan, and write no code. **Approve plan** (above the composer) turns the switch off and starts the implementation turn, with an optional **Run with…** chooser to switch agent, model, or effort (reusing **Agent handover** when switching agents; unchanged keeps single-click approval identical).
 - **Guarantees per agent:** all: no checkpoint (no Undo), no git pull, commit or push, no part in **Turn file tracking**; `@` mentions still resolve. Local: only `read` tools, no MCP, no hooks. Claude Code: write and shell tools disallowed, `--strict-mcp-config`, prompts denied, but the user's own Claude Code hooks and allow rules still apply. Codex: `-s read-only`, MCP servers named in `CODEX_HOME/config.toml` off; servers defined elsewhere are not, and Windows may use the `unelevated` sandbox. Antigravity (weakest): `agy --mode plan --sandbox`, its MCP servers stay on. The bar states the weaker ones.
-- **Where:** `daemon/src/runtime/plan-first.ts` (note, approval message), `SessionManager` (`launchTurn`, `setPlanFirst`, `approvePlan`), columns `plan_first` / `plan_proposed` (per computer: not synced, don't change `updated_at`), `PATCH /api/sessions/:id` (`planFirst`), `POST /api/sessions/:id/plan/approve`, event `plan_first_changed` (sent to every window), `web/src/components/PlanFirstControls.tsx`, `web/src/utils/plan-first.ts` (guarantee texts). Types duplicated in `web/src/types.ts`.
+- **Where:** `daemon/src/runtime/plan-first.ts` (note, approval message), `SessionManager` (`launchTurn`, `setPlanFirst`, `approvePlan` accepting optional `{ backend, modelId, effort }`), columns `plan_first` / `plan_proposed` (per computer: not synced, don't change `updated_at`), `PATCH /api/sessions/:id` (`planFirst`), `POST /api/sessions/:id/plan/approve` (passes optional overrides and returns the updated `session`), event `plan_first_changed` (sent to every window), `web/src/components/PlanFirstControls.tsx` (`PlanFirstBar` with `PlanApproveOverride`), `web/src/utils/plan-first.ts` (guarantee texts). Types duplicated in `web/src/types.ts`.
 - **Depends on:**
+  - **Agent handover** (cross-agent implementation handoff on **Approve plan**)
   - **Always push** (plan turns skip pull, commit and push)
   - **Antigravity CLI backend**
   - **Checkpoints / Undo turn**
@@ -919,7 +1121,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Used by:**
   - **Composer**
   - **Forecast**
-- **Tests:** `daemon/test/plan-first.test.ts`, `web/test/plan-first.test.ts`.
+- **Tests:** `daemon/test/plan-first.test.ts`, `daemon/test/plan-approve-handover.test.ts`, `web/test/plan-first.test.ts`.
 
 ### In-app dialogs (confirm / prompt)
 - **What:** `confirmDialog` / `promptDialog` replace `window.confirm` / `window.prompt`, one at a time and above every other window. Never use the native ones: on Windows, Electron can leave every text box (the composer too) without keyboard input after a native dialog closes, and it has no `window.prompt`. On close, focus returns to where it was, else to the composer. As a safety net, `desktop/src/main.ts` also gives the page keyboard focus whenever the window gets focus.
@@ -992,19 +1194,23 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 ---
 
 ### Job chains (job prompts run sequentially or in parallel worktrees, each in a new chat)
-- **What:** A chain is a workspace plus ordered jobs (title, prompt, `dependsOn` job IDs, agent, local / Claude / Antigravity model, effort, approval mode, MCP servers); defaults are copied from the source chat (`jobSettingsFrom`, same rules as the **New chat** button in `new-chat-from.ts`, except `approvalMode` defaults to `auto-all`). The daemon starts each job in a new chat named after its title and sends the prompt with a footer for the model only (`jobFooter`, through `startTurn(…, { modelNote })`; the stored message stays as typed): finish, commit/push per `AGENTS.md` (or commit on the temporary worktree branch without switching/pushing when running in parallel), skip the local build unless it's the last job, end with `JOB DONE` or `JOB BLOCKED: <reason>`. The next job starts only when the turn completed, the turn-end push didn't report `error`, and the reply's last line is `JOB DONE` (`parseJobMarker`). Otherwise the chain pauses with a reason: `blocked`, `error`, `stopped`, `step_limit`, `push_conflict`, `merge_conflict`, `usage_limit`, `missing_marker` (or `user` from the API). **Parallel execution (`allowParallel`, `maxParallel` 1..6, default 3):** when enabled, ready jobs whose `dependsOn` prerequisites are all `done`/`skipped` run concurrently (up to `maxParallel`) in temporary **Isolated worktree chats** (`agenticdeck-chain/<chain>-<job>` via `ChainHost.createJobWorktree`); when each finishes, `ChainHost.mergeJobWorktree` commits any dirty files in the worktree, merges the branch back into the main checkout (cleaning up the worktree and branch, and pushing if **Always push** is on). **Merge conflicts:** the merge is aborted (the main checkout stays clean, the git lock is released) and the worktree kept; the job goes back to `pending` and its own chat gets a new turn in the worktree with `conflictPrompt` (conflicting files, the main checkout's local branch: merge it in, keep both sides' intent, rerun affected tests, commit, don't push / switch branches / discard a side, end with the markers). After `JOB DONE` the merge is retried; `mergeJobWorktree(…, { conflictFiles })` first refuses an unfinished merge, unmerged files or conflict markers left in those files (`job-worktree-merge.ts`). At most `MAX_MERGE_ATTEMPTS` (2) automatic tries per job (`mergeAttempts`, stored with the job; the current conflict in `mergeConflict`), then the chain pauses with `merge_conflict`; `JOB BLOCKED` during a resolution also pauses with `merge_conflict`. Other running jobs continue, dependents wait until the merge succeeds. Pause, cancel, usage limits, agent fallback and restarts work as for any job turn: a continued resolution gets `conflictPrompt` again without using a try. Resume of a `merge_conflict` job resolves again with fresh tries (also for chains stored without `mergeConflict`); if the branch is already in the main checkout (`ChainHost.isJobBranchMerged`: merged by hand, or the branch is gone) the job becomes `done` without a turn, even when its worktree is gone. The chain UI shows "resolving merge conflict" meanwhile (`isResolvingConflict`, `jobStatusLabel`, pill title). Push conflicts are not resolved this way (if the merge already succeeded and removed the worktree before the push failed, `worktreePath` is cleared and `commitSha` kept so resuming never targets the deleted folder). When resuming a job whose worktree folder disappeared on disk, `startJob` recreates it from its branch (pruning stale git worktree records first) if unmerged commits remain or isolation is needed, or clears `worktreePath` (detaching folder-bound CLI session IDs) and continues in the main checkout. Worktrees are used only when the workspace has **Always push** on (otherwise nothing commits a job's changes): without it ready jobs run one at a time in the main checkout in dependency order, and a paused job pauses the chain. Dependencies come from the title notes (`parseJobBlocks`): ranges are expanded, "the previous job" is the one before, and a note that can't be read, or a missing note in a list that has notes, waits for all earlier jobs. If only one job is ready and the main checkout is free (or the folder is not a git repo), it runs directly in the main checkout. If one parallel job pauses while siblings are still running, the chain lets running siblings finish before pausing; clicking **Pause** (`POST /api/job-chains/:id/pause`) immediately aborts any running job turns (keeping their chats and worktrees intact) and pauses the chain with reason `user` so `resume` continues them in their own chats while keeping already-`done` siblings intact. Cyclic `dependsOn` graphs are rejected. Usage limit: a turn error matching `isQuotaError`, or a completed turn whose reply is only a limit notice (`isLimitReply`: the Claude CLI ends the turn normally with "You've hit your 5-hour limit · resets 1am (America/Sao_Paulo)" when the limit hits mid-turn). `resumeAt` from the text (`resetFromError`: `|<unix s>`, ISO date, or wall-clock "resets 1am (zone)"), else the usage windows (`usageResetAt`: Claude `meta:claudeUsage`, `agy usage`, windows past their reset seen as reset via `expireUsageWindows`), else in one hour (`USAGE_RETRY_MS`); with `autoResume` a timer resumes then. With `allowAgentFallback`, a usage limit records the exhausted backend until its reset time and automatically hands the paused job (in the same chat, clearing CLI session IDs so **Agent handover** replays context) and subsequent pending jobs to the next available non-exhausted agent. The user picks who may take over (`fallbackAgents`: up to 3, in priority order, each with an optional model; `parseFallbackAgents`; `FallbackAgentsPicker` under the toggle in the Run as chain dialog and the chain panel; default from `defaultFallbackAgents`: two other cloud CLIs, then the local model). Chains with no list use `fallbackOrder` (cloud CLIs before local model). Availability: `ChainHost.isBackendAvailable`, skipping agents whose usage windows are already full; the chain pauses with the earliest reset time only when no available agent remains. On start, chains stored as `missing_marker` whose reply was a limit notice become `usage_limit` (`reclassifyLimitPause`). A pending approval sets the chain to `waiting`. In sequential mode (`allowParallel: false`), one chain job runs at a time per workspace, and only once no other chat has a tracked turn in the folder. While a chain can't start its next job for that reason, `waitingForChat` is set (`setWaitingForChat`, not kept across restarts) and `JobChainPanel` shows "Waiting for independent job in another chat to finish." Resume continues a paused job in its own chat (`continuePrompt`) unless `fresh` or `fromJobId` picks another job (earlier unfinished jobs become `skipped`; in parallel mode, `fromJobId` resets that job and its transitive dependents while keeping independent `done` jobs). On a restart, jobs that were running continue in their chats (or count as done/blocked if their stored replies say so, merging finished worktrees); shutting down never pauses a chain. When a chain ends or pauses, a summary note (each job, its chat, commit, status) is stored in the source chat as a `system` message: no turn, no model call (models skip `system` messages: `storedMessagesToLLM`, `withCliHistory`). The chat shows it as a static snapshot (`ChainNoteCard`: "snapshot at <time>", no live pill); when the live chain has moved on (`chainMovedOnSinceNote`: running/waiting again, or updated after the note) a muted line under it gives the current state. Deleting a chat notifies `JobChainRunner.onSessionDeleted`: if a `paused` chain has neither its source chat nor any child job chat left, it is automatically deleted (the same orphan cleanup also runs on daemon start). Chains can also be deleted directly via `DELETE /api/job-chains/:id` (`deleteChats: true` also deletes child job chats; `false` leaves them as independent chats).
+- **What:** A chain is a workspace plus ordered jobs (title, prompt, `dependsOn` job IDs, agent, local / Claude / Antigravity model, effort, approval mode, MCP servers); defaults are copied from the source chat (`jobSettingsFrom`, same rules as the **New chat** button in `new-chat-from.ts`, except `approvalMode` defaults to `auto-all`). The daemon starts each job in a new chat named after its title and sends the prompt with a footer for the model only (`jobFooter`, through `startTurn(…, { modelNote })`; the stored message stays as typed): finish, commit/push per `AGENTS.md` (or commit on the temporary worktree branch without switching/pushing when running in parallel), skip the local build unless it's the last job, end with `JOB DONE` or `JOB BLOCKED: <reason>`. The next job starts only when the turn completed, the turn-end push didn't report `error`, and the reply's last line is `JOB DONE` (`parseJobMarker`). Otherwise the chain pauses with a reason: `blocked`, `error`, `stopped`, `step_limit`, `push_conflict`, `merge_conflict`, `verify_failed`, `usage_limit`, `missing_marker`, `ci_failed` (or `user` from the API). **Verification gate (`verifyCommand`, `maxVerifyRetries` 0..2, default off):** optional shell command run in the job's working directory (worktree or main checkout) after `JOB DONE` and before merging/advancing; pre-filled as an opt-in checkbox in **Run as chain** when the workspace has a configured check command (**Code diagnostics**). On failure, sends a bounded follow-up turn with output filtered via `filterShellOutput` (`verifyRetryPrompt`), capped at 2 retries (`MAX_VERIFY_RETRIES`); when exhausted, pauses with `verify_failed` (surfaced in `JobChainPanel`) without merging the worktree. `approvalMode` continues to default to `auto-all`. **Parallel execution (`allowParallel`, `maxParallel` 1..6, default 3):** when enabled, ready jobs whose `dependsOn` prerequisites are all `done`/`skipped` run concurrently (up to `maxParallel`) in temporary **Isolated worktree chats** (`agenticdeck-chain/<chain>-<job>` via `ChainHost.createJobWorktree`); when each finishes, `ChainHost.mergeJobWorktree` commits any dirty files in the worktree, merges the branch back into the main checkout (cleaning up the worktree and branch, and pushing if **Always push** is on). **Merge conflicts:** the merge is aborted (the main checkout stays clean, the git lock is released) and the worktree kept; the job goes back to `pending` and its own chat gets a new turn in the worktree with `conflictPrompt` (conflicting files, the main checkout's local branch: merge it in, keep both sides' intent, rerun affected tests, commit, don't push / switch branches / discard a side, end with the markers). After `JOB DONE` the merge is retried; `mergeJobWorktree(…, { conflictFiles })` first refuses an unfinished merge, unmerged files or conflict markers left in those files (`job-worktree-merge.ts`). At most `MAX_MERGE_ATTEMPTS` (2) automatic tries per job (`mergeAttempts`, stored with the job; the current conflict in `mergeConflict`), then the chain pauses with `merge_conflict`; `JOB BLOCKED` during a resolution also pauses with `merge_conflict`. Other running jobs continue, dependents wait until the merge succeeds. Pause, cancel, usage limits, agent fallback and restarts work as for any job turn: a continued resolution gets `conflictPrompt` again without using a try. Resume of a `merge_conflict` job resolves again with fresh tries (also for chains stored without `mergeConflict`); if the branch is already in the main checkout (`ChainHost.isJobBranchMerged`: merged by hand, or the branch is gone) the job becomes `done` without a turn, even when its worktree is gone. The chain UI shows "resolving merge conflict" meanwhile (`isResolvingConflict`, `jobStatusLabel`, pill title). Push conflicts are not resolved this way (if the merge already succeeded and removed the worktree before the push failed, `worktreePath` is cleared and `commitSha` kept so resuming never targets the deleted folder). When resuming a job whose worktree folder disappeared on disk, `startJob` recreates it from its branch (pruning stale git worktree records first) if unmerged commits remain or isolation is needed, or clears `worktreePath` (detaching folder-bound CLI session IDs) and continues in the main checkout. Worktrees are used only when the workspace has **Always push** on (otherwise nothing commits a job's changes): without it ready jobs run one at a time in the main checkout in dependency order, and a paused job pauses the chain. Dependencies come from the title notes (`parseJobBlocks`): ranges are expanded, "the previous job" is the one before, and a note that can't be read, or a missing note in a list that has notes, waits for all earlier jobs. If only one job is ready and the main checkout is free (or the folder is not a git repo), it runs directly in the main checkout. If one parallel job pauses while siblings are still running, the chain lets running siblings finish before pausing; clicking **Pause** (`POST /api/job-chains/:id/pause`) immediately aborts any running job turns (keeping their chats and worktrees intact) and pauses the chain with reason `user` so `resume` continues them in their own chats while keeping already-`done` siblings intact. Cyclic `dependsOn` graphs are rejected. Usage limit: a turn error matching `isQuotaError`, or a completed turn whose reply is only a limit notice (`isLimitReply`: the Claude CLI ends the turn normally with "You've hit your 5-hour limit · resets 1am (America/Sao_Paulo)" when the limit hits mid-turn). `resumeAt` from the text (`resetFromError`: `|<unix s>`, ISO date, or wall-clock "resets 1am (zone)"), else the usage windows (`usageResetAt`: Claude `meta:claudeUsage`, `agy usage`, windows past their reset seen as reset via `expireUsageWindows`), else in one hour (`USAGE_RETRY_MS`); with `autoResume` a timer resumes then. With `allowAgentFallback`, a usage limit records the exhausted backend until its reset time and automatically hands the paused job (in the same chat, clearing CLI session IDs so **Agent handover** replays context) and subsequent pending jobs to the next available non-exhausted agent. The user picks who may take over (`fallbackAgents`: up to 3, in priority order, each with an optional model; `parseFallbackAgents`; `FallbackAgentsPicker` under the toggle in the Run as chain dialog and the chain panel; default from `defaultFallbackAgents`: two other cloud CLIs, then the local model). Chains with no list use `fallbackOrder` (cloud CLIs before local model). Availability: `ChainHost.isBackendAvailable`, skipping agents whose usage windows are already full; the chain pauses with the earliest reset time only when no available agent remains. On start, chains stored as `missing_marker` whose reply was a limit notice become `usage_limit` (`reclassifyLimitPause`). A pending approval sets the chain to `waiting`. In sequential mode (`allowParallel: false`), one chain job runs at a time per workspace, and only once no other chat has a tracked turn in the folder. While a chain can't start its next job for that reason, `waitingForChat` is set (`setWaitingForChat`, not kept across restarts) and `JobChainPanel` shows "Waiting for independent job in another chat to finish." Resume continues a paused job in its own chat (`continuePrompt`, syncing any agent/model changes the user made in that chat) unless `fresh` or `fromJobId` picks another job (earlier unfinished jobs become `skipped`; in parallel mode, `fromJobId` resets that job and its transitive dependents while keeping independent `done` jobs); starting a normal turn manually inside a paused job's chat also resumes that job and chain (`resumeJobForManualTurn`, attaching `jobFooter`) so the sidebar and chain state update while running and settle when the turn ends. On a restart, jobs that were running continue in their chats (or count as done/blocked if their stored replies say so, merging finished worktrees); shutting down never pauses a chain. When a chain ends or pauses, a summary note (each job, its chat, commit, status) is stored in the source chat as a `system` message: no turn, no model call (models skip `system` messages: `storedMessagesToLLM`, `withCliHistory`). The chat shows it as a static snapshot (`ChainNoteCard`: "snapshot at <time>", no live pill); when the live chain has moved on (`chainMovedOnSinceNote`: running/waiting again, or updated after the note) a muted line under it gives the current state. Deleting a chat notifies `JobChainRunner.onSessionDeleted`: if a `paused` chain has neither its source chat nor any child job chat left, it is automatically deleted (the same orphan cleanup also runs on daemon start). Chains can also be deleted directly via `DELETE /api/job-chains/:id` (`deleteChats: true` also deletes child job chats; `false` leaves them as independent chats). A sensitive-path circuit breaker pauses the chain (`sensitive_changes`) before merging or going on when a job changed CI workflows, hooks or `package.json` scripts (`runtime/chain-sensitive-paths.ts`; per-chain opt-out `allowSensitiveEdits`; tests `daemon/test/job-chain-safety.test.ts`). Chains need a trusted folder; jobs default to `auto-edit` unless the folder opted into autonomous Auto-All.
 - **Queued chains:** **Run as chain** offers **Start after other chains finish** (unfinished chains of the repo group, all ticked except those paused for good). Such a chain is `queued` with `startAfter` (chain ids; `POST /api/job-chains`, `PATCH` while queued, `[]` = **Start now**, circular waits rejected). `tick` releases it (`releaseQueued`) once those are done, cancelled or deleted (a paused one keeps it waiting) and `SessionManager.repoBusy` is false (no turn but chain jobs in the group, no waiting message ready to go). Deleting its source chat removes it; cancelling or deleting a chain it waits for warns that it will start.
-- **Where:** `daemon/src/runtime/job-chains.ts` (`JobChainRunner`, `delete`, `onSessionDeleted`, helpers), `daemon/src/runtime/job-worktree-merge.ts` (git steps of the worktree merge, shared with the tests), `SessionManager.chains`, `onTurnSettled` (fires after `finishAutoSync` or a local early exit, with the push result), `startTurn` `modelNote`, `runningTurns()` (adds chains), `stopAllTurns` (`chains.dispose()`), `endTracking` (`chains.schedule()`); table `job_chains` in `database.ts` (`saveJobChain`, `listJobChainRows`, `deleteJobChain`); routes `GET/POST /api/job-chains`, `GET/PATCH/DELETE /api/job-chains/:id`, `POST …/pause`, `POST …/resume` (`fromJobId`, `fresh`), `POST …/cancel`, `PUT …/pending-jobs`; WebSocket `job_chain_updated` and `job_chain_deleted` to every window (`start-server.ts`, with `note` when a summary was added); types copied in `web/src/types.ts`.
+- **Delivery (`deliveryMode`, default `branch`):** a finished `pr` chain pushes its commits and creates or updates a Pull Request into `prBaseBranch` (default: the repo's default branch) with the chain and audit summary; with `waitForCiChecks` (15 s polls, 30 min limit, 5 min for a first check) it is `done` only once checks pass, else paused `ci_failed` (Resume pushes and checks again). It never forces or pushes to the base, `main`, `master` or the default branch: from one of those it pushes `agenticdeck-pr/<chainId>`.
+- **Where:** `core/src/index.ts` (exports `filterShellOutput`), `daemon/src/runtime/job-chains.ts` (`JobChainRunner`, `delete`, `onSessionDeleted`, `runVerifyCommand`, `verifyRetryPrompt`, `MAX_VERIFY_RETRIES`, `sanitizeVerifyCommand`, `clampVerifyRetries`, helpers), `daemon/src/runtime/job-worktree-merge.ts` (git steps of the worktree merge, shared with the tests), `SessionManager.chains`, `onTurnSettled` (fires after `finishAutoSync` or a local early exit, with the push result), `startTurn` `modelNote`, `runningTurns()` (adds chains), `stopAllTurns` (`chains.dispose()`), `endTracking` (`chains.schedule()`); table `job_chains` in `database.ts` (`saveJobChain`, `listJobChainRows`, `deleteJobChain`); routes `GET/POST /api/job-chains`, `GET/PATCH/DELETE /api/job-chains/:id`, `POST …/pause`, `POST …/resume` (`fromJobId`, `fresh`), `POST …/cancel`, `PUT …/pending-jobs`; WebSocket `job_chain_updated` and `job_chain_deleted` to every window (`start-server.ts`, with `note` when a summary was added); types copied in `web/src/types.ts`, `verify_failed` in `web/src/utils/job-chains.ts` and `web/src/utils/chat-nav.ts`, opt-in checkbox and panel status in `web/src/components/JobChainUi.tsx`, `daemon/src/runtime/job-chain-delivery.ts` (push, PR body, CI watch), `SessionManager.openChainPullRequest` / `getPrChecksStatus`, `web/src/components/ChainDelivery.tsx`.
 - **UI:** `web/src/components/JobChainUi.tsx`. **Run as chain** (under a reply, see **Message actions**) parses the reply's job blocks (`parseJobBlocks` in `web/src/utils/job-blocks.ts`: a bold or heading title line with a number — `Job 2`, `2.`, `#2` — followed by a fenced code block; the title's `after Job N` / `after N` note becomes `after`, and optional `Model:` / `Effort:` notes or CLI flag lines like `` `claude --model … --effort …` `` — in the title or on a metadata line right before the fence — become `proposedModel` / `proposedEffort`) and opens `RunAsChainDialog`: tick/untick, reorder, edit title and prompt, per-job agent, model, effort and approval mode (defaults from the current chat via `jobDefaultsFrom`, then overridden by each job's proposed effort and model mapped to the running agent's equivalent tier via `resolveModelForBackend` in `web/src/utils/model-matching.ts` — e.g. a proposed Claude `Opus`/`Sonnet`/`Haiku` maps to the matching Google/Gemini tier and effort variant when running on Antigravity, and re-maps if the user switches a job's agent), auto-resume, allow-other-agents-on-quota (`allowAgentFallback`), warnings for the `ask` approval mode and for jobs placed before (or waiting for an unticked) job they wait for (`orderWarnings`). `JobChainPanel` (from the sidebar pill or the note card) lists jobs with agent, status, reason, commit, jump-to-chat, Pause / Resume / Resume from here / restart in a new chat (`fresh`) / Cancel, the usage-limit reset time, and the auto-resume and agent-fallback toggles (`PATCH`). `DeleteJobChainDialog` (from the sidebar `.chain-delete-btn` trash icon) warns before deleting a chain, offering **Delete chain & chats**, **Delete chain only** (leaving child chats independent), or **Cancel**. Summary notes (`system` messages with turn id `note_<chainId>_…`, `noteChainId`) render as `ChainNoteCard` in the source chat. `App.tsx` keeps `jobChains` (loaded with the turn queue on (re)connect and focus, updated from `job_chain_updated` / `job_chain_deleted`, appending `note` to the open chat). Pure helpers in `web/src/utils/job-chains.ts` and `web/src/utils/model-matching.ts`. Editing pending jobs of a running chain (`PUT …/pending-jobs`) has no UI yet.
 - **Depends on:**
   - **Activity board** (`fallbackPatch`)
   - **Agent handover** (`isQuotaError` copy)
   - **Always push** (turn-end `git_sync` result)
   - **Antigravity CLI backend** (turn events, `modelNote`)
+  - **Audit log & audit bundles**
   - **Chats, rename, delete, groups** (creates chats, stores the note)
   - **Claude Code CLI backend**
+  - **Code diagnostics** (workspace `check_command` pre-fills the opt-in verification gate in **Run as chain**)
   - **Codex CLI backend** (jobs can run on it; `codexModel`; fallback order includes it)
   - **Continue in terminal**
+  - **GitHub sign-in & tools setup** (Pull Request delivery and CI checks)
   - **In-app dialogs** (cancel chain)
   - **Isolated worktree chats** (`createJobWorktree` / `mergeJobWorktree` / `isJobBranchMerged` / `removeJobWorktree` for parallel jobs)
   - **Local-model agent loop**
@@ -1013,29 +1219,44 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Turn file tracking** (waits for a free folder; queued chains wait for the repo group)
   - **Turn outcomes & failed turns**
   - **Usage meter** (reset times)
+  - **Workspace Trust & security profile** (trust gate, default approval mode)
 - **Used by:**
   - **Activity board** (needs attention, chain labels)
   - **Agent CLI updates** (a running chain counts as busy)
+  - **Audit log & audit bundles**
   - **Chat navigation & notifications** (chain done/paused alerts, `chainJobOfSession`)
   - **Chats, rename, delete, groups** (chain groups in the sidebar)
   - **Close warning** (running chains are listed)
   - **Code review** (auto-review when a chain finishes, with the job prompts as requirements; usage-limit helpers)
   - **Forecast (planned work & finish times)**
   - **Git panel → Change folder** (no job starts while the group's folder moves: `ChainHost.isRelocating`)
+  - **Headless chain runner (`local_code run-chain`)**
   - **Media rig** (`git-check`, `job-chain` and `job-chain-wide` scenes)
   - **Message actions** (Run as chain)
+  - **Phone remote (pairing)** (push alert triggers on pause, `merge_conflict`, `verify_failed`)
   - **Quota run-out prediction**
   - **Schedules** (chain runs, job validation, usage windows, agent picker)
   - **Taskbar alert** (chain updates and `isRunningJobChat`)
   - **Turn file tracking** (waiting messages are held by `blockingChains`)
-- **Tests:** `daemon/test/queued-chains.test.ts` (queued chains and repo-wide messages), `daemon/test/job-chains.test.ts` (merge-conflict resolution scenarios too), `daemon/test/phase4-worktrees-processes.test.ts` (real `mergeJobWorktree` / `isJobBranchMerged`), `web/test/job-blocks.test.ts` (parser, model/effort notes), `web/test/model-matching.test.ts` (cross-provider tier & effort mapping), `web/test/job-chains.test.ts` (drafts, proposal resolution, warnings, progress pill, notes, sidebar grouping).
+- **Tests:** `daemon/test/queued-chains.test.ts` (queued chains and repo-wide messages), `daemon/test/job-chains.test.ts` (merge-conflict resolution scenarios too), `daemon/test/job-chain-verify-gate.test.ts`, `daemon/test/phase4-worktrees-processes.test.ts` (real `mergeJobWorktree` / `isJobBranchMerged`), `web/test/job-blocks.test.ts` (parser, model/effort notes), `web/test/model-matching.test.ts` (cross-provider tier & effort mapping), `web/test/job-chains.test.ts` (drafts, proposal resolution, warnings, progress pill, notes, sidebar grouping), `daemon/test/job-chain-pr-delivery.test.ts`, `web/test/chain-delivery.test.ts`.
 - **Contract:** the job block shape (including optional `Model:` / `Effort:` proposals) is also written in the "Several big jobs" rule (`AGENTS.md`, `web/src/starter-prompts.ts`): change the parser and both rule texts together.
 
+### Headless chain runner (`local_code run-chain`)
+- **What:** Runs a JSON-described job chain in CI or a container without Electron, on a temporary data folder, then exports the audit bundle and exits with a fixed code. Spec, flags and exit codes: `docs/HEADLESS_RUNNER.md`.
+- **Where:** `cli/src/headless-runner.ts`, `cli/src/headless-spec.ts`, `cli/src/index.ts`, `docker/Dockerfile.runner`.
+- **Depends on:**
+  - **Audit log & audit bundles**
+  - **Job chains**
+  - **Workspace Trust & security profile**
+- **Used by:** none
+- **Tests:** `cli/test/headless-runner.test.ts`.
+
 ### Schedules (prompts or job chains that start by themselves)
-- **What:** A schedule is a workspace + one prompt (new chat) or a job list (job chain) + a rule (once, daily, weekdays, every N hours, local time) + agent, model, effort and approval mode. Checked every minute, only while the daemon runs (closing the desktop window quits it; no tray). A missed run (>5 min late at start or after sleep) is skipped unless **catch up** is on, then it runs once. A scheduled (not **Run now**) run is skipped when every usage group of the agent is ≥95%. A prompt run waits while its folder has a running turn; a run is skipped while the previous one is still going.
+- **What:** A schedule is a workspace + one prompt (new chat) or a job list (job chain) + a rule (once, daily, weekdays, every N hours, local time) + agent, model, effort and approval mode. Checked every minute, only while the daemon runs (closing the desktop window quits it; no tray). A missed run (>5 min late at start or after sleep) is skipped unless **catch up** is on, then it runs once. A scheduled (not **Run now**) run is skipped when every usage group of the agent is ≥95%. A prompt run waits while its folder has a running turn; a run is skipped while the previous one is still going. Runs need a trusted folder, and `auto-all` needs its opt-in; new ones default to `auto-edit` otherwise.
 - **Where:** `daemon/src/runtime/schedules.ts` (`ScheduleRunner`, `nextRunAfter`), `SessionManager.schedules`, table `schedules` (one JSON document per row, `schedule_json`), routes `/api/schedules*` in `daemon/src/server/app.ts`, `schedule_updated` WebSocket event from `start-server.ts`.
 - **UI:** Activity → **Schedules** (`web/src/components/ActivityModal.tsx`, `web/src/components/SchedulesPanel.tsx`, `web/src/utils/schedules.ts`): enable, run now, edit, delete, next and last run; saved prompts and earlier chains can be copied in. A banner (and a system notification when the window isn't focused) when a run ends.
 - **Depends on:**
+  - **Codex CLI backend** (`codexExec`)
   - **Continue in terminal**
   - **In-app dialogs** (delete schedule)
   - **Job chains** (chain runs, `buildJob` validation, usage windows, `JobSettingsEditor`)
@@ -1044,6 +1265,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Turn file tracking** (busy folder)
   - **Turn outcomes & failed turns**
   - **Usage meter** (usage windows)
+  - **Workspace Trust & security profile** (trust gate, default approval mode)
 - **Used by:**
   - **Activity board** (Schedules tab)
   - **Forecast (planned work & finish times)**
@@ -1148,7 +1370,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Media rig** (`review` scene)
 
 ### Isolated worktree chats
-- Chat on its own branch in a git worktree (`NewWorktreeChatModal`, `isolatedWorktree` in `POST /api/sessions`). Started from the top-bar button beside the branch pill (`#btn-new-worktree-chat`, `App.tsx`), shown only when the folder is a git repo (**Git panel**'s status). Chain job worktrees: `SessionManager.createJobWorktree` / `mergeJobWorktree` (git steps in `daemon/src/runtime/job-worktree-merge.ts`: on a conflict it aborts and returns the conflicting files and target branch; with `conflictFiles` it refuses unfinished resolutions) / `isJobBranchMerged` / `removeJobWorktree`. **Tests:** `daemon/test/phase4-worktrees-processes.test.ts`.
+- Chat on its own branch in a git worktree (`NewWorktreeChatModal`, `isolatedWorktree` in `POST /api/sessions`). After `git worktree add`, `GitService.createWorktree` runs `copyWorktreeLocalFiles` (`core/src/git/worktree-setup.ts`) to copy missing root-level `.env` / `.env.local` and safe `.worktreeinclude` matches from the main checkout without overwriting existing files or running scripts. `WorktreeSetupPanel.tsx` (in `ChatSettingsModal.tsx`) displays `.localcode/worktree.json` commands, timeout, and **Review & Trust** / **Revoke Trust** controls (commands never run until trusted). Started from the top-bar button beside the branch pill (`#btn-new-worktree-chat`, `App.tsx`), shown only when the folder is a git repo (**Git panel**'s status). Chain job worktrees: `SessionManager.createJobWorktree` / `mergeJobWorktree` (git steps in `daemon/src/runtime/job-worktree-merge.ts`: on a conflict it aborts and returns the conflicting files and target branch; with `conflictFiles` it refuses unfinished resolutions) / `isJobBranchMerged` / `removeJobWorktree`. **Tests:** `daemon/test/phase4-worktrees-processes.test.ts`, `core/test/worktree-setup.test.ts`.
 - **Used by:**
   - **`@` mentions** (picker and resolution use the chat's worktree folder)
   - **Continue in terminal**
@@ -1160,6 +1382,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Depends on:**
   - **Code diagnostics** (server cleanup)
   - **Git panel** (repo status for the top-bar button)
+  - **Per-chat settings** (mounts `WorktreeSetupPanel`)
   - **Search by meaning** (drops a removed worktree's index)
 
 ### Always push (auto commit & push on a work branch)
@@ -1175,6 +1398,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Turn file tracking** (scoped commits)
   - **Turn outcomes & failed turns** (a failed or stopped turn is not committed)
 - **Used by:**
+  - **Audit log & audit bundles**
   - **Change review** (rejects are committed and pushed, scoped like turn commits while other chats run)
   - **Chat navigation & notifications** (`git_sync` error alerts)
   - **Chat sync** (takes the same `withGitLock` per folder; the managed rules block also says `localcode-chats` is app-managed)
@@ -1236,6 +1460,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
     - **Search by meaning**
     - **Turn file tracking** (queue, tracked turns)
 - **Depends on:**
+  - **Helper model (built-in engine)** (`SmallJobModels.run`; `commitMessagePrompt` / `prDraftPrompt` size the prompt first)
   - **Hooks (local)** (trust per workspace id)
 - **Tests:** `core/test/github-service.test.ts`, `daemon/test/daemon-integration.test.ts`, `daemon/test/workspace-relocate.test.ts` (move, link, 409s, cross-drive copy, rollback, locked files).
 - **Used by:**
@@ -1275,20 +1500,21 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### GitHub sign-in & tools setup
 - **What:** Uses this computer's `gh` login automatically; otherwise browser sign-in (device flow, renewed in the background when its token expires) or a pasted token. One-click setup installs portable `gh`, signs it in, runs `gh auth setup-git` and fills the git identity.
-- **Where:** `core/src/github/github-login.ts` (hooks: gh's token, renewal), `credential-store.ts` (encrypted token, `getGitHubToken`), `gh-setup.ts` (`readGhToken`, `setupGitHubCli`), `github-service.ts` (device flow, `refreshAccessToken`), `/api/auth/github/*`, `GitHubAuthModal` in `Modals.tsx` (also edits the OAuth App Client ID, `githubClientId`).
+- **Where:** `core/src/github/github-login.ts` (hooks: gh's token, renewal), `credential-store.ts` (encrypted token, `getGitHubToken`), `gh-setup.ts` (`readGhToken`, `setupGitHubCli`), `github-service.ts` (device flow, `refreshAccessToken`), `/api/auth/github/*`, `GitHubAuthModal` in `Modals.tsx` (also edits the OAuth App Client ID, `githubClientId`), `core/src/github/pr-checks.ts` (`GitHubService.getPrChecksStatus`: check runs plus commit statuses; none reported is `pending`).
 - **Rules:**
   - Call `getGitHubToken()` for each use; never keep or copy the token, it may expire within hours.
   - Never kill `gh auth token`: it may be renewing the login, and interrupting that can lose it.
   - Disconnect is remembered (`githubLogin: 'signed-out'`), so gh's login isn't picked up again until the user connects.
   - The hooks are on only with `startDaemon({ githubLogin: true })`, so tests never use a real login.
   - git gets the token only through `gitHubAuthEnv` (`git-service.ts`), which git itself limits to `https://github.com`. Never pass it another way.
-- **Tests:** `core/test/github-login.test.ts`, `core/test/github-service.test.ts`, `core/test/git-token-scope.test.ts`.
+- **Tests:** `core/test/github-login.test.ts`, `core/test/github-service.test.ts`, `core/test/git-token-scope.test.ts`, `core/test/github-checks.test.ts`.
 - **Credential store** (`credential-store.ts`, formats in `credential-crypto.ts`): AES-256-GCM file `credentials.enc.json` in the data folder. The key is wrapped inside it by the system keychain when the app passes a `SecretProtector` (desktop: `desktop/src/keychain.ts`, Electron safeStorage); otherwise, or when the user chose a portable folder, it is in `.key` beside it (`keyProtection`: `os-keychain` / `key-file` / `portable`). Old files move to the keychain on first read. Without the keychain a protected file is locked: never read as empty, never overwritten, and GitHub sign-in is refused before it starts (`assertUnlocked`). `GET /api/auth/github/status` then returns `locked`, shown with the text of `web/src/utils/keychain-lock.ts` (test: `web/test/keychain-lock.test.ts`). In Steam Deck Gaming Mode the app starts the keychain itself (**App shell & builds**, Keychain in Gaming Mode). `GET` / `PUT /api/credentials/protection`, `CredentialProtectionPanel.tsx` (Settings → About). It holds `githubToken`, the OpenAI-compatible `openaiCompatibleApiKey` and `chatSyncPassphrase`. Adding a field keeps the others (read, change, write back). Tests: `daemon/test/openai-compatible.test.ts`, `core/test/credential-store.test.ts`, `daemon/test/github-locked.test.ts`, `desktop/test/keychain.test.ts`, `web/test/credential-protection.test.ts`.
   - Used by:
     - **Chat sync** (passphrase)
     - **Local model runner** (OpenAI-compatible key)
 - **Used by:**
   - **Code review** (token and `gh` for PR diffs and review comments)
+  - **Job chains** (Pull Request delivery and CI checks)
 - **Depends on:**
   - **App shell & builds** (keychain in Gaming Mode)
   - **Verified downloads** (portable `gh`)
@@ -1308,6 +1534,22 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Phone remote**
 - **Used by:**
   - **Agent menu (top bar)** (opens the sign-in dialog)
+  - **Shell output compression (rtk-oss)**
+
+### Shell output compression (rtk-oss)
+- **What:** Optional, checksum-verified Apache-2.0 `rtk-oss` installer from `rtk-ai/rtk` releases (strictly rejecting BUSL-1.1 `rtk-proxy` assets) into `<data>/tools/rtk/` and per-CLI hook manager in Settings → Agents. Phone remote can view status but cannot install binaries or change hooks.
+- **Where:** `core/src/providers/rtk-setup.ts` (re-exported from `core/src/index.ts`), `core/src/config/env.ts` (`getAugmentedEnv` includes `<data>/tools/rtk`), `GET /api/rtk/status`, `POST /api/rtk/install`, `POST /api/rtk/hooks`, `DELETE /api/rtk/hooks/:provider` (`rtkSetupTestHooks` in `daemon/src/server/app.ts`), `web/src/components/RtkSetupPanel.tsx`, `web/src/types.ts`, `web/src/api.ts`, `web/src/styles/index.css`.
+- **Depends on:**
+  - **Antigravity CLI backend** (`supported: false` because headless `agy` has no `PreToolUse` hook file)
+  - **Claude Code CLI backend** (optional managed `PreToolUse` Bash hook in `~/.claude/settings.json`)
+  - **Codex CLI backend** (optional fenced `rtk-oss` instruction block in `~/.codex/AGENTS.md`)
+  - `getLocalCodeHome` (`core/src/config/paths.ts`)
+  - **Origin protection**
+  - **Phone remote (pairing)** (`viaPhoneRemote` blocks installs and hook mutations)
+  - **Verified downloads** (SHA-256 verification before extraction)
+- **Used by:**
+  - **Settings dialog** (`RtkSetupPanel`)
+- **Tests:** `core/test/rtk-setup.test.ts`, `daemon/test/rtk-setup.test.ts`, `web/test/rtk-setup.test.ts`.
 - **Not covered:** uninstalling, and package-manager installs (npm, Homebrew, WinGet).
 - **Tests:** `core/test/cli-install.test.ts`, `daemon/test/cli-install.test.ts`.
 
@@ -1339,18 +1581,21 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 ## Integrations & tools
 
 ### MCP servers & Blender MCP
-- Add / connect MCP servers, import from Claude config, enable per chat. One-click Blender MCP installer (uv, addon, registers in AgenticDeck / Claude / Antigravity / Codex).
+- Add / connect MCP servers, import from Claude config, enable per chat. Computes a deterministic SHA-256 hash of each server's normalized `tools/list` (`computeMcpSchemaHash`) and pins the last-accepted hash in SQLite `meta` (`mcpSchemaHash:<id>`): first connect auto-pins, while a reconnect with changed tool definitions sets `schemaChanged: true` on `McpServerStatus` and shows **Accept updated tools** (`POST /api/mcp/servers/:id/accept-schema`) in `McpModal.tsx`; in the local loop, > 8 enabled MCP tools load lazily via `search_tools` and a `[MCP Tools]` preamble catalog (`core/src/tools/mcp-search-tool.ts`). One-click Blender MCP installer (uv, addon, registers in AgenticDeck / Claude / Antigravity / Codex) and one-click **Context7 Docs MCP** setup card (`https://mcp.context7.com/mcp`, optional API key, `api.setupContext7Mcp(...)`).
 - In a Claude Code chat the panel also lists the servers the CLI itself loads (`claude mcp list` in the chat's folder, via `GET /api/sessions/:id/cli-mcp` / `listClaudeCliMcpServers`). Opened by `/mcp` (**Slash commands**). That list is read-only: Claude Code's own `/mcp` menu is interactive and can't run in print mode (`-p`), so the panel's **Open Claude Code's /mcp in a terminal** button opens a real terminal running `claude` in the chat's folder (worktree if any), via `POST /api/sessions/:id/cli-terminal` (without `continue`; see **Continue in terminal**) / `openClaudeTerminal` / `buildTerminalLaunch` in `core/src/providers/cli-terminal.ts` (Windows `start cmd /k`, macOS Terminal.app, Linux konsole/gnome-terminal/…; test stub `sideQuestionTestHooks.terminalLauncher`). Toggles there apply from the chat's next turn, since each turn starts a new CLI process.
-- **Where:** `core/src/mcp/*`, `/api/mcp/*`, `web/src/components/McpModal.tsx`, opened from **MCP servers** (connected/total count) in the top-bar ⋯ menu (`#btn-topbar-mcp`, `TopbarMoreMenu.tsx`) or via `/mcp`. **Tests:** `daemon/test/mcp-and-claude.test.ts`, `core/test/cli-terminal.test.ts`, `daemon/test/slash-commands.test.ts`.
+- **Where:** `core/src/mcp/*`, `core/src/tools/mcp-search-tool.ts`, `/api/mcp/*` (including `POST /api/mcp/servers/:id/accept-schema`), DB helpers `getMcpSchemaHash` / `setMcpSchemaHash` / `deleteMcpSchemaHash` (`daemon/src/db/database.ts`), `schemaHash` / `acceptedSchemaHash` / `schemaChanged` on `McpServerStatus` (core + web), `web/src/components/McpModal.tsx`, opened from **MCP servers** (connected/total count) in the top-bar ⋯ menu (`#btn-topbar-mcp`, `TopbarMoreMenu.tsx`) or via `/mcp`. **Tests:** `daemon/test/mcp-and-claude.test.ts`, `core/test/cli-terminal.test.ts`, `daemon/test/slash-commands.test.ts`, `core/test/mcp-deferred-tools.test.ts`.
 - **Depends on:**
   - **Codex CLI backend** (the one-click setups also run `codex mcp add` when it is installed)
   - **Continue in terminal** (`cli-terminal.ts`)
   - **Top bar overflow menu** (`TopbarMoreMenu.tsx`)
+  - **Workspace Trust & security profile** (no repository servers while untrusted)
 - **Shared:** `registerMcpServerInClis` (blender-setup.ts) writes a server into Claude Code, Antigravity, Codex; daemon helper `saveAndConnectSetupServer` (app.ts) saves a one-click server and connects it.
 - **Used by:**
   - **Browser testing** (one-click setups, `registerMcpServerInClis`, `saveAndConnectSetupServer`)
   - **Godot MCP**
+  - **Local-model agent loop** (direct MCP tools or deferred `search_tools`)
   - **Slash commands**
+  - **Tools available to local models** (`search_tools` and wrapped MCP tools)
 
 ### Godot MCP
 - **What:** One-click setup: finds Godot 4 (GODOT_PATH, PATH, Downloads/Desktop/drive roots/Steam; prefers `_console.exe` on Windows; on Linux, the Flatpak launcher `org.godotengine.Godot` / `GodotSharp` when nothing else is found), makes sure Node.js ≥ 18 exists (system, else a private LTS in `<data>/runtimes/node`), installs `@coding-solo/godot-mcp` (pinned version) into `<data>/mcp/godot-mcp`, registers server `godot` (with `GODOT_PATH`) in AgenticDeck, `~/.claude.json`, `~/.gemini/config/mcp_config.json` Codex CLI, then connects. Tools: launch_editor, run_project, get_debug_output, stop_project, create_scene, add_node, save_scene, …
@@ -1418,30 +1663,38 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Phone remote (pairing)
 - **What:** Optional second listener on the LAN (`0.0.0.0:<port>`, default 4112, off by default). Every request, page and WebSocket needs a paired device. Pairing: PC shows a one-time 8-char code + QR (`/pair?code=…`, 10 min, single use, burned after 5 wrong tries); the phone gets a random device token in an HttpOnly `SameSite=Strict` cookie (`lc_device`); only its SHA-256 is stored (`meta:remoteDevices`). Devices can be revoked. `/api/remote/*` (enable, pairing, devices) is refused on the LAN listener: managed from the PC only. Settings → **Phone & remote** (hidden when the UI is opened remotely). Phone layout: under 760 px the sidebar becomes a slide-in menu (`mobile-sidebar-open`); the composer footer stays one row (attach, mic, compact usage pill that truncates, Send) with `.composer-hint` and `.chat-usage-total` hidden; the chat keeps a 34 px right gutter for smaller, semi-transparent ⇈/⇊ buttons so they never cover text.
-- **Where:** `daemon/src/server/remote-access.ts` (`RemoteAccess`, pairing page), `start-server.ts` (`remote.listen`, shared `handleConnection` for both WebSocket servers), `/api/remote/*` in `app.ts`, `web/src/components/RemotePanel.tsx` (QR via `qrcode-generator`), mobile CSS at the end of `index.css`.
+- **Where:** `daemon/src/server/remote-access.ts` (`RemoteAccess`, pairing page), `daemon/src/runtime/push-notifications.ts` (`PushNotificationService`: opt-in `ntfy` + local VAPID Web Push), `start-server.ts` (`remote.listen`, shared `handleConnection` for both WebSocket servers), `/api/remote/*` and `/api/remote/push/*` in `app.ts`, `web/src/components/RemotePanel.tsx` (QR via `qrcode-generator`, Tailscale Serve / HTTPS voice dictation tip, **Push alerts** subsection), `web/src/utils/web-push.ts`, `web/public/sw.js`, `web/public/manifest.webmanifest`, `web/public/icon.svg`, mobile meta tags in `web/index.html` (Add to Home Screen standalone mode), mobile CSS at the end of `index.css`.
 - **Depends on:**
+  - **Chat navigation & notifications** (alert event semantics: approvals, failed turns, paused chains)
+  - **Job chains** (chain pause / `merge_conflict` / `verify_failed` alerts)
   - **Origin protection** (`requestGuard`; any Host is allowed there)
   - the web UI using relative URLs (`api.ts`, WebSocket from `window.location.host`)
   - **Voice input**
-- **Notes:** plain HTTP: fine on a home network, use a VPN (e.g. Tailscale) away from home. Browsers block the microphone on plain HTTP, so **Voice input** shows a disabled mic there (see `dev-docs/DECISIONS.md`). Revoking a device closes its open WebSockets (`RemoteAccess.onRevoked`). Works behind an HTTPS proxy that keeps the Host header, such as Tailscale Serve pointed at the phone remote's port (guide in `public-repo/README.md`); the main port refuses it. The QR code only holds LAN addresses, so `/pair` is typed by hand there.
+- **Notes:** plain HTTP: fine on a home network, use a VPN (e.g. Tailscale) away from home. Browsers block the microphone on plain HTTP, so **Voice input** shows a disabled mic there (see `dev-docs/DECISIONS.md`). Optional push alerts use either a user-configured `ntfy` URL/topic or local VAPID Web Push (ES256 JWT + RFC 8291 `aes128gcm` via `node:crypto`) with zero AgenticDeck cloud relay; DB persists `pushNotificationsConfig`, `vapidKeys`, and `webPushSubscriptions` in `meta`. Revoking a device closes its open WebSockets (`RemoteAccess.onRevoked`). Works behind an HTTPS proxy that keeps the Host header, such as Tailscale Serve pointed at the phone remote's port (guide in `public-repo/README.md`); the main port refuses it. The QR code only holds LAN addresses, so `/pair` is typed by hand there.
 - **Used by:**
   - **Agent CLI install**
   - **Agent CLI updates** (`viaPhoneRemote` blocks installs from the phone)
   - **Composer** per-chat drafts (shared with the phone via the daemon)
+  - **Local daemon auth** (`parseCookie`; `viaPhoneRemote` bypasses local token checks)
   - **Media rig** (`phone` scene)
   - **Public docs and third-party notices** (README guide for Tailscale Serve)
   - **Settings dialog**
+  - **Shell output compression (rtk-oss)** (`viaPhoneRemote` blocks installs and hook mutations)
   - **Voice input** (checks for a secure context)
-- **Tests:** `daemon/test/remote-access.test.ts`, `daemon/test/request-guard.test.ts`.
+- **Tests:** `daemon/test/remote-access.test.ts`, `daemon/test/request-guard.test.ts`, `daemon/test/push-notifications.test.ts`, `daemon/test/phase14-routes.test.ts`, `web/test/pwa-manifest.test.ts`, `web/test/web-push.test.ts`.
 
 ### Origin protection (local API)
 - **What:** The local API and WebSocket refuse requests from other web pages: `Origin` must be the daemon's own address (`null` and other local ports are refused), `Host` must be this computer (DNS rebinding), `Sec-Fetch-Site` must not be another site, and the app can't be framed. Without it any web page could drive the daemon.
 - **Where:** `daemon/src/server/request-guard.ts` (`requestGuard`, `isAllowedOrigin`, `isLocalHost`), used in `createDaemonApp` and by both WebSocket servers in `start-server.ts`. The Vite dev proxy must keep `changeOrigin: false`.
 - **Tests:** `daemon/test/remote-access.test.ts`, `daemon/test/request-guard.test.ts`.
+- **Depends on:**
+  - **Local daemon auth** (runs right after `requestGuard` on local `/api/*` and `/ws`)
 - **Used by:**
   - **Agent CLI install**
   - **Agent CLI updates** (its routes run installers)
+  - **Local daemon auth**
   - **Phone remote** (`isAllowedOrigin` on its WebSocket)
+  - **Shell output compression (rtk-oss)**
   - **Voice input**
 
 ### Verified downloads
@@ -1452,9 +1705,54 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Built-in engine** (llama.cpp, Hugging Face models)
   - **GitHub sign-in & tools setup** (portable `gh`)
   - **Search by meaning** (embedding model)
+  - **Shell output compression (rtk-oss)** (SHA-256 verification before extraction)
   - the Godot MCP setup (portable Node.js)
   - **Voice input** (whisper.cpp, speech models)
 - **Tests:** `core/test/download-checksum.test.ts`.
+
+### Workspace Trust & security profile
+- **What:** Per-folder security settings: trust (new folders start untrusted; untrusted blocks Auto-All, chains, schedules, repository hooks and MCP servers), autonomous Auto-All opt-in, baseline safety rules and the OS sandbox (turns fail closed when it is unavailable).
+- **Where:** columns on `workspaces` (`daemon/src/db/database.ts`), `SessionManager` (`WorkspaceTrustError`, `workspaceRuntimeSafety`, `assertSandboxReady`), routes `GET/PUT /api/workspaces/:id/security` and `GET /api/sandbox/availability`, `web/src/components/SecuritySandboxPanel.tsx`, `web/src/components/UntrustedWorkspaceBanner.tsx`, `web/src/utils/workspace-trust.ts`, type `WorkspaceSecuritySettings` (core and web).
+- **Depends on:**
+  - **Baseline safety, env hygiene & OS sandbox (core)**
+- **Used by:**
+  - **Antigravity CLI backend (`agy`)**
+  - **Claude Code CLI backend**
+  - **Codex CLI backend**
+  - **Headless chain runner (`local_code run-chain`)**
+  - **Hooks (local)**
+  - **Job chains**
+  - **Local-model agent loop**
+  - **MCP servers & Blender MCP**
+  - **Per-chat settings**
+  - **Schedules**
+- **Tests:** `daemon/test/workspace-trust.test.ts`, `web/test/job-chains.test.ts`.
+
+### Baseline safety, env hygiene & OS sandbox (core)
+- **What:** Built-in deny rules for sensitive host paths and high-risk shell commands, secret stripping from child-process environments, and an optional fail-closed OS sandbox (`bwrap` or Docker/Podman).
+- **Where:** `core/src/permissions/baseline-safety.ts` (`matchBaselinePathDeny`, `matchBaselineCommandDeny`, `assertSafeWorkspacePath`, `claudeBaselineDisallowedTools`), `core/src/process/env-hygiene.ts` (`sanitizeChildEnv`, `listStrippedEnvVars`, `isSensitiveEnvVar`), `core/src/process/sandbox.ts` (`detectAvailableSandboxes`, `wrapCommandForSandbox`, `resolveWorktreeGitDirs`, `SandboxUnavailableError`), types in `core/src/types/index.ts` (`EnvHygieneOptions`, `SandboxMode`, `SandboxConfig`, `SandboxAvailability`).
+- **Depends on:**
+  - `getLocalCodeHome` (`core/src/config/paths.ts`)
+  - **Permission rules (per-folder allow / deny)** (`PermissionRule`, `evaluatePermission`, `claudeDisallowedTools`)
+- **Used by:**
+  - **Antigravity CLI backend (`agy`)** (optional `envHygiene` / `sandbox` hooks via `runCliProcess`)
+  - **Claude Code CLI backend** (baseline deny in `evaluatePermission` / `claudeDisallowedTools`, optional `envHygiene` / `sandbox` hooks)
+  - **Codex CLI backend** (baseline deny in `CodexApprovals`, optional `envHygiene` / `sandbox` hooks in `runCliProcess` and `CodexAppServerClient`)
+  - **Local-model agent loop** (baseline safety, `envHygiene`, and `sandbox` passed into `ToolContext` and `evaluatePermission`)
+  - **Permission rules (per-folder allow / deny)** (`evaluatePermission`, `claudeDisallowedTools`)
+  - **Tools available to local models** (`file-tools.ts` sensitive-path guard; `shell-tool.ts` baseline command check, `sanitizeChildEnv`, and `wrapCommandForSandbox`)
+  - **Workspace Trust & security profile**
+- **Tests:** `core/test/baseline-safety.test.ts`, `core/test/env-hygiene.test.ts`, `core/test/sandbox.test.ts`.
+
+### Local daemon auth
+- **What:** Each local daemon launch writes a random token to a private `daemon-auth.json` in `LOCAL_CODE_HOME` and requires it (Bearer header or strict cookie) on local `/api/*` and `/ws`; `/api/health` stays open with minimal data. The Electron app, Vite dev proxy and CLI attach it automatically, and the LAN phone remote keeps its own cookie.
+- **Where:** `daemon/src/server/local-auth.ts` (`localAuthMiddleware`, `verifyLocalAuthHeaders`, `writeLocalAuthFile`, `readLocalAuthFile`, `removeLocalAuthFile`), wired in `daemon/src/server/app.ts` (middleware + `/api/auth/local/bootstrap`) and `daemon/src/server/start-server.ts` (token lifecycle + `/ws` `verifyClient`); `desktop/src/main.ts` (`session.cookies.set`, `auth:localToken` IPC) and `desktop/src/preload.ts` (`getLocalAuthToken`); `web/src/api.ts` (Bearer header + bootstrap cookie sync before `/ws`) and `web/vite.config.ts` (dev proxy header injection); `cli/src/daemon-client.ts` and `cli/src/index.ts`.
+- **Depends on:**
+  - **Origin protection (local API)** (`requestGuard` runs first; `isLocalHost` and `isAllowedOrigin` still guard `/api/*` and `/ws`)
+  - **Phone remote (pairing)** (`parseCookie` helper; `viaPhoneRemote` requests bypass local auth and keep using `lc_device`)
+- **Used by:**
+  - **Origin protection (local API)**
+- **Tests:** `daemon/test/local-auth.test.ts`, `daemon/test/request-guard.test.ts`, `daemon/test/remote-access.test.ts`.
 
 ## App shell & builds
 
@@ -1496,6 +1794,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Public docs and third-party notices** (the notices file and `legalFiles()`)
   - **Public source export** (the public copy must hold `LICENSE`, the notices and the script)
 - **Used by:**
+  - **First-run onboarding card**
   - **Settings dialog** (`AboutPanel`)
 - **Tests:** `web/test/about.test.ts`, `desktop/test/legal-files.test.ts`.
 
@@ -1524,7 +1823,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Tests:** `scripts/media/test/media-rig.test.ts`, `edit-hero.test.ts` and `godot-scene.test.ts`; `node scripts/media/run.mjs smoke` and `git-check` for the whole path.
 
 ### Public source export
-- **What:** `LEAK_PATTERNS=… node scripts/export-public.mjs <outDir>` writes the public source copy (an allowlist of tracked files as staged in git, with `public-repo/` on top and developer docs in `dev-docs/`) only if the leak check passes. `--site` before `<outDir>` writes only `public-repo/` without workflows.
+- **What:** `LEAK_PATTERNS=… node scripts/export-public.mjs <outDir>` writes the public source copy (an allowlist of tracked files as staged in git, with `public-repo/` on top and developer docs such as `HEADLESS_RUNNER.md` in `dev-docs/`, plus `docker/`) only if the leak check passes. `--site` before `<outDir>` writes only `public-repo/` without workflows.
 - **Where:** `scripts/export-public.mjs`, `scripts/export/` (`files.mjs`: allowlist, never-export list, path rewrites; `leak-check.mjs`: patterns, secrets, fake test keys, media; `approved-media.sha256`). None of these are exported.
 - **Rules:**
   - `LEAK_PATTERNS` holds one literal or `re:` regular expression per line; keep it outside the repo and never print a matched value.
@@ -1540,20 +1839,20 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Public release
 - **What:** A `v*` tag in the private repo pushes the exported source to `agenticdeck/agenticdeck` as one `Release vX.Y.Z` commit plus the tag, by `agenticdeck[bot]`; the public repo's own workflow then tests, builds, checksums, attests and publishes through a draft release. A `site-*` tag updates only the website and repo pages. The release notes start with "What's changed", taken from the version's entry in the hand-written `public-repo/CHANGELOG.md`.
-- **Where:** `.github/workflows/release.yml` and `public-repo.yml` (private side), `public-repo/.github/workflows/release.yml` (public build), `scripts/publish-public.mjs` (git steps), `scripts/release-notes.mjs` (reads one changelog entry; also exported, because the public workflow runs it). Setup and failure handling: `docs/RELEASES.md`.
+- **Where:** `.github/workflows/release.yml` and `public-repo.yml` (private side), `public-repo/.github/workflows/release.yml` (public build), `scripts/publish-public.mjs` (git steps), `scripts/release-notes.mjs` (reads one changelog entry; also exported, because the public workflow runs it), `scripts/check-changelog.mjs` (the same parsing, run by `scripts/check-hygiene.mjs`; private only). Setup and failure handling: `docs/RELEASES.md`.
 - **Rules:**
   - The tag must equal `v` + `version` in `packages/desktop/package.json`; tags are never moved, and nothing else publishes.
   - Keep the asset names: the landing page, README and `releases/latest/download/` URLs use them.
   - Pin actions to commit SHAs, add no artifact uploads, and use no secrets in the public workflow.
   - A new public workflow must also be listed in `PUBLIC_WORKFLOWS` (`scripts/export/files.mjs`).
-  - Before a release, write a `## X.Y.Z` entry in `public-repo/CHANGELOG.md` for users. Without one, `publish-public.mjs` pushes nothing and the public workflow stops before building. Never copy private commit messages into it.
+  - Before a release, write a `## X.Y.Z` entry in `public-repo/CHANGELOG.md` for users. Without one, `publish-public.mjs` pushes nothing and the public workflow stops before building. `pnpm check:hygiene` fails first (`scripts/check-changelog.mjs`). Never copy private commit messages into it.
 - **Depends on:**
   - **Public docs and third-party notices** (`CHANGELOG.md` holds the release notes)
   - **Public source export** (everything it publishes)
 - **Used by:**
   - **App self-update** (checks `/releases/latest`, downloads the OS binary and `SHA256SUMS.txt`)
   - **VirusTotal scans** (runs after it, on its published files)
-- **Tests:** `scripts/export/test/publish-public.test.ts` (pushes to local bare repos, workflow pins and triggers), `scripts/export/test/release-notes.test.ts` (changelog entries, and the workflow's notes step run in bash).
+- **Tests:** `scripts/export/test/changelog-check.test.ts` (version without an entry), `scripts/export/test/publish-public.test.ts` (pushes to local bare repos, workflow pins and triggers), `scripts/export/test/release-notes.test.ts` (changelog entries, and the workflow's notes step run in bash).
 
 ### VirusTotal scans
 - **What:** After each release, a private job uploads both apps to VirusTotal and adds the report links to the public release notes as `agenticdeck[bot]`. A `scan-vX.Y.Z` tag does the same for an existing release.
@@ -1584,6 +1883,15 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Public release** (`CHANGELOG.md` holds the release notes)
 - **Tests:** `scripts/export/test/public-docs.test.ts`.
 
+### Local eval harness
+- **What:** Dev-only suite (`scripts/eval/`) running a validated task pack as model/prompt A/B matrices in temporary repos and data folders. Writes JSON and Markdown reports, with `--baseline` / `--max-regression` CI gates.
+- **Where:** `scripts/eval/run.mjs`, `scripts/eval/schema.mjs`, `scripts/eval/compare.mjs`, `scripts/eval/tasks.json`, `scripts/eval/README.md`.
+- **Depends on:**
+  - `vitest` (existing workspace dev dependency)
+- **Used by:**
+  - (manual local-model and prompt evaluations)
+- **Tests:** `pnpm vitest run scripts/eval/test/eval-harness.test.ts`, `node scripts/eval/run.mjs --dry-run`.
+
 ---
 
 ## Compatibility rules (don't break these)
@@ -1608,3 +1916,4 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Branches:** work on `work`, never push to `main` (see `AGENTS.md`).
 - **Types are duplicated** in `core/src/types/index.ts` and `web/src/types.ts`: change both.
 - **Child processes** (`spawn`, `execFile`, `execFileSync`, `taskkill`, `git`, `rg`, ...) must pass `windowsHide: true`: the desktop app has no console, so without it each call flashes a console window on Windows.
+- `local_code run-chain` exit codes (0–7) and spec field names are used by CI workflows: don't renumber or rename them.

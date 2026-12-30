@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { LspClient, type LspTimings, type LspTransport } from './client.js';
-import type { FileDiagnostics } from './format.js';
+import type { FileDiagnostics, LspLocation, LspRawSymbol } from './format.js';
 import {
   detectLanguageServers,
   findServerExecutable,
@@ -25,11 +25,30 @@ export type FileCheckResult =
   /** The server failed to start or didn't report in time. */
   | { status: 'failed'; message: string };
 
+export type LspSymbolsResult =
+  | { status: 'ok'; path: string; symbols: LspRawSymbol[] }
+  | { status: 'no_server'; message: string }
+  | { status: 'failed'; message: string };
+
+export type LspLocationsResult =
+  | { status: 'ok'; locations: LspLocation[] }
+  | { status: 'no_server'; message: string }
+  | { status: 'failed'; message: string };
+
 interface Instance {
   client: LspClient;
   ready: Promise<void>;
   idle?: NodeJS.Timeout;
   busy: number;
+}
+
+interface AcquiredClient {
+  key: string;
+  relPath: string;
+  text: string;
+  languageId: string;
+  server: LanguageServerDefinition;
+  instance: Instance;
 }
 
 const START_RETRY_MS = 60_000;
@@ -58,11 +77,29 @@ export class LspManager {
       initializeMs: options.initializeMs ?? 15_000,
       waitMs: options.waitMs ?? 3000,
       settleMs: options.settleMs ?? 400,
+      requestMs: options.requestMs ?? 5000,
     };
   }
 
   detect(workspacePath?: string): Promise<LanguageServerStatus[]> {
     return detectLanguageServers(workspacePath, this.servers);
+  }
+
+  /** True when at least one language server is installed or listening for `workspacePath`. */
+  async hasAvailableServer(workspacePath: string): Promise<boolean> {
+    const skipWorkspaceBin = this.untrustedBins.has(folderKey(workspacePath));
+    // Check command-based servers synchronously first so common setups avoid any TCP probe
+    for (const server of this.servers) {
+      if (server.command && findServerExecutable(server.command, workspacePath, { skipWorkspaceBin })) {
+        return true;
+      }
+    }
+    for (const server of this.servers) {
+      if (server.tcpPort && (await isPortOpen(server.tcpPort))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Records a file the model is about to write. */
@@ -86,74 +123,73 @@ export class LspManager {
   }
 
   async checkFile(workspacePath: string, absPath: string, signal?: AbortSignal): Promise<FileCheckResult> {
-    const relPath = path.relative(workspacePath, absPath).split(path.sep).join('/');
-    const server = serverForFile(absPath, this.servers);
-    if (!server) return { status: 'no_server', message: `No language server handles ${relPath}.` };
-    const key = this.key(workspacePath, server);
+    const acquired = await this.acquireClient(workspacePath, absPath);
+    if (!acquired.ok) return acquired.result;
+    const { key, relPath, text, languageId, server, instance } = acquired;
 
-    let text: string;
-    try {
-      const stat = await fs.stat(absPath);
-      if (stat.size > MAX_FILE_BYTES) return { status: 'failed', message: `${relPath} is too large to check.` };
-      text = await fs.readFile(absPath, 'utf8');
-    } catch {
-      this.instances.get(key)?.client.closeDocument(absPath);
-      return { status: 'failed', message: `${relPath} could not be read.` };
-    }
-
-    const failure = this.failures.get(key);
-    if (failure && Date.now() - failure.at < START_RETRY_MS) return { status: 'failed', message: failure.message };
-
-    let instance = this.instances.get(key);
-    // A server that exited or crashed is started again
-    if (instance && !instance.client.alive && instance.busy === 0) {
-      this.stopInstance(key);
-      instance = undefined;
-    }
-    if (!instance) {
-      const transport = await this.transportFor(workspacePath, server);
-      if (!transport) {
-        return {
-          status: 'no_server',
-          message: `No ${server.label} language server found. Install: ${server.installHint}`,
-        };
+    return this.runWithInstance(key, server, instance, true, async () => {
+      const diagnostics = await instance.client.diagnose(absPath, text, languageId, signal);
+      if (!diagnostics) {
+        return { status: 'failed' as const, message: `The ${server.label} language server did not report in time.` };
       }
-      // Another call may have started it while we were looking
-      instance = this.instances.get(key);
-      if (!instance) {
-        const client = new LspClient(path.resolve(workspacePath), transport, this.timings);
-        instance = { client, ready: client.start(), busy: 0 };
-        this.instances.set(key, instance);
-      }
-    }
+      return { status: 'ok' as const, file: { path: relPath, diagnostics } };
+    });
+  }
 
-    clearTimeout(instance.idle);
-    instance.busy += 1;
-    try {
-      await instance.ready;
-      const diagnostics = await instance.client.diagnose(
+  /** Queries `textDocument/documentSymbol` for a single file. */
+  async documentSymbols(workspacePath: string, absPath: string, signal?: AbortSignal): Promise<LspSymbolsResult> {
+    const acquired = await this.acquireClient(workspacePath, absPath);
+    if (!acquired.ok) return acquired.result;
+    const { key, relPath, text, languageId, server, instance } = acquired;
+
+    return this.runWithInstance(key, server, instance, false, async () => {
+      const symbols = await instance.client.documentSymbols(absPath, text, languageId, signal);
+      return { status: 'ok' as const, path: relPath, symbols };
+    });
+  }
+
+  /** Queries `textDocument/definition` at 0-based `line` and `character`. */
+  async definition(
+    workspacePath: string,
+    absPath: string,
+    line: number,
+    character: number,
+    signal?: AbortSignal
+  ): Promise<LspLocationsResult> {
+    const acquired = await this.acquireClient(workspacePath, absPath);
+    if (!acquired.ok) return acquired.result;
+    const { key, text, languageId, server, instance } = acquired;
+
+    return this.runWithInstance(key, server, instance, false, async () => {
+      const locations = await instance.client.definition(absPath, text, languageId, line, character, signal);
+      return { status: 'ok' as const, locations };
+    });
+  }
+
+  /** Queries `textDocument/references` at 0-based `line` and `character`. */
+  async references(
+    workspacePath: string,
+    absPath: string,
+    line: number,
+    character: number,
+    options?: { includeDeclaration?: boolean; signal?: AbortSignal }
+  ): Promise<LspLocationsResult> {
+    const acquired = await this.acquireClient(workspacePath, absPath);
+    if (!acquired.ok) return acquired.result;
+    const { key, text, languageId, server, instance } = acquired;
+
+    return this.runWithInstance(key, server, instance, false, async () => {
+      const locations = await instance.client.references(
         absPath,
         text,
-        server.languages[path.extname(absPath).toLowerCase()]!,
-        signal
+        languageId,
+        line,
+        character,
+        options?.includeDeclaration ?? true,
+        options?.signal
       );
-      if (!diagnostics) {
-        return { status: 'failed', message: `The ${server.label} language server did not report in time.` };
-      }
-      this.failures.delete(key);
-      return { status: 'ok', file: { path: relPath, diagnostics } };
-    } catch (err) {
-      const message = `The ${server.label} language server failed: ${err instanceof Error ? err.message : String(err)}`;
-      this.failures.set(key, { at: Date.now(), message });
-      this.stopInstance(key);
-      return { status: 'failed', message };
-    } finally {
-      instance.busy -= 1;
-      if (instance.busy === 0 && this.instances.get(key) === instance) {
-        instance.idle = setTimeout(() => this.stopInstance(key), this.idleMs);
-        instance.idle.unref();
-      }
-    }
+      return { status: 'ok' as const, locations };
+    });
   }
 
   /** Stops a folder's servers (before the folder is removed). */
@@ -170,6 +206,96 @@ export class LspManager {
 
   get runningCount(): number {
     return this.instances.size;
+  }
+
+  private async acquireClient(
+    workspacePath: string,
+    absPath: string
+  ): Promise<({ ok: true } & AcquiredClient) | { ok: false; result: { status: 'no_server' | 'failed'; message: string } }> {
+    const relPath = path.relative(workspacePath, absPath).split(path.sep).join('/');
+    const server = serverForFile(absPath, this.servers);
+    if (!server) {
+      return { ok: false, result: { status: 'no_server', message: `No language server handles ${relPath}.` } };
+    }
+    const key = this.key(workspacePath, server);
+
+    let text: string;
+    try {
+      const stat = await fs.stat(absPath);
+      if (stat.size > MAX_FILE_BYTES) {
+        return { ok: false, result: { status: 'failed', message: `${relPath} is too large to check.` } };
+      }
+      text = await fs.readFile(absPath, 'utf8');
+    } catch {
+      this.instances.get(key)?.client.closeDocument(absPath);
+      return { ok: false, result: { status: 'failed', message: `${relPath} could not be read.` } };
+    }
+
+    const failure = this.failures.get(key);
+    if (failure && Date.now() - failure.at < START_RETRY_MS) {
+      return { ok: false, result: { status: 'failed', message: failure.message } };
+    }
+
+    let instance = this.instances.get(key);
+    // A server that exited or crashed is started again
+    if (instance && !instance.client.alive && instance.busy === 0) {
+      this.stopInstance(key);
+      instance = undefined;
+    }
+    if (!instance) {
+      const transport = await this.transportFor(workspacePath, server);
+      if (!transport) {
+        return {
+          ok: false,
+          result: {
+            status: 'no_server',
+            message: `No ${server.label} language server found. Install: ${server.installHint}`,
+          },
+        };
+      }
+      // Another call may have started it while we were looking
+      instance = this.instances.get(key);
+      if (!instance) {
+        const client = new LspClient(path.resolve(workspacePath), transport, this.timings);
+        instance = { client, ready: client.start(), busy: 0 };
+        this.instances.set(key, instance);
+      }
+    }
+
+    const languageId = server.languages[path.extname(absPath).toLowerCase()]!;
+    return { ok: true, key, relPath, text, languageId, server, instance };
+  }
+
+  private async runWithInstance<T extends { status: string }>(
+    key: string,
+    server: LanguageServerDefinition,
+    instance: Instance,
+    stopOnRequestError: boolean,
+    fn: () => Promise<T>
+  ): Promise<T | { status: 'failed'; message: string }> {
+    clearTimeout(instance.idle);
+    instance.busy += 1;
+    let started = false;
+    try {
+      await instance.ready;
+      started = true;
+      const result = await fn();
+      this.failures.delete(key);
+      return result;
+    } catch (err) {
+      const message = `The ${server.label} language server failed: ${err instanceof Error ? err.message : String(err)}`;
+      if (!started || stopOnRequestError || !instance.client.alive) {
+        this.failures.set(key, { at: Date.now(), message });
+        this.stopInstance(key);
+      }
+      return { status: 'failed', message };
+    } finally {
+      instance.busy -= 1;
+      if (instance.busy === 0 && this.instances.get(key) === instance) {
+        instance.idle = setTimeout(() => this.stopInstance(key), this.idleMs);
+        instance.idle.unref();
+      }
+    }
   }
 
   private key(workspacePath: string, server: LanguageServerDefinition): string {

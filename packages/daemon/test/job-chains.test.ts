@@ -163,6 +163,7 @@ async function setup(llmUrl: string, work: string, dbPath = ':memory:') {
   });
   await fetch(`${base}/api/settings`, { method: 'PUT', headers: json, body: JSON.stringify({ localProvider: 'lmstudio', lmStudioUrl: llmUrl }) });
   const { workspace } = (await (await fetch(`${base}/api/workspaces`, { method: 'POST', headers: json, body: JSON.stringify({ path: work }) })).json()) as { workspace: { id: string } };
+  daemon.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
   const source = ((await (await fetch(`${base}/api/sessions`, { method: 'POST', headers: json, body: JSON.stringify({ workspaceId: workspace.id, approvalMode: 'auto-all' }) })).json()) as {
     session: { id: string };
   }).session;
@@ -230,13 +231,15 @@ describe('Job chains: helpers', () => {
     expect(jobFooter(2, 3, 'B')).toContain('`JOB DONE`');
   });
 
-  it('defaults chain job approvalMode to auto-all regardless of the source chat', () => {
-    expect(jobSettingsFrom(null).approvalMode).toBe('auto-all');
-    expect(jobSettingsFrom({ approvalMode: 'ask', backend: 'claude-code' } as never)).toMatchObject({
+  it('defaults chain job approvalMode to auto-edit unless the workspace is trusted and opted into Auto-All', () => {
+    expect(jobSettingsFrom(null).approvalMode).toBe('auto-edit');
+    expect(jobSettingsFrom({ approvalMode: 'auto-all', backend: 'claude-code' } as never)).toMatchObject({
       backend: 'claude-code',
-      approvalMode: 'auto-all',
+      approvalMode: 'auto-edit',
     });
-    expect(jobSettingsFrom({ approvalMode: 'auto-edit' } as never).approvalMode).toBe('auto-all');
+    expect(jobSettingsFrom(null, { trusted: true, allowAutonomousAutoAll: false }).approvalMode).toBe('auto-edit');
+    expect(jobSettingsFrom(null, { trusted: false, allowAutonomousAutoAll: true }).approvalMode).toBe('auto-edit');
+    expect(jobSettingsFrom(null, { trusted: true, allowAutonomousAutoAll: true }).approvalMode).toBe('auto-all');
   });
 });
 
@@ -566,6 +569,7 @@ describe('job chain agent fallback on quota limit', () => {
   ) {
     const db = new LocalCodeDatabase(path.join(work, '..', 'fallback.db'));
     const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
     const eventListeners = new Set<(e: AgentEvent) => void>();
     const settleListeners = new Set<(s: TurnSettled) => void>();
     const emit = (e: AgentEvent) => {
@@ -855,6 +859,7 @@ describe('parallel job chains (DAG + git worktrees)', () => {
   ) {
     const db = new LocalCodeDatabase(path.join(work, '..', 'parallel.db'));
     const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
     // Parallel worktrees need "Always push" (the fake host below never pushes)
     db.updateWorkspaceGitSync(ws.id, { autoPush: true });
     const gitService = new GitService();
@@ -1780,6 +1785,7 @@ describe('job chain deletion and orphan cleanup', () => {
     const { work } = await makeRepo();
     const db = new LocalCodeDatabase(':memory:');
     const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
     const now = Date.now();
     db.saveJobChain({
       id: 'chain_orphan',
@@ -1887,5 +1893,185 @@ describe('job chain deletion and orphan cleanup', () => {
     expect((await fetch(`${base}/api/job-chains/${chainDel.id}`)).status).toBe(404);
     expect((await fetch(`${base}/api/sessions/${delSessionId}/messages`)).status).toBe(404);
     expect((await fetch(`${base}/api/sessions/${source.id}/messages`)).status).toBe(200);
+  });
+
+  it('resumes a paused chain when the user sends a manual turn inside the paused job chat (including agent switch)', async () => {
+    const { work } = await makeRepo();
+    const llm = await startMockLlm();
+    const { base, create, waitStatus } = await setup(llm.url, work);
+
+    const chain = await create([
+      { title: 'Job 1', prompt: '[blocked]' },
+      { title: 'Job 2', prompt: 'finish the rest' },
+    ]);
+    const paused = await waitStatus(chain.id, 'paused');
+    const job1SessionId = paused.jobs[0]!.sessionId!;
+    expect(paused.jobs[0]!.status).toBe('paused');
+    expect(paused.jobs[1]!.status).toBe('pending');
+
+    // User sends a manual message directly in the paused job's chat (not via /api/job-chains/:id/resume)
+    const turnRes = await fetch(`${base}/api/sessions/${job1SessionId}/turns`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ prompt: 'please finish this job' }),
+    });
+    expect(turnRes.status).toBe(202);
+
+    // Chain should transition out of paused and run through Job 2 to done
+    const done = await waitStatus(chain.id, 'done');
+    expect(done.status).toBe('done');
+    expect(done.jobs.map((j) => j.status)).toEqual(['done', 'done']);
+    // The manual turn should have received the hidden jobFooter so the model knew to end with JOB DONE
+    const lastJob1Prompt = llm.requests
+      .flatMap((msgs) => msgs.map((m) => (typeof m.content === 'string' ? m.content : '')))
+      .find((p) => p.includes('please finish this job'));
+    expect(lastJob1Prompt).toContain('JOB DONE');
+  });
+
+  it('syncs a paused job chat agent/model switch on manual turn and on resume()', async () => {
+    const { work } = await makeRepo();
+    const db = new LocalCodeDatabase(':memory:');
+    const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
+    const child = db.createSession({
+      workspaceId: ws.id,
+      title: 'Job 1',
+      backend: 'claude-code',
+      modelId: null,
+      approvalMode: 'auto-all',
+    });
+    const now = Date.now();
+    db.saveJobChain({
+      id: 'chain_switch',
+      workspaceId: ws.id,
+      sourceSessionId: null,
+      title: 'Switch test',
+      status: 'paused',
+      pauseReason: 'usage_limit',
+      pauseMessage: 'You hit your 5-hour limit',
+      pauseRequested: false,
+      autoResume: false,
+      allowAgentFallback: true,
+      allowParallel: false,
+      maxParallel: 3,
+      resumeAt: now + 3_600_000,
+      exhaustedBackends: { 'claude-code': now + 3_600_000 },
+      defaults: {
+        backend: 'claude-code',
+        modelId: null,
+        claudeModel: null,
+        antigravityModel: null,
+        codexModel: null,
+        thinkingMode: 'default',
+        approvalMode: 'auto-all',
+        enabledMcpServers: [],
+      },
+      jobs: [
+        {
+          id: 'j1',
+          title: 'Job 1',
+          prompt: 'do something',
+          dependsOn: [],
+          backend: 'claude-code',
+          modelId: null,
+          claudeModel: null,
+          antigravityModel: null,
+          codexModel: null,
+          thinkingMode: 'default',
+          approvalMode: 'auto-all',
+          enabledMcpServers: [],
+          status: 'paused',
+          sessionId: child.id,
+          turnId: 't0',
+          attempts: 1,
+          reason: 'usage_limit',
+          message: 'You hit your 5-hour limit',
+          commitSha: null,
+          startedAt: now,
+          finishedAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const eventListeners: Array<(e: AgentEvent) => void> = [];
+    const settledListeners: Array<(s: TurnSettled) => void> = [];
+    const host: ChainHost = {
+      subscribe: (fn) => {
+        eventListeners.push(fn);
+        return () => {};
+      },
+      onTurnSettled: (fn) => {
+        settledListeners.push(fn);
+        return () => {};
+      },
+      startTurn: async () => ({ turnId: 't2' }),
+      abortTurn: () => false,
+      isRunning: () => false,
+      runningSessionIds: () => [],
+      isStopping: false,
+      turnFiles: { inFolder: () => [] },
+      isBackendAvailable: async (b) => b === 'antigravity',
+    };
+    const runner = new JobChainRunner(db, host);
+    try {
+      // User switches the paused job chat from Claude Code to Antigravity
+      const updatedSession = db.updateSession(child.id, {
+        backend: 'antigravity',
+        antigravityModel: 'gemini-2.5-pro',
+        thinkingMode: 'high',
+      })!;
+
+      const footer = await runner.resumeJobForManualTurn(updatedSession, work);
+      expect(footer).toContain('JOB DONE');
+      const running = runner.get('chain_switch')!;
+      expect(running.status).toBe('running');
+      expect(running.pauseReason).toBeNull();
+      expect(running.jobs[0]!.status).toBe('running');
+      expect(running.jobs[0]!.backend).toBe('antigravity');
+      expect(running.jobs[0]!.antigravityModel).toBe('gemini-2.5-pro');
+      expect(running.jobs[0]!.thinkingMode).toBe('high');
+
+      // Simulate the manual turn finishing with JOB DONE
+      db.insertMessage({
+        id: 'msg_done',
+        sessionId: child.id,
+        turnId: 't_manual',
+        role: 'assistant',
+        content: 'All finished.\n\nJOB DONE',
+        createdAt: Date.now(),
+      });
+      for (const fn of eventListeners) {
+        fn({
+          type: 'turn_start',
+          sessionId: child.id,
+          turnId: 't_manual',
+          userMessage: {
+            id: 'msg_u',
+            sessionId: child.id,
+            turnId: 't_manual',
+            role: 'user',
+            content: 'continue',
+            createdAt: Date.now(),
+          },
+        });
+        fn({ type: 'turn_complete', sessionId: child.id, turnId: 't_manual', status: 'completed' });
+      }
+      for (const fn of settledListeners) {
+        fn({ sessionId: child.id, turnId: 't_manual' });
+      }
+      // Settling inspects the folder with git first, so wait for the result
+      for (let i = 0; i < 250 && runner.get('chain_switch')!.status !== 'done'; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      const finished = runner.get('chain_switch')!;
+      expect(finished.status).toBe('done');
+      expect(finished.jobs[0]!.status).toBe('done');
+    } finally {
+      runner.dispose();
+      db.close();
+    }
   });
 });

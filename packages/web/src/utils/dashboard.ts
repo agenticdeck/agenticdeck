@@ -16,7 +16,14 @@ import type {
   Workspace,
 } from '../types';
 import { AGENT_LABELS, chainJobOfSession, defaultFallbackAgents } from './job-chains';
-import { expireUsageWindows, sortUsageWindows } from './usage-windows';
+import {
+  expireUsageWindows,
+  formatReset,
+  formatResetShort,
+  isFiveHourWindow,
+  isWeeklyWindow,
+  sortUsageWindows,
+} from './usage-windows';
 
 // ---- Formatting ----
 
@@ -390,6 +397,19 @@ export interface AgentQuota {
   blocked: number;
 }
 
+export interface QuotaOutlookLine {
+  key: string;
+  label: string;
+  window: UsageWindow;
+  /** Compact reset countdown ("45m", "3h", "3d"), or "" when unknown / already reset. */
+  reset: string;
+  title: string;
+}
+
+function highestWindow(windows: UsageWindow[]): UsageWindow | null {
+  return windows.reduce<UsageWindow | null>((max, w) => (!max || w.usedPercent > max.usedPercent ? w : max), null);
+}
+
 /** Current plan usage per agent (windows past their reset show as 0%), with its planned work. */
 export function quotaByAgent(usage: UsageResponse | null, agents: ForecastAgentLoad[], now = Date.now()): AgentQuota[] {
   const raw: Record<SessionBackend, UsageWindow[]> = {
@@ -406,11 +426,37 @@ export function quotaByAgent(usage: UsageResponse | null, agents: ForecastAgentL
       label: AGENT_LABELS[backend],
       noQuota: backend === 'lmstudio',
       windows,
-      highest: windows.reduce<UsageWindow | null>((max, w) => (!max || w.usedPercent > max.usedPercent ? w : max), null),
+      highest: highestWindow(windows),
       planned: load?.planned ?? 0,
       blocked: load?.blocked ?? 0,
     };
   });
+}
+
+/**
+ * Lines for the Activity tab's Quota outlook card: per agent, the highest 5-hour
+ * window (when present) and the highest remaining window (typically weekly).
+ */
+export function quotaOutlookLines(quota: AgentQuota[], now = Date.now()): QuotaOutlookLine[] {
+  const lines: QuotaOutlookLine[] = [];
+  for (const q of quota) {
+    if (q.windows.length === 0) continue;
+    const fiveHour = highestWindow(q.windows.filter((w) => isFiveHourWindow(w.label)));
+    const other = highestWindow(q.windows.filter((w) => !isFiveHourWindow(w.label)));
+    const push = (suffix: string, window: UsageWindow) => {
+      const fullReset = formatReset(window, now);
+      lines.push({
+        key: `${q.backend}:${suffix || 'other'}`,
+        label: suffix ? `${q.label} ${suffix}` : q.label,
+        window,
+        reset: formatResetShort(window, now),
+        title: fullReset ? `${window.group} · ${window.label} · ${fullReset}` : `${window.group} · ${window.label}`,
+      });
+    };
+    if (fiveHour) push('5h', fiveHour);
+    if (other) push(isWeeklyWindow(other.label) ? '7d' : '', other);
+  }
+  return lines;
 }
 
 export function headroom(w: UsageWindow): number {

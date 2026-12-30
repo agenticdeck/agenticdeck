@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { permissionRulesAgentsText, type CodexTransport } from '../utils/codex-transport';
 import type { PermissionRule, PermissionRuleKind } from '../types';
 
 /**
  * Per-folder allow / deny rules on top of the approval modes. Saved right away (not with the
  * modal's Save button), shared by every chat in the folder.
  */
-export const PermissionRulesPanel: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
+export const PermissionRulesPanel: React.FC<{ workspaceId: string; codexTransport: CodexTransport }> = ({
+  workspaceId,
+  codexTransport,
+}) => {
   const [rules, setRules] = useState<PermissionRule[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kind, setKind] = useState<PermissionRuleKind>('command');
@@ -117,8 +121,7 @@ export const PermissionRulesPanel: React.FC<{ workspaceId: string }> = ({ worksp
             Deny wins over allow and blocks the action in every mode. Allow skips the approval card when every
             command / path of the action matches. Commands: <code>*</code> matches any text. Paths are relative to
             the folder: <code>*</code> stays in one folder, <code>**</code> crosses folders, a plain folder name
-            covers everything inside it. Local models and Claude Code follow these rules; Antigravity, Codex and Gemini don&apos;t
-            ask AgenticDeck for approval, so it doesn&apos;t.
+            covers everything inside it. {permissionRulesAgentsText(codexTransport)}
           </p>
         </>
       )}

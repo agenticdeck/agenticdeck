@@ -24,6 +24,7 @@ describe('planFirstGuarantee', () => {
     }
     expect(planFirstGuarantee('claude-code').text).toMatch(/hooks/);
     expect(planFirstGuarantee('codex').text).toMatch(/MCP/);
+    expect(planFirstGuarantee('codex').text).toMatch(/deny rules for commands don't apply/);
     expect(planFirstGuarantee('antigravity').text).toMatch(/not enforced by AgenticDeck.*MCP/);
   });
 });

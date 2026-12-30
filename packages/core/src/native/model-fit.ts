@@ -1,5 +1,6 @@
 import type { NativeEngineVariant } from './engine-installer.js';
 import type { GpuInfo } from './gpu.js';
+import { kvBytesPerToken } from './kv-cache.js';
 
 const MIB = 1024 * 1024;
 
@@ -30,9 +31,28 @@ export function memoryBudget(gpu: GpuInfo, ramBytes: number, variant: NativeEngi
   return { gpuBytes: gpuBytes > 0 ? Math.min(gpuBytes, totalBytes) : undefined, totalBytes };
 }
 
+/** Estimated KV-cache memory in bytes for a given context length and quantization (`q8_0` ≈ half of `f16`). */
+export function estimateKvCacheBytes(
+  contextLength: number,
+  f16BytesPerToken: number,
+  quant: 'f16' | 'q8_0' = 'f16'
+): number {
+  return contextLength * kvBytesPerToken(f16BytesPerToken, quant);
+}
+
 /** Where a model of this size would run; undefined when the GPU's memory is unknown and the RAM is enough. */
-export function modelFit(sizeBytes: number, moe: boolean, budget: MemoryBudget): ModelFit | undefined {
-  const needed = sizeBytes / 0.9; // context and compute buffers
+export function modelFit(
+  sizeBytes: number,
+  moe: boolean,
+  budget: MemoryBudget,
+  kv?: { contextLength: number; contextBytesPerToken?: number; kvCacheQuant?: 'f16' | 'q8_0' }
+): ModelFit | undefined {
+  const needed =
+    kv?.contextBytesPerToken && kv.contextLength > 0
+      ? sizeBytes +
+        estimateKvCacheBytes(kv.contextLength, kv.contextBytesPerToken, kv.kvCacheQuant ?? 'f16') +
+        1024 * MIB
+      : sizeBytes / 0.9; // context and compute buffers
   if (budget.gpuBytes !== undefined && needed <= budget.gpuBytes) return 'gpu';
   if (needed > budget.totalBytes) return 'disk';
   if (budget.gpuBytes === undefined) return undefined;

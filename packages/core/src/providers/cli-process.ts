@@ -1,7 +1,10 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { stderrTail } from '../agent/turn-failure.js';
-import type { TurnFailureDetails } from '../types/index.js';
+import { sanitizeChildEnv } from '../process/env-hygiene.js';
+import { spawnIsolatedProcess } from '../process/process-isolation.js';
+import { wrapCommandForSandbox } from '../process/sandbox.js';
+import type { EnvHygieneOptions, SandboxConfig, TurnFailureDetails } from '../types/index.js';
 
 /** Output kept for error reports. */
 const KEEP_CHARS = 64_000;
@@ -21,6 +24,10 @@ export interface CliProcessOptions {
   signal?: AbortSignal;
   /** One parsed JSON line of stdout. */
   onJson: (event: Record<string, unknown>, child: ChildProcess) => void;
+  /** Optional child-process env secret stripping config (off when omitted for backward compatibility). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config (default: mode 'off'). Fails closed if unavailable. */
+  sandbox?: SandboxConfig;
 }
 
 export interface CliProcessResult {
@@ -40,17 +47,42 @@ export interface CliProcessResult {
  * Runs an agent CLI that streams JSON lines, for every CLI runner. Rejects only when the
  * process can't be started; it always settles once the process ends or `signal` fires.
  */
-export function runCliProcess(options: CliProcessOptions): Promise<CliProcessResult> {
+export async function runCliProcess(options: CliProcessOptions): Promise<CliProcessResult> {
   const { signal } = options;
-  return new Promise((resolve, reject) => {
-    const useStdin = typeof options.stdin === 'string';
-    const child = spawn(options.binary, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+  const useStdin = typeof options.stdin === 'string';
 
+  const sanitizedEnv =
+    options.envHygiene && (options.envHygiene === true || options.envHygiene.enabled !== false)
+      ? sanitizeChildEnv(options.env, typeof options.envHygiene === 'object' ? options.envHygiene : {})
+      : options.env;
+
+  let spawnBinary = options.binary;
+  let spawnArgs = options.args;
+  let spawnCwd = options.cwd;
+  let spawnEnv = sanitizedEnv;
+
+  if (options.sandbox && options.sandbox.mode !== 'off') {
+    const wrapped = wrapCommandForSandbox(options.binary, options.args, options.cwd, options.sandbox, {
+      env: sanitizedEnv,
+    });
+    spawnBinary = wrapped.command;
+    spawnArgs = wrapped.args;
+    spawnCwd = wrapped.cwd;
+    if (wrapped.envOverrides) {
+      spawnEnv = { ...sanitizedEnv, ...wrapped.envOverrides };
+    }
+  }
+
+  const isolated = await spawnIsolatedProcess(spawnBinary, spawnArgs, {
+    cwd: spawnCwd,
+    env: spawnEnv,
+    stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    label: 'AgenticDeck agent turn',
+    scopePrefix: 'turn',
+  });
+  const { child } = isolated;
+
+  return new Promise((resolve, reject) => {
     const result: CliProcessResult = {
       exitCode: null,
       exitSignal: null,
@@ -90,25 +122,25 @@ export function runCliProcess(options: CliProcessOptions): Promise<CliProcessRes
       settled = true;
       signal?.removeEventListener('abort', onAbort);
       for (const t of timers) clearTimeout(t);
-      if (error) return reject(error);
+      if (error) {
+        void isolated.cleanupSurvivors({ graceMs: 250 });
+        return reject(error);
+      }
       if (lineBuf.trim() && !result.aborted) onLine(lineBuf);
-      resolve(result);
+      // Reap any detached/sandboxed descendants (e.g. bwrap/Godot) left in this turn's scope.
+      // Bounded so turn completion can never hang even if systemctl is slow.
+      void Promise.race([
+        isolated.cleanupSurvivors({ graceMs: 1000 }),
+        new Promise<void>((r) => setTimeout(r, 2500).unref()),
+      ]).then(() => resolve(result));
     };
 
     const onAbort = () => {
       result.aborted = true;
-      try {
-        if (process.platform === 'win32' && child.pid) {
-          execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-        } else {
-          child.kill('SIGTERM');
-        }
-      } catch {
-        // Already gone, or it can't be killed: the timer below still ends the turn
-      }
+      isolated.signalTreeSync('SIGTERM');
       timers.push(
         setTimeout(() => {
-          child.kill('SIGKILL');
+          void isolated.terminateTree({ immediate: true });
           finish();
         }, ABORT_GRACE_MS)
       );

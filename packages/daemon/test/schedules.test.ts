@@ -82,6 +82,7 @@ describe('schedule rules', () => {
 async function setup() {
   db = new LocalCodeDatabase(path.join(await tmp(), 'state.db'));
   const workspace = db.createOrOpenWorkspace(await tmp(), 'ws');
+  db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
   const events: Array<(e: AgentEvent) => void> = [];
   const settled: Array<(s: TurnSettled) => void> = [];
   const chainListeners: Array<(e: JobChainUpdatedEvent) => void> = [];
@@ -242,6 +243,7 @@ describe('schedules API', () => {
     const port = (mockLlm.address() as { port: number }).port;
     daemon.db.updateSettings({ localProvider: 'lmstudio', lmStudioUrl: `http://127.0.0.1:${port}` });
     const workspace = daemon.db.createOrOpenWorkspace(await tmp(), 'ws');
+    daemon.db.updateWorkspaceSecurity(workspace.id, { trusted: true });
     const call = async (method: string, url: string, body?: unknown) => {
       const res = await fetch(`${daemon!.url}${url}`, {
         method,

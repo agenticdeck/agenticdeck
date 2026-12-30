@@ -235,6 +235,9 @@ const CHAIN_PAUSE_DETAIL: Record<string, string> = {
   error: 'Job chain failed',
   step_limit: 'Job chain hit step limit',
   push_conflict: 'Job chain push conflict',
+  verify_failed: 'Job chain verification failed',
+  sensitive_changes: 'Job chain paused (review sensitive changes)',
+  ci_failed: 'Job chain CI checks failed',
   usage_limit: 'Job chain paused (usage limit)',
   missing_marker: 'Job chain paused (needs review)',
 };

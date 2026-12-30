@@ -18,11 +18,13 @@ import type {
   ApprovalRequest,
   CheckpointInfo,
   ClaudeCliStatus,
+  EnvHygieneOptions,
   MessageAttachment,
   MessageImage,
   TurnFailureDetails,
   PermissionRule,
   PlanItem,
+  SandboxConfig,
   StoredMessage,
   ToolCall,
   ToolRiskLevel,
@@ -99,6 +101,17 @@ function parseClaudeAuthOutput(raw: string, exitOk: boolean): {
     };
   }
   return { authenticated: exitOk ? true : false, accountInfo: null };
+}
+
+/**
+ * Enables Claude Code's deferred MCP tool search by default so MCP schemas
+ * are lazy-loaded on demand instead of sent on every turn.
+ */
+export function applyClaudeToolSearchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.ENABLE_TOOL_SEARCH === undefined) {
+    env.ENABLE_TOOL_SEARCH = 'auto';
+  }
+  return env;
 }
 
 async function checkClaudeAuthStatus(
@@ -210,6 +223,14 @@ export interface ClaudeCodeTurnOptions {
   readOnly?: boolean;
   /** Workspace permission rules: deny → `--disallowedTools` and auto-deny; allow → auto-approve prompts. */
   getPermissionRules?: () => PermissionRule[];
+  /** Built-in baseline safety deny rules (default: true). */
+  baselineSafety?: boolean;
+  /** Skip loading repository `.mcp.json` servers via `--strict-mcp-config` (untrusted workspaces). */
+  disableRepoMcp?: boolean;
+  /** Optional child-process env secret stripping config (adds 'claude' profile automatically). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config for the Claude Code CLI process. */
+  sandbox?: SandboxConfig;
   /** The chat's saved plan, so `TaskUpdate` calls can find items made in earlier turns. */
   plan?: PlanItem[];
   /** Saves the plan built from `TodoWrite` / `TaskCreate` / `TaskUpdate` calls. */
@@ -262,6 +283,8 @@ export function buildClaudeCodeInvocation(options: {
   interactivePermissions?: boolean;
   /** Code review turn: every write tool is disallowed, no MCP server is loaded. */
   readOnly?: boolean;
+  /** Skip loading repository `.mcp.json` servers (`--strict-mcp-config`). */
+  disableRepoMcp?: boolean;
   /** Claude tool specs to pass as `--disallowedTools` (from deny permission rules). */
   disallowedTools?: string[];
 }): { args: string[]; stdinPayload: string | null; keepStdinOpen: boolean } {
@@ -340,14 +363,19 @@ export function buildClaudeCodeInvocation(options: {
     if (useInteractivePermissions) {
       extraArgs.push('--permission-prompt-tool', 'stdio');
     }
-  } else if (options.approvalMode === 'auto-all') {
-    extraArgs.push('--dangerously-skip-permissions');
   } else {
-    if (options.approvalMode === 'auto-edit') {
-      extraArgs.push('--permission-mode', 'acceptEdits');
+    if (options.disableRepoMcp) {
+      extraArgs.push('--strict-mcp-config');
     }
-    if (useInteractivePermissions) {
-      extraArgs.push('--permission-prompt-tool', 'stdio');
+    if (options.approvalMode === 'auto-all') {
+      extraArgs.push('--dangerously-skip-permissions');
+    } else {
+      if (options.approvalMode === 'auto-edit') {
+        extraArgs.push('--permission-mode', 'acceptEdits');
+      }
+      if (useInteractivePermissions) {
+        extraArgs.push('--permission-prompt-tool', 'stdio');
+      }
     }
   }
 
@@ -427,6 +455,7 @@ export async function runClaudeCodeTurn(options: ClaudeCodeTurnOptions): Promise
   const env = { ...getAugmentedEnv() };
   // Avoid nested-session refusal if AgenticDeck was started from inside a Claude Code terminal
   delete env.CLAUDECODE;
+  applyClaudeToolSearchEnv(env);
 
   const claudeBin = options.binaryOverride ?? findBinaryInPath('claude', env);
   if (!claudeBin) {
@@ -466,8 +495,11 @@ export async function runClaudeCodeTurn(options: ClaudeCodeTurnOptions): Promise
     model: resolveClaudeModel(options.model, { cwd: workspacePath, env }),
     effort: options.effort,
     readOnly: options.readOnly,
+    disableRepoMcp: options.disableRepoMcp,
     interactivePermissions: Boolean(options.requestApproval) && (options.readOnly || approvalMode !== 'auto-all'),
-    disallowedTools: claudeDisallowedTools(options.getPermissionRules?.()),
+    disallowedTools: claudeDisallowedTools(options.getPermissionRules?.(), {
+      baselineSafety: options.baselineSafety !== false,
+    }),
   });
   const args = options.argsOverride ?? built.args;
   const stdinPayload = built.stdinPayload;
@@ -567,7 +599,8 @@ export async function runClaudeCodeTurn(options: ClaudeCodeTurnOptions): Promise
       options.getPermissionRules?.(),
       toolName,
       toolInput,
-      workspacePath
+      workspacePath,
+      { baselineSafety: options.baselineSafety }
     );
     if (permission.verdict === 'deny') {
       writeControlResponse(requestId, {
@@ -946,6 +979,13 @@ export async function runClaudeCodeTurn(options: ClaudeCodeTurnOptions): Promise
     }
   };
 
+  const claudeEnvHygiene: EnvHygieneOptions | false | undefined =
+    options.envHygiene === true
+      ? { profile: 'claude' }
+      : typeof options.envHygiene === 'object'
+        ? { profile: 'claude', ...options.envHygiene }
+        : options.envHygiene;
+
   const run = await runCliProcess({
     binary: claudeBin,
     args,
@@ -954,6 +994,8 @@ export async function runClaudeCodeTurn(options: ClaudeCodeTurnOptions): Promise
     stdin: stdinPayload,
     keepStdinOpen,
     signal,
+    envHygiene: claudeEnvHygiene,
+    sandbox: options.sandbox,
     onJson: (evt, proc) => {
       child = proc;
       handleEvent(evt);

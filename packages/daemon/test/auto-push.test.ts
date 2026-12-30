@@ -106,6 +106,7 @@ describe('Always-push workflow', () => {
     const json = { 'Content-Type': 'application/json' };
     await fetch(`${base}/api/settings`, { method: 'PUT', headers: json, body: JSON.stringify({ localProvider: 'lmstudio', lmStudioUrl: llmUrl }) });
     const { workspace } = (await (await fetch(`${base}/api/workspaces`, { method: 'POST', headers: json, body: JSON.stringify({ path: work }) })).json()) as { workspace: { id: string } };
+    daemon!.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
 
     // main can't be the work branch
     const bad = await fetch(`${base}/api/workspaces/${workspace.id}/git-sync`, { method: 'PUT', headers: json, body: JSON.stringify({ autoPush: true, workBranch: 'main', writeRules: true }) });

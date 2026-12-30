@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, ShieldAlert, Webhook } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight, Download, ShieldAlert, Webhook } from 'lucide-react';
 import { api } from '../api';
-import type { HooksStatus, SkillSummary } from '../types';
+import type { HooksStatus, SkillSummary, StarterSkillStatus } from '../types';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -112,7 +112,18 @@ export const HooksTrustBanner: React.FC<{ workspaceId: string; sessionId: string
 /** Read-only list of the folder's skills and hooks, in ⚙ Chat settings. */
 export const SkillsHooksPanel: React.FC<{ workspaceId: string; sessionId: string }> = ({ workspaceId, sessionId }) => {
   const [skills, setSkills] = useState<SkillSummary[] | null>(null);
+  const [starterSkills, setStarterSkills] = useState<StarterSkillStatus[] | null>(null);
+  const [showStarterSkills, setShowStarterSkills] = useState(false);
+  const [installingSkillId, setInstallingSkillId] = useState<string | null>(null);
+  const [starterNotice, setStarterNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const { status, error, setTrust } = useHooks(workspaceId, sessionId);
+
+  const loadSkills = useCallback(() => {
+    api
+      .getSkills(workspaceId, sessionId)
+      .then((r) => setSkills(r.skills))
+      .catch(() => setSkills([]));
+  }, [workspaceId, sessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,10 +131,36 @@ export const SkillsHooksPanel: React.FC<{ workspaceId: string; sessionId: string
       .getSkills(workspaceId, sessionId)
       .then((r) => !cancelled && setSkills(r.skills))
       .catch(() => !cancelled && setSkills([]));
+    api
+      .getStarterSkills(workspaceId, sessionId)
+      .then((r) => !cancelled && setStarterSkills(r.skills))
+      .catch(() => !cancelled && setStarterSkills([]));
     return () => {
       cancelled = true;
     };
   }, [workspaceId, sessionId]);
+
+  const handleInstallStarterSkill = async (skillId: string) => {
+    setInstallingSkillId(skillId);
+    setStarterNotice(null);
+    try {
+      const res = await api.installStarterSkill(workspaceId, skillId, { sessionId });
+      setStarterSkills(res.skills);
+      if (res.ok) {
+        loadSkills();
+        setStarterNotice({
+          kind: 'success',
+          text: `Installed ${res.skill?.name ?? skillId} into .localcode/skills/.`,
+        });
+      } else {
+        setStarterNotice({ kind: 'error', text: res.error || `Failed to install ${skillId}.` });
+      }
+    } catch (err) {
+      setStarterNotice({ kind: 'error', text: errorText(err) });
+    } finally {
+      setInstallingSkillId(null);
+    }
+  };
 
   return (
     <>
@@ -147,6 +184,45 @@ export const SkillsHooksPanel: React.FC<{ workspaceId: string; sessionId: string
             None in this folder. Skills are read from <code>.localcode/skills/*/SKILL.md</code> and{' '}
             <code>.claude/skills/*/SKILL.md</code>.
           </p>
+        )}
+        {starterSkills && starterSkills.length > 0 && (
+          <div className="mt-2">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              aria-expanded={showStarterSkills}
+              onClick={() => setShowStarterSkills((v) => !v)}
+            >
+              {showStarterSkills ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Starter skills (<code>obra/superpowers</code>, MIT)
+            </button>
+            {showStarterSkills && (
+              <div className="mt-2">
+                {starterNotice && <div className={`toast-banner ${starterNotice.kind}`}>{starterNotice.text}</div>}
+                <ul className="permission-rules-list">
+                  {starterSkills.map((sk) => (
+                    <li key={sk.id} className="permission-rule" title={sk.sourceUrl}>
+                      <span className="permission-rule-kind">{sk.name}</span>
+                      <span className="flex-1">{sk.description}</span>
+                      {sk.installed ? (
+                        <span className="badge emerald">Installed</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={installingSkillId === sk.id}
+                          onClick={() => void handleInstallStarterSkill(sk.id)}
+                        >
+                          <Download size={12} />
+                          {installingSkillId === sk.id ? 'Installing…' : 'Install'}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
         )}
       </div>
 

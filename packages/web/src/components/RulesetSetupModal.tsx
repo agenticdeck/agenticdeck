@@ -424,6 +424,14 @@ export const RulesetSetupModal: React.FC<RulesetSetupModalProps> = ({
                   />
                   <span>Include &ldquo;Releases&rdquo; section</span>
                 </label>
+                <label className="ruleset-setup-check">
+                  <input
+                    type="checkbox"
+                    checked={form.enableVisualStyle}
+                    onChange={(e) => updateField('enableVisualStyle', e.target.checked)}
+                  />
+                  <span>Include &ldquo;Visual style&rdquo; section</span>
+                </label>
               </div>
 
               <label className="ruleset-setup-field">

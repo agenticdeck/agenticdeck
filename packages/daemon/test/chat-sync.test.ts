@@ -71,6 +71,7 @@ async function makeWorld() {
     const { workspace } = (await (
       await fetch(`${base}/api/workspaces`, { method: 'POST', headers: json, body: JSON.stringify({ path: work }) })
     ).json()) as { workspace: { id: string } };
+    d.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
     return { d, base, work, workspaceId: workspace.id };
   }
   return { root, origin, machine };

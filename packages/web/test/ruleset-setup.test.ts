@@ -50,6 +50,20 @@ describe('ruleset setup form helpers', () => {
     expect(parseDenyPathsText('a, b\nc\n\n')).toEqual(['a', 'b', 'c']);
   });
 
+  it('switches the visual-style section on and off', () => {
+    const form = formValuesFromConfig(normalizeRepoRulesetConfig({}));
+    expect(form.enableVisualStyle).toBe(false);
+
+    const on = configFromFormValues({ ...form, enableVisualStyle: true });
+    expect(on.enabledSections).toEqual(['visual-style']);
+
+    const base = normalizeRepoRulesetConfig(on);
+    expect(formValuesFromConfig(base).enableVisualStyle).toBe(true);
+    const off = configFromFormValues({ ...form, enableVisualStyle: false }, base);
+    expect(off.enabledSections).toEqual([]);
+    expect(off.disabledSections).toEqual([]);
+  });
+
   it('summarizes managed plan status clearly', () => {
     const basePlan: RulesetPlanResponse = {
       workspaceId: 'w1',

@@ -438,7 +438,7 @@ export const GitPrDrawer: React.FC<GitPrDrawerProps> = ({
     try {
       const drafted = await api.draftPullRequest(workspaceId, {
         base: prBase || defaultBase,
-        modelId: modelId ?? undefined,
+        mainModelId: modelId ?? undefined,
         sessionId: sessionId ?? undefined,
       });
       setPrTitle(drafted.title);

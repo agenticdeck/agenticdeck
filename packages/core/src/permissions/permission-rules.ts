@@ -1,5 +1,10 @@
 import path from 'node:path';
 import type { PermissionRule, PermissionRuleKind } from '../types/index.js';
+import {
+  claudeBaselineDisallowedTools,
+  matchBaselineCommandDeny,
+  matchBaselinePathDeny,
+} from './baseline-safety.js';
 
 /**
  * Per-workspace allow / deny rules on top of the three approval modes.
@@ -48,6 +53,9 @@ export function toolTargets(toolName: string, args: Record<string, unknown>): To
     case 'list_dir':
     case 'diagnostics':
     case 'code_impact':
+    case 'lsp_symbols':
+    case 'lsp_definition':
+    case 'lsp_references':
       push(paths, args.path);
       break;
     case 'grep':
@@ -140,30 +148,57 @@ function ruleMatches(rule: PermissionRule, kind: PermissionRuleKind, target: str
   return kind === 'command' ? commandMatches(rule.pattern, target) : pathMatches(rule.pattern, target);
 }
 
-/** Decides a tool call against the workspace's rules. Paths outside the workspace never auto-allow. */
+export interface EvaluatePermissionOptions {
+  /** Enable built-in baseline safety deny rules (default: true). */
+  baselineSafety?: boolean;
+  /** Override user home directory for baseline path matching (for tests). */
+  homeDir?: string;
+  /** Override LOCAL_CODE_HOME directory for baseline path matching (for tests). */
+  localCodeHome?: string;
+}
+
+/** Decides a tool call against the workspace's rules and built-in baseline safety rules. Paths outside the workspace never auto-allow. */
 export function evaluatePermission(
   rules: PermissionRule[] | undefined,
   toolName: string,
   args: Record<string, unknown>,
-  workspacePath: string
+  workspacePath: string,
+  options: EvaluatePermissionOptions = {}
 ): PermissionVerdict {
-  if (!rules || rules.length === 0) return { verdict: 'none' };
+  const baselineEnabled = options.baselineSafety !== false;
+  const hasRules = Boolean(rules && rules.length > 0);
+  if (!hasRules && !baselineEnabled) return { verdict: 'none' };
+
   const targets = toolTargets(toolName, args);
-  const items: Array<{ kind: PermissionRuleKind; value: string | null }> = [
-    ...targets.commands.map((c) => ({ kind: 'command' as const, value: c })),
-    ...targets.paths.map((p) => ({ kind: 'path' as const, value: toWorkspaceRelative(workspacePath, p) })),
+  const items: Array<{ kind: PermissionRuleKind; value: string | null; raw: string }> = [
+    ...targets.commands.map((c) => ({ kind: 'command' as const, value: c, raw: c })),
+    ...targets.paths.map((p) => ({ kind: 'path' as const, value: toWorkspaceRelative(workspacePath, p), raw: p })),
   ];
   if (items.length === 0) return { verdict: 'none' };
 
   for (const item of items) {
-    if (item.value === null) continue;
-    const deny = rules.find((r) => r.action === 'deny' && ruleMatches(r, item.kind, item.value as string));
-    if (deny) return { verdict: 'deny', rule: deny };
+    if (hasRules && item.value !== null) {
+      const deny = rules!.find((r) => r.action === 'deny' && ruleMatches(r, item.kind, item.value as string));
+      if (deny) return { verdict: 'deny', rule: deny };
+    }
+    if (baselineEnabled) {
+      const baselineDeny =
+        item.kind === 'command'
+          ? matchBaselineCommandDeny(item.raw)
+          : matchBaselinePathDeny(item.raw, workspacePath, {
+              homeDir: options.homeDir,
+              localCodeHome: options.localCodeHome,
+            });
+      if (baselineDeny) return { verdict: 'deny', rule: baselineDeny };
+    }
   }
+
+  if (!hasRules) return { verdict: 'none' };
+
   const allowed: PermissionRule[] = [];
   for (const item of items) {
     if (item.value === null) return { verdict: 'none' };
-    const allow = rules.find((r) => r.action === 'allow' && ruleMatches(r, item.kind, item.value as string));
+    const allow = rules!.find((r) => r.action === 'allow' && ruleMatches(r, item.kind, item.value as string));
     if (!allow) return { verdict: 'none' };
     allowed.push(allow);
   }
@@ -216,28 +251,46 @@ export function sanitizePermissionRules(input: unknown): PermissionRule[] {
 /**
  * Claude Code `--disallowedTools` entries for the deny rules, so they hold even when Claude
  * doesn't ask (Auto-All / accept-edits). Command `git push*` → `Bash(git push:*)`.
+ * Pass `{ baselineSafety: true }` to also include expressible built-in baseline deny rules.
  */
-export function claudeDisallowedTools(rules: PermissionRule[] | undefined): string[] {
+export function claudeDisallowedTools(
+  rules: PermissionRule[] | undefined,
+  options?: { baselineSafety?: boolean }
+): string[] {
   const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (spec: string) => {
+    if (seen.has(spec)) return;
+    seen.add(spec);
+    out.push(spec);
+  };
+
   for (const rule of rules ?? []) {
     if (rule.action !== 'deny') continue;
     if (rule.kind === 'command') {
       const p = normalizeCommand(rule.pattern);
       if (p === '*') {
-        out.push('Bash');
+        add('Bash');
       } else if (p.endsWith('*') && !p.slice(0, -1).includes('*')) {
-        out.push(`Bash(${p.slice(0, -1).trimEnd()}:*)`);
+        add(`Bash(${p.slice(0, -1).trimEnd()}:*)`);
       } else if (!p.includes('*')) {
-        out.push(`Bash(${p})`);
+        add(`Bash(${p})`);
       }
     } else {
       const p = normalizePathPattern(rule.pattern);
       const spec = p.includes('*') ? p : `${p}/**`;
       for (const tool of ['Read', 'Edit', 'Write']) {
-        out.push(`${tool}(./${spec})`);
-        if (!p.includes('*')) out.push(`${tool}(./${p})`);
+        add(`${tool}(./${spec})`);
+        if (!p.includes('*')) add(`${tool}(./${p})`);
       }
     }
   }
+
+  if (options?.baselineSafety) {
+    for (const spec of claudeBaselineDisallowedTools()) {
+      add(spec);
+    }
+  }
+
   return out;
 }

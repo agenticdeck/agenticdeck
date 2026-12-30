@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { getLocalCodeHome, isSingleExecutable } from '@local-code/core';
 import { DaemonHttpClient, ensureDaemon } from './daemon-client.js';
+import { runChainCommand } from './headless-runner.js';
 import { startPortableTui } from './portable-tui.js';
 
 function printHelp(): void {
@@ -12,6 +13,10 @@ Usage:
   local_code                    Launch Web UI (portable .exe) or TUI (terminal)
   local_code web [--no-open]    Start daemon + embedded Web UI and open browser
   local_code tui                Launch interactive terminal TUI in current folder
+  local_code run-chain <spec.json>
+                                Run a job chain headless (CI); see docs/HEADLESS_RUNNER.md
+      [--workspace <dir>] [--sandbox off|bwrap|container] [--sandbox-network]
+      [--audit-out <dir>] [--allow-auto-all] [--timeout-min <n>] [--push] [--keep-home]
   local_code auth github        Authenticate with GitHub via OAuth Device Flow
   local_code daemon status      Check whether the local_code daemon is running
   local_code daemon start       Run the daemon in the foreground
@@ -51,7 +56,7 @@ async function runGitHubAuth(args: string[]): Promise<void> {
   const fromGh = args.includes('--from-gh');
 
   const conn = await ensureDaemon();
-  const client = new DaemonHttpClient(conn.baseUrl);
+  const client = new DaemonHttpClient(conn.baseUrl, conn.authToken);
   try {
     if (cliToken) {
       const res = await client.connectGitHubToken(cliToken);
@@ -115,7 +120,10 @@ async function runWebMode(autoOpen: boolean): Promise<void> {
   console.log('');
 
   if (autoOpen) {
-    openInBrowser(conn.baseUrl);
+    const openUrl = conn.authToken
+      ? `${conn.baseUrl}/api/auth/local/bootstrap?token=${encodeURIComponent(conn.authToken)}`
+      : conn.baseUrl;
+    openInBrowser(openUrl);
   }
 
   if (conn.embeddedDaemon) {
@@ -132,7 +140,7 @@ async function runWebMode(autoOpen: boolean): Promise<void> {
 
 async function runTuiMode(): Promise<void> {
   const conn = await ensureDaemon();
-  const client = new DaemonHttpClient(conn.baseUrl);
+  const client = new DaemonHttpClient(conn.baseUrl, conn.authToken);
   const { workspace } = await client.openWorkspace(process.cwd());
   const { models } = await client.listModels().catch(() => ({ models: [] }));
   const defaultModel =
@@ -195,6 +203,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   if (flags.has('--help') || argv.includes('-h') || cmd === 'help') {
     printHelp();
     return;
+  }
+
+  if (cmd === 'run-chain') {
+    const abort = new AbortController();
+    const interrupt = () => {
+      // A second signal stops at once
+      if (abort.signal.aborted) process.exit(130);
+      abort.abort();
+    };
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+    // Exit explicitly: a leftover handle must not keep a CI job waiting
+    process.exit(await runChainCommand(argv.filter((a, i) => i !== argv.indexOf(cmd)), abort.signal));
   }
 
   if (cmd === 'auth' && positional[1] === 'github') {

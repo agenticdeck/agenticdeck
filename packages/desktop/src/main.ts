@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, shell } from 'electron';
 import { CredentialStore, getLocalCodeHome } from '@local-code/core';
-import { startDaemon, type RunningDaemon } from '@local-code/daemon';
+import { LOCAL_AUTH_COOKIE, startDaemon, type RunningDaemon } from '@local-code/daemon';
 import { applyUpdateAndRelaunch, cleanupUpdateArtifacts } from './app-update-apply';
 import { AppUpdater } from './app-updater';
 import { closeWarningText, createCloseGuard } from './close-warning';
@@ -84,7 +84,7 @@ async function bootDaemon(onSettingsChanged?: () => void): Promise<RunningDaemon
 }
 
 /** Opens the app window; without a `url` it shows the starting page until `openApp`. */
-function createWindow(url?: string): BrowserWindow {
+function createWindow(url?: string, localAuthToken?: string): BrowserWindow {
   const iconPath = path.join(__dirname, 'icon.png');
   // Open at ~90% of the screen's work area (capped) so the full top bar fits on first launch
   const workArea = screen.getPrimaryDisplay().workAreaSize;
@@ -180,14 +180,26 @@ function createWindow(url?: string): BrowserWindow {
     mainWindow = null;
   });
 
-  if (url) openApp(win, url);
+  if (url) void openApp(win, url, localAuthToken);
   else void win.loadURL(STARTING_PAGE_URL);
   return win;
 }
 
-function openApp(win: BrowserWindow, url: string): void {
+async function openApp(win: BrowserWindow, url: string, localAuthToken?: string): Promise<void> {
   // Microphone (voice input) and clipboard writes for the app's own origin only
   restrictPermissions(win.webContents.session, url);
+  if (localAuthToken) {
+    // Authenticate the renderer before loading so HTML, API, WS, and local-image requests all carry the cookie
+    await win.webContents.session.cookies.set({
+      url,
+      name: LOCAL_AUTH_COOKIE,
+      value: localAuthToken,
+      httpOnly: true,
+      sameSite: 'strict',
+      path: '/',
+    });
+  }
+  if (win.isDestroyed()) return;
   // Going back must not return to the starting page
   win.webContents.once('did-navigate', () => win.webContents.navigationHistory.clear());
   void win.loadURL(url);
@@ -203,6 +215,7 @@ if (isSmokeTest) {
         port: 0,
         dbPath: ':memory:',
         webDistDir: path.join(__dirname, 'web'),
+        localAuthFilePath: false,
       });
       const healthRes = await fetch(`${d.url}/api/health`);
       const htmlRes = await fetch(`${d.url}/`);
@@ -290,7 +303,7 @@ if (isSmokeTest) {
           mainWindow.show();
           mainWindow.focus();
         } else if (daemon) {
-          mainWindow = createWindow(daemon.url);
+          mainWindow = createWindow(daemon.url, daemon.localAuthToken);
         }
       },
       getRunningTurns: () => daemon?.sessions.runningTurns() ?? [],
@@ -332,6 +345,12 @@ if (isSmokeTest) {
       void handleSecondInstance(additionalData);
     });
 
+    ipcMain.handle('auth:localToken', (event) => {
+      if (!daemon) return null;
+      const senderUrl = event.senderFrame?.url ?? '';
+      if (!isAppUrl(senderUrl, daemon.url)) return null;
+      return daemon.localAuthToken;
+    });
     ipcMain.handle('app:info', () => currentIdentity);
     ipcMain.handle('app-update:state', () => appUpdater.getState());
     ipcMain.handle('app-update:check', () => appUpdater.checkForUpdates({ manual: true }));
@@ -382,7 +401,7 @@ if (isSmokeTest) {
           return;
         }
         flashOnAgentEvents(daemon.sessions, () => mainWindow);
-        openApp(win, daemon.url);
+        await openApp(win, daemon.url, daemon.localAuthToken);
         appUpdater.start();
       } catch (err) {
         dialog.showErrorBox(

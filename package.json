@@ -23,7 +23,8 @@
     "build:portable:appimage": "pnpm build:portable && bash scripts/build-appimage.sh",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check:hygiene": "node scripts/check-hygiene.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -98,14 +98,16 @@ import { LiveActivityBar } from './components/LiveActivityBar';
 import { activityStartedAt, liveViewFromState, type ModelLoadingView } from './utils/live-state';
 import { HooksTrustBanner } from './components/SkillsHooksPanel';
 import { PlanPanel } from './components/PlanPanel';
-import { PlanFirstBar, PlanFirstToggle } from './components/PlanFirstControls';
+import { PlanFirstBar, PlanFirstToggle, type PlanApproveOverride } from './components/PlanFirstControls';
 import { canApprovePlan } from './utils/plan-first';
 import { MicButton } from './components/MicButton';
 import { insertDictation } from './utils/wav';
 import { copyTextToClipboard, isPointerMove } from './utils/clipboard';
+import { copyAuditSummary, downloadAuditBundle } from './utils/audit-export';
 import { McpModal } from './components/McpModal';
+import { CODEX_READY_HINT, codexExecTurnText, codexTransportOf } from './utils/codex-transport';
 import { ReviewFindingsPanel, ReviewLoopPanel, ReviewStartModal, type ReviewRequest } from './components/CodeReviewUi';
-import { BtwCard, MentionMenu, SlashMenu, type BtwCardState } from './components/SlashCommandUi';
+import { BtwStack, MentionMenu, SlashMenu, type BtwCardState } from './components/SlashCommandUi';
 import { activeMentionQuery, applyMention, type MentionEntry } from './utils/mentions';
 import { PreviewDrawer } from './components/PreviewDrawer';
 import { OverflowToolbar } from './components/OverflowToolbar';
@@ -113,6 +115,12 @@ import { TopbarMoreMenu } from './components/TopbarMoreMenu';
 import { GodotCheckDialog } from './components/GodotCheckDialog';
 import { moreMenuButtonLabel, rulesetNeedsSync } from './utils/topbar-more';
 import { ProviderAuthModal } from './components/ProviderAuthModal';
+import { OnboardingCard } from './components/OnboardingCard';
+import {
+  ONBOARDING_DISMISSED_KEY,
+  shouldShowOnboarding,
+  summarizeOnboardingReady,
+} from './utils/onboarding';
 import { HandoverModal, withHandoffPrompt } from './components/Handover';
 import { TurnFailureCard } from './components/TurnFailureCard';
 import { TerminalHandoffBar } from './components/TerminalHandoffBar';
@@ -133,6 +141,7 @@ import type {
   CheckpointInfo,
   ClaudeCliStatus,
   CliAuthProvider,
+  OnboardingStatus,
   ContextUsage,
   GitStatusInfo,
   GitHubAuthState,
@@ -186,6 +195,7 @@ import { RulesetSetupModal } from './components/RulesetSetupModal';
 import { rulesetStatusFromHealth, summarizeManagedPlanStatus } from './utils/ruleset-setup';
 import type { RulesetPlanResponse } from './types';
 import { ChainNoteCard, ChainPill, DeleteJobChainDialog, JobChainPanel, RunAsChainDialog } from './components/JobChainUi';
+import { UntrustedWorkspaceBanner } from './components/UntrustedWorkspaceBanner';
 import {
   COLLAPSED_CHAINS_STORAGE_KEY,
   chainJobOfSession,
@@ -307,6 +317,7 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   /** Tokens / cost per turn of the open chat. */
+  const [codexExecTurns, setCodexExecTurns] = useState<import('./types').CodexExecTurn[]>([]);
   const [turnUsage, setTurnUsage] = useState<import('./types').TurnUsageRecord[]>([]);
   /** Open tab of the Activity / Dashboard window; null when it is closed. */
   const [activityTab, setActivityTab] = useState<ActivityTab | null>(null);
@@ -321,7 +332,9 @@ export const App: React.FC = () => {
     }
   });
   const [running, setRunning] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
+  /** Codex can ask several things at once: they are shown one after the other. */
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const pendingApproval = pendingApprovals[0] ?? null;
   const [rejectFeedback, setRejectFeedback] = useState('');
 
   // Live streaming buffers for the in-progress LLM / Claude step
@@ -545,6 +558,16 @@ export const App: React.FC = () => {
   const [showCliHistory, setShowCliHistory] = useState(false);
   const [reviewCheckpoint, setReviewCheckpoint] = useState<CheckpointInfo | null>(null);
   const [authModalProvider, setAuthModalProvider] = useState<CliAuthProvider | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null);
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingProgress, setOnboardingProgress] = useState<string | null>(null);
   const [reviewRequest, setReviewRequest] = useState<ReviewRequest | null>(null);
   const [reviewLoopTick, setReviewLoopTick] = useState(0);
 
@@ -668,6 +691,11 @@ export const App: React.FC = () => {
       stale = true;
     };
   }, [activeSessionId, running, activeSession?.worktreePath, activeSession?.workspaceId]);
+
+  /** Puts an updated folder (e.g. after a Security & Sandbox change) into the list. */
+  const replaceWorkspace = useCallback((next: Workspace) => {
+    setWorkspaces((prev) => prev.map((w) => (w.id === next.id ? { ...w, ...next } : w)));
+  }, []);
 
   const refreshWorkspaces = useCallback(async () => {
     try {
@@ -873,9 +901,10 @@ export const App: React.FC = () => {
     setCheckpoints(data.checkpoints);
     setTurnUsage(data.turnUsage ?? []);
     setTurnFailures(data.turnFailures ?? []);
+    setCodexExecTurns(data.codexExecTurns ?? []);
     setTerminalHandoff(data.terminalHandoff ?? null);
     setPlan(data.session.plan ?? []);
-    setPendingApproval(data.pendingApprovals[0] ?? null);
+    setPendingApprovals(data.pendingApprovals);
     // The WebSocket snapshot is newer when it already arrived; an idle chat always clears the live state
     if (liveRestoredForRef.current !== sessionId || !data.running) {
       applyLiveState(data.live ?? { running: data.running });
@@ -1173,12 +1202,14 @@ export const App: React.FC = () => {
             break;
 
           case 'tool_approval_required':
-            setPendingApproval(evt.request);
+            setPendingApprovals((prev) =>
+              prev.some((a) => a.approvalId === evt.request.approvalId) ? prev : [...prev, evt.request]
+            );
             setRejectFeedback('');
             break;
 
           case 'tool_approval_resolved':
-            setPendingApproval(null);
+            setPendingApprovals((prev) => prev.filter((a) => a.approvalId !== evt.approvalId));
             break;
 
           case 'tool_result':
@@ -1220,7 +1251,7 @@ export const App: React.FC = () => {
             setUsageTick((t) => t + 1);
             setRunning(false);
             setActiveTools([]);
-            setPendingApproval(null);
+            setPendingApprovals([]);
             setStreamingText('');
             setStreamingThinking('');
             // The step limit is stored like a failure, so the chat says why the agent stopped
@@ -1269,12 +1300,16 @@ export const App: React.FC = () => {
             if (!evt.handoff) void loadSessionDetail(evt.sessionId).catch(() => {});
             break;
 
+          case 'codex_exec_turn':
+            setCodexExecTurns((prev) => [...prev.filter((t) => t.turnId !== evt.turnId), evt.execTurn]);
+            break;
+
           case 'turn_error':
             setModelLoadingInfo(null);
             setUsageTick((t) => t + 1);
             setRunning(false);
             setActiveTools([]);
-            setPendingApproval(null);
+            setPendingApprovals([]);
             setStreamingText('');
             setStreamingThinking('');
             setTurnFailures((prev) => [
@@ -2058,15 +2093,21 @@ export const App: React.FC = () => {
     if (activeSessionId) await handleSaveChatSettingsFor(activeSessionId, { planFirst });
   };
 
-  /** "Approve plan": the daemon turns the switch off and starts the implementing turn. */
-  const handleApprovePlan = async () => {
+  /** "Approve plan": the daemon turns the switch off and starts the implementing turn (optionally handing over). */
+  const handleApprovePlan = async (override?: PlanApproveOverride) => {
     const sessionId = activeSessionId;
     if (!sessionId) return;
     stickToBottomRef.current = true;
     setBanner(null);
     setSendingIds((prev) => [...prev, sessionId]);
     try {
-      await api.approvePlan(sessionId, activeSession?.modelId ?? undefined);
+      const res = await api.approvePlan(
+        sessionId,
+        override ?? (activeSession?.modelId ?? undefined)
+      );
+      if (res.session) {
+        setSessions((prev) => prev.map((s) => (s.id === res.session!.id ? res.session! : s)));
+      }
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -2208,6 +2249,15 @@ export const App: React.FC = () => {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setHandoffBusy(false);
+    }
+  };
+
+  const handleAuditExport = async (action: () => Promise<void>, done?: string) => {
+    try {
+      await action();
+      if (done) setBanner({ kind: 'success', text: done });
+    } catch (err) {
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -3022,6 +3072,163 @@ export const App: React.FC = () => {
     });
   };
 
+  const showOnboarding = shouldShowOnboarding({
+    dismissed: onboardingDismissed,
+    workspaceCount: workspaces.length,
+    sessionCount: sessions.length,
+    hasActiveSessionMessages: messages.length > 0,
+  });
+
+  useEffect(() => {
+    if (!showOnboarding || onboardingStatus) return;
+    let cancelled = false;
+    void api
+      .getOnboardingStatus()
+      .then((status) => {
+        if (!cancelled) setOnboardingStatus(status);
+      })
+      .catch(() => {
+        // Leave existing empty-state visible if status endpoint fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showOnboarding, onboardingStatus]);
+
+  const handleDismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage errors (private mode / quota).
+    }
+  };
+
+  const handleOnboardingSelectCloud = async (provider: CliAuthProvider) => {
+    if (activeSession) {
+      await handleBackendChange(provider);
+      return;
+    }
+    try {
+      const { workspace } = await api.openDefaultWorkspace();
+      if (!workspaces.some((w) => w.id === workspace.id)) await refreshWorkspaces();
+      setActiveWorkspaceId(workspace.id);
+      void refreshGitStatus(workspace.id);
+      const { session } = await api.createSession({
+        workspaceId: workspace.id,
+        backend: provider,
+        modelId: null,
+        approvalMode: 'ask',
+        enabledMcpServers: [],
+      });
+      setSessions((prev) => [session, ...prev]);
+      setActiveSessionId(session.id);
+    } catch (err) {
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const waitForNativeJob = async (jobId: string, label: string) => {
+    for (;;) {
+      const status = await api.nativeStatus();
+      const job = status.jobs.find((j) => j.id === jobId);
+      if (!job) throw new Error(`${label} job disappeared.`);
+      if (job.status === 'done') return;
+      if (job.status === 'error') throw new Error(job.error || `${label} failed.`);
+      if (job.status === 'cancelled') throw new Error(`${label} was cancelled.`);
+      const pct =
+        job.total && job.total > 0 && typeof job.received === 'number'
+          ? ` (${Math.min(100, Math.round((job.received / job.total) * 100))}%)`
+          : '';
+      setOnboardingProgress(`${job.message || label}${pct}`);
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  };
+
+  const handleSetupLocalStarter = async () => {
+    if (onboardingBusy || !onboardingStatus) return;
+    setOnboardingBusy(true);
+    setOnboardingProgress('Preparing local setup…');
+    try {
+      if (onboardingStatus.native.engines.length === 0) {
+        const variant = onboardingStatus.native.recommendedVariant;
+        setOnboardingProgress(`Installing built-in engine (${variant})…`);
+        const { job } = await api.nativeInstallEngine(variant);
+        await waitForNativeJob(job.id, 'Engine install');
+      }
+
+      const rec = onboardingStatus.recommendation.model;
+      setOnboardingProgress(`Downloading ${rec.label}…`);
+      const { job: dlJob } = await api.hfDownload(rec.repo, rec.filename);
+      await waitForNativeJob(dlJob.id, `Downloading ${rec.label}`);
+
+      if (settings.localProvider !== 'native') {
+        await api.updateSettings({ localProvider: 'native' });
+      }
+      const [nextStatus, listed] = await Promise.all([
+        api.getOnboardingStatus(),
+        api.listModels().catch(() => ({ connected: false, models: [] as ModelInfo[] })),
+      ]);
+      setOnboardingStatus(nextStatus);
+      setModels(listed.models);
+      setLmConnected(listed.connected);
+
+      const starterModel =
+        listed.models.find((m) => m.id.toLowerCase().includes(rec.id.split('-')[0].toLowerCase())) ??
+        listed.models[0];
+      if (!activeSession) {
+        const { workspace } = await api.openDefaultWorkspace();
+        if (!workspaces.some((w) => w.id === workspace.id)) await refreshWorkspaces();
+        setActiveWorkspaceId(workspace.id);
+        void refreshGitStatus(workspace.id);
+        const { session } = await api.createSession({
+          workspaceId: workspace.id,
+          backend: 'lmstudio',
+          modelId: starterModel?.id ?? null,
+          approvalMode: 'ask',
+          enabledMcpServers: [],
+        });
+        setSessions((prev) => [session, ...prev]);
+        setActiveSessionId(session.id);
+      } else if (activeSession.backend !== 'lmstudio') {
+        await handleBackendChange('lmstudio');
+      }
+      setOnboardingProgress(`${rec.label} is ready.`);
+    } catch (err) {
+      setOnboardingProgress(null);
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setOnboardingBusy(false);
+    }
+  };
+
+  const onboardingCard =
+    showOnboarding && onboardingStatus ? (
+      <OnboardingCard
+        summary={summarizeOnboardingReady({
+          claude: onboardingStatus.providers.claude,
+          antigravity: onboardingStatus.providers.antigravity,
+          codex: onboardingStatus.providers.codex,
+          native: { engines: onboardingStatus.native.engines },
+          nativeModelCount: onboardingStatus.native.localModelCount,
+        })}
+        recommendation={{
+          label: onboardingStatus.recommendation.model.label,
+          approxBytes: onboardingStatus.recommendation.model.approxBytes,
+          fit: onboardingStatus.recommendation.fit,
+          reason: onboardingStatus.recommendation.reason,
+        }}
+        progressText={onboardingProgress}
+        busy={onboardingBusy}
+        onDismiss={handleDismissOnboarding}
+        onOpenFolder={() => setShowAddWorkspace(true)}
+        onStartDefault={() => void handleNewChat()}
+        onSelectCloudCli={(provider) => void handleOnboardingSelectCloud(provider)}
+        onOpenCliAuth={(provider) => setAuthModalProvider(provider)}
+        onSetupLocalStarter={() => void handleSetupLocalStarter()}
+      />
+    ) : null;
+
   return (
     <div
       className={`app-shell${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}
@@ -3555,6 +3762,18 @@ export const App: React.FC = () => {
                       }
                     : undefined
                 }
+                audit={
+                  activeSessionId
+                    ? {
+                        onDownload: () => void handleAuditExport(() => downloadAuditBundle({ sessionId: activeSessionId })),
+                        onCopySummary: () =>
+                          void handleAuditExport(
+                            () => copyAuditSummary({ sessionId: activeSessionId }),
+                            'Audit summary copied.'
+                          ),
+                      }
+                    : undefined
+                }
               />
             }
           >
@@ -3681,32 +3900,43 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {activeWorkspace && (
+              <UntrustedWorkspaceBanner workspace={activeWorkspace} onTrusted={replaceWorkspace} />
+            )}
+
             {!activeWorkspace ? (
-              <div className="empty-state">
-                <h2>Local-First Agentic Coding</h2>
-                <p>
-                  Point <code>AgenticDeck</code> at any folder on your machine and work with a local model,
-                  Claude Code, Codex or Antigravity. Attach MCP tools like Blender MCP, and ship with automatic
-                  git checkpoints and GitHub Pull Requests.
-                </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => setShowAddWorkspace(true)}
-                >
-                  <FolderPlus size={15} />
-                  Open a Local Repository
-                </button>
-              </div>
+              onboardingCard ? (
+                <div className="empty-state">{onboardingCard}</div>
+              ) : (
+                <div className="empty-state">
+                  <h2>Local-First Agentic Coding</h2>
+                  <p>
+                    Point <code>AgenticDeck</code> at any folder on your machine and work with a local model,
+                    Claude Code, Codex or Antigravity. Attach MCP tools like Blender MCP, and ship with automatic
+                    git checkpoints and GitHub Pull Requests.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowAddWorkspace(true)}
+                  >
+                    <FolderPlus size={15} />
+                    Open a Local Repository
+                  </button>
+                </div>
+              )
             ) : messages.length === 0 && !running ? (
-              <div className="empty-state">
+              onboardingCard ? (
+                <div className="empty-state">{onboardingCard}</div>
+              ) : (
+                <div className="empty-state">
                 <h2>Ready in {activeWorkspace.displayName || activeWorkspace.name}</h2>
                 <p>
                   {activeBackend === 'codex'
                     ? codexStatus.available
                       ? codexStatus.authenticated === false
                         ? 'Codex CLI is installed, but not signed in yet. Sign in directly inside AgenticDeck — no terminal needed.'
-                        : `Using Codex CLI (${codexStatus.version ?? 'detected'}) with automatic git checkpoints. Ask mode is read-only; switch to Auto-Edit to let it change files.`
+                        : `Using Codex CLI (${codexStatus.version ?? 'detected'}) with automatic git checkpoints. ${CODEX_READY_HINT[codexTransportOf(settings)]}`
                       : 'Codex CLI was not found on PATH. Click Setup in the top bar for install instructions.'
                     : activeBackend === 'claude-code'
                     ? claudeStatus.available
@@ -3786,6 +4016,7 @@ export const App: React.FC = () => {
                   ))}
                 </div>
               </div>
+              )
             ) : (
               <>
                 {messages.map((msg) => {
@@ -3810,6 +4041,7 @@ export const App: React.FC = () => {
                       ? toolCallById.get(msg.toolCallId)
                       : undefined;
                   const failure = failureByMessage.get(msg.id);
+                  const execTurn = msg.role === 'user' ? codexExecTurns.find((t) => t.turnId === msg.turnId) : undefined;
                   return (
                     <React.Fragment key={msg.id}>
                       <ChatMessage
@@ -3845,6 +4077,12 @@ export const App: React.FC = () => {
                             : undefined
                         }
                       />
+                      {execTurn && (
+                        <div className="turn-notice turn-notice-heldBack" title={execTurn.detail}>
+                          <AlertTriangle size={13} />
+                          <span>{codexExecTurnText(execTurn)}</span>
+                        </div>
+                      )}
                       {failure && activeSession && (
                         <TurnFailureCard
                           failure={failure}
@@ -4087,10 +4325,26 @@ export const App: React.FC = () => {
           {activeSession?.planFirst && (
             <PlanFirstBar
               backend={activeBackend}
+              currentModelId={
+                activeBackend === 'antigravity'
+                  ? (activeSession.antigravityModel ?? null)
+                  : activeBackend === 'codex'
+                    ? (activeSession.codexModel ?? null)
+                    : activeBackend === 'claude-code'
+                      ? (activeSession.claudeModel ?? null)
+                      : (activeSession.modelId ?? null)
+              }
+              currentEffort={activeSession.thinkingMode ?? 'default'}
+              localModels={models}
               canApprove={canApprovePlan(activeSession, running || sendingIds.includes(activeSession.id))}
               onApprove={handleApprovePlan}
             />
           )}
+          <BtwStack
+            cards={activeBtwCards}
+            onClose={(id) => setBtwCards((prev) => prev.filter((c) => c.id !== id))}
+            onCloseAll={() => setBtwCards((prev) => prev.filter((c) => c.sessionId !== activeSessionId))}
+          />
           <div className="composer-box">
             {slashMenuItems.length > 0 && (
               <SlashMenu
@@ -4109,13 +4363,6 @@ export const App: React.FC = () => {
                 localModel={activeBackend === 'lmstudio'}
               />
             )}
-            {activeBtwCards.map((card) => (
-              <BtwCard
-                key={card.id}
-                card={card}
-                onClose={() => setBtwCards((prev) => prev.filter((c) => c.id !== card.id))}
-              />
-            ))}
             {pendingAttachments.length > 0 && (
               <div className="composer-attachments" aria-label="Attached files">
                 {pendingAttachments.map((att) =>
@@ -4256,6 +4503,7 @@ export const App: React.FC = () => {
                   <ApprovalModePicker
                     value={activeSession.approvalMode}
                     backend={activeBackend}
+                    codexTransport={codexTransportOf(settings)}
                     onChange={handleModeChange}
                   />
                 )}
@@ -4420,6 +4668,7 @@ export const App: React.FC = () => {
           session={chatSettingsSession}
           settings={settings}
           onSave={handleSaveChatSettings}
+          onWorkspaceChanged={replaceWorkspace}
           onClose={() => setChatSettingsSessionId(null)}
         />
       )}
@@ -4456,6 +4705,8 @@ export const App: React.FC = () => {
           source={chainDialog.source}
           ahead={chainsToStartAfter(jobChains, workspaces, chainDialog.source.workspaceId)}
           alwaysPush={Boolean(workspaces.find((w) => w.id === chainDialog.source.workspaceId)?.autoPush)}
+          workspace={workspaces.find((w) => w.id === chainDialog.source.workspaceId) ?? null}
+          codexTransport={codexTransportOf(settings)}
           localModels={models}
           onClose={() => setChainDialog(null)}
           onCreated={(chain) => {
@@ -4566,6 +4817,7 @@ export const App: React.FC = () => {
 
       {reviewRequest && (
         <ReviewStartModal
+          codexTransport={codexTransportOf(settings)}
           request={reviewRequest}
           onClose={() => setReviewRequest(null)}
           onStarted={(id) => {
@@ -4583,7 +4835,12 @@ export const App: React.FC = () => {
           activeSessionId={activeSessionId}
           jobChains={jobChains}
           workspaces={workspaces}
-          schedules={{ workspaces, source: activeSession ?? null, localModels: models }}
+          schedules={{
+            workspaces,
+            source: activeSession ?? null,
+            localModels: models,
+            codexTransport: codexTransportOf(settings),
+          }}
           defaultWorkspaceId={activeSession?.workspaceId ?? activeWorkspaceId ?? undefined}
           sessionIds={new Set(sessions.map((s) => s.id))}
           onChainChanged={upsertJobChain}
@@ -4609,6 +4866,8 @@ export const App: React.FC = () => {
           status={{ 'claude-code': claudeStatus, antigravity: antigravityStatus, codex: codexStatus }[authModalProvider]}
           approvalMode={activeSession?.approvalMode ?? 'ask'}
           onApprovalModeChange={activeSession ? handleModeChange : undefined}
+          codexTransport={codexTransportOf(settings)}
+          onCodexTransportChange={async (codexTransport) => setSettings(await api.updateSettings({ codexTransport }))}
           onStatusChanged={
             {
               'claude-code': refreshClaudeStatus,

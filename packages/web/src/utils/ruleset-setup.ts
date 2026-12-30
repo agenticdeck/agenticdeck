@@ -17,6 +17,7 @@ export interface RulesetSetupFormValues {
   buildCommand: string;
   enableLocalBuilds: boolean;
   enableReleases: boolean;
+  enableVisualStyle: boolean;
   /** Raw comma- or newline-separated extra deny paths for `.claude/settings.json`. */
   claudeDenyPathsText: string;
 }
@@ -27,6 +28,7 @@ export function formValuesFromConfig(config: ResolvedRepoRulesetConfig): Ruleset
   const enableLocalBuilds =
     !disabled.has('local-builds') && (enabled.has('local-builds') || Boolean(config.commands.build));
   const enableReleases = !disabled.has('releases') && enabled.has('releases');
+  const enableVisualStyle = !disabled.has('visual-style') && enabled.has('visual-style');
 
   return {
     workBranch: config.branches.work,
@@ -39,6 +41,7 @@ export function formValuesFromConfig(config: ResolvedRepoRulesetConfig): Ruleset
     buildCommand: config.commands.build,
     enableLocalBuilds,
     enableReleases,
+    enableVisualStyle,
     claudeDenyPathsText: config.claudeDenyPaths.join('\n'),
   };
 }
@@ -76,6 +79,14 @@ export function configFromFormValues(
   } else {
     enabled.delete('releases');
     disabled.delete('releases');
+  }
+
+  if (values.enableVisualStyle) {
+    enabled.add('visual-style');
+    disabled.delete('visual-style');
+  } else {
+    enabled.delete('visual-style');
+    disabled.delete('visual-style');
   }
 
   return {

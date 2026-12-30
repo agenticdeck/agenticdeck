@@ -24,6 +24,7 @@ import type {
   NativeStatus,
 } from '../types';
 import { confirmDialog } from '../utils/app-dialog';
+import { HelperModelSetting } from './HelperModelSetting';
 import { SpeculationSetting } from './SpeculationSetting';
 
 export type NativeForm = Pick<
@@ -35,7 +36,10 @@ export type NativeForm = Pick<
   | 'nativeModelSpeculation'
   | 'nativeGpuLayers'
   | 'nativeFlashAttention'
+  | 'kvCacheQuant'
   | 'nativeMoeOffload'
+  | 'nativeHelperEnabled'
+  | 'nativeHelperModelId'
   | 'nativeUseMmproj'
   | 'nativeExtraArgs'
 >;
@@ -253,6 +257,7 @@ export const NativeModelsPanel: React.FC<Props> = ({ form, setForm, saveModelDir
           allowLowMemory: Boolean(m.memoryShort),
           gpuLayers: form.nativeGpuLayers,
           flashAttention: form.nativeFlashAttention,
+          kvCacheQuant: form.kvCacheQuant,
           moeOffload: form.nativeMoeOffload,
           useMmproj: form.nativeUseMmproj,
           extraArgs: form.nativeExtraArgs,
@@ -532,6 +537,21 @@ export const NativeModelsPanel: React.FC<Props> = ({ form, setForm, saveModelDir
           and tries again.
         </p>
         <div className="field-group">
+          <label htmlFor="native-kv-quant">KV-cache precision</label>
+          <select
+            id="native-kv-quant"
+            className="select-control"
+            value={form.kvCacheQuant ?? 'auto'}
+            onChange={(e) => setForm({ kvCacheQuant: e.target.value as NativeForm['kvCacheQuant'] })}
+          >
+            <option value="auto">Auto (q8_0)</option>
+            <option value="f16">Full precision (f16)</option>
+          </select>
+        </div>
+        <p className="field-help">
+          Quantizes the KV cache to q8_0 (~half the context memory) when flash attention is enabled.
+        </p>
+        <div className="field-group">
           <label htmlFor="native-moe">Automatic MoE offloading</label>
           <select
             id="native-moe"
@@ -568,6 +588,8 @@ export const NativeModelsPanel: React.FC<Props> = ({ form, setForm, saveModelDir
         </div>
         <p className="field-help">Save Settings to keep these. They apply the next time a model loads.</p>
       </div>
+
+      <HelperModelSetting form={form} setForm={setForm} />
 
       {/* ---- Library ---- */}
       <div className="panel-block">

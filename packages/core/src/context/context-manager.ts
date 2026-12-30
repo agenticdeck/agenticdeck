@@ -8,6 +8,7 @@ import type {
   StoredMessage,
 } from '../types/index.js';
 import { stripThinkingBlocks } from '../llm/think-parser.js';
+import { formatProjectMemoryBlock } from './project-memory.js';
 // Function-level use only, so this import cycle with system-prompts.ts is safe
 import { loadProjectInstructions, type ProjectInstructionsOptions } from './system-prompts.js';
 
@@ -61,6 +62,11 @@ export function estimateMessagesTokens(messages: LLMMessage[]): number {
   return total;
 }
 
+/** Whether a prompt and the reply reserved for it fit a model's context (an estimate, so an overflow is still possible). */
+export function fitsContext(promptTokens: number, replyTokens: number, contextTokens: number): boolean {
+  return promptTokens + replyTokens <= contextTokens;
+}
+
 export async function truncateToolOutput(
   output: string,
   maxChars = 12_000,
@@ -93,6 +99,163 @@ export async function truncateToolOutput(
   );
 }
 
+export const OBSERVATION_MASK_THRESHOLD = 0.58;
+export const OBSERVATION_MASK_MIN_CHARS = 600;
+export const OBSERVATION_MASK_KEEP_RECENT = 6;
+export const COMPACT_THRESHOLD = 0.72;
+
+const MASK_PREFIX = '[Observation masked: ';
+const OVERFLOW_PATH_RE = /Full output saved to:\s*([^\]\r\n]+)/;
+const READ_FILE_HEADER_RE = /^File:\s+([^\r\n(]+?)\s+\(\d+\s+lines\)/;
+
+export interface ObservationMaskOptions {
+  minChars?: number;
+  keepRecent?: number;
+  /** Tool messages belonging to this turn are left untouched unless `includeActiveTurn` is true. */
+  activeTurnId?: string;
+  /** Allow masking older tool messages in the active turn to avoid hard compaction / overflow. */
+  includeActiveTurn?: boolean;
+}
+
+export interface ObservationMaskResult {
+  messages: StoredMessage[];
+  maskedCount: number;
+  savedChars: number;
+}
+
+export function isMaskedObservation(content: string): boolean {
+  return content.startsWith(MASK_PREFIX);
+}
+
+export function formatPlanChecklist(plan: PlanItem[]): string {
+  return plan.map((p) => `- [${p.status}] (${p.id}) ${p.title}`).join('\n');
+}
+
+export function formatCurrentPlanBlock(plan: PlanItem[]): string {
+  if (plan.length === 0) return '';
+  return `[Current Plan]\n${formatPlanChecklist(plan)}`;
+}
+
+interface ToolCallHint {
+  name: string;
+  path?: string;
+  command?: string;
+}
+
+function cleanSingleLine(value: string, maxLen = 80): string {
+  const flat = value.replace(/\s+/g, ' ').trim();
+  return flat.length > maxLen ? `${flat.slice(0, maxLen - 3)}...` : flat;
+}
+
+function formatMaskedPlaceholder(msg: StoredMessage, hint?: ToolCallHint): string {
+  const toolName = msg.toolName ?? hint?.name ?? 'tool';
+  const targetPath =
+    msg.filePath ??
+    hint?.path ??
+    (toolName === 'read_file' ? READ_FILE_HEADER_RE.exec(msg.content)?.[1]?.trim() : undefined);
+  const targetCmd = hint?.command ? cleanSingleLine(hint.command) : undefined;
+
+  let targetPart = '';
+  if (targetPath) {
+    targetPart = ` on ${targetPath}`;
+  } else if (targetCmd) {
+    targetPart = ` \`${targetCmd}\``;
+  }
+
+  const lineCount = msg.content.split(/\r?\n/).length;
+  const charCount = msg.content.length;
+  const overflowMatch = OVERFLOW_PATH_RE.exec(msg.content);
+  const overflowPath = overflowMatch?.[1]?.trim();
+  const overflowPart = overflowPath ? `; full output: ${overflowPath}` : '';
+
+  const action =
+    toolName === 'read_file'
+      ? 're-read if needed'
+      : toolName === 'run_command' || toolName === 'manage_process'
+        ? 're-run if needed'
+        : 're-read/re-run if needed';
+
+  return `${MASK_PREFIX}${toolName}${targetPart} (${lineCount} lines, ${charCount} chars${overflowPart}) — ${action}]`;
+}
+
+/**
+ * Deterministically replaces bulky old tool outputs with compact placeholders so the
+ * conversation preamble and message structure stay intact (preserving KV-cache prefix
+ * reuse longer before falling back to `compactHistory`).
+ *
+ * Preserves:
+ * - the most recent `keepRecent` tool messages
+ * - error tool results
+ * - the latest `update_plan` result
+ * - messages belonging to `activeTurnId` unless `includeActiveTurn` is true
+ * - tool results already <= `minChars` or already masked
+ */
+export function maskOldObservations(
+  history: StoredMessage[],
+  options: ObservationMaskOptions = {}
+): ObservationMaskResult {
+  const minChars = options.minChars ?? OBSERVATION_MASK_MIN_CHARS;
+  const keepRecent = options.keepRecent ?? OBSERVATION_MASK_KEEP_RECENT;
+  const { activeTurnId, includeActiveTurn = false } = options;
+
+  const toolIndices: number[] = [];
+  let lastPlanIdx = -1;
+  const callHints = new Map<string, ToolCallHint>();
+
+  for (let i = 0; i < history.length; i++) {
+    const m = history[i];
+    if (m.role === 'assistant' && m.toolCalls) {
+      for (const tc of m.toolCalls) {
+        const args = tc.arguments ?? {};
+        const p = args.path ?? args.file_path ?? args.notebook_path;
+        const cmd = args.command;
+        callHints.set(tc.id, {
+          name: tc.name,
+          path: typeof p === 'string' && p.trim() ? p.trim() : undefined,
+          command: typeof cmd === 'string' && cmd.trim() ? cmd.trim() : undefined,
+        });
+      }
+    } else if (m.role === 'tool') {
+      toolIndices.push(i);
+      if (m.toolName === 'update_plan') lastPlanIdx = i;
+    }
+  }
+
+  const cutoff = Math.max(0, toolIndices.length - keepRecent);
+  if (cutoff === 0) {
+    return { messages: history, maskedCount: 0, savedChars: 0 };
+  }
+
+  const eligible = new Set(toolIndices.slice(0, cutoff));
+  let messages: StoredMessage[] | null = null;
+  let maskedCount = 0;
+  let savedChars = 0;
+
+  for (const idx of eligible) {
+    if (idx === lastPlanIdx) continue;
+    const msg = history[idx];
+    if (msg.isError) continue;
+    if (msg.content.length <= minChars) continue;
+    if (isMaskedObservation(msg.content)) continue;
+    if (activeTurnId !== undefined && msg.turnId === activeTurnId && !includeActiveTurn) continue;
+
+    const hint = msg.toolCallId ? callHints.get(msg.toolCallId) : undefined;
+    const placeholder = formatMaskedPlaceholder(msg, hint);
+    if (placeholder.length >= msg.content.length) continue;
+
+    if (!messages) messages = [...history];
+    messages[idx] = { ...msg, content: placeholder };
+    maskedCount++;
+    savedChars += msg.content.length - placeholder.length;
+  }
+
+  return {
+    messages: messages ?? history,
+    maskedCount,
+    savedChars,
+  };
+}
+
 function formatUserAttachmentNotes(msg: StoredMessage): string {
   const fileAtts = (msg.attachments ?? []).filter((a) => a.kind === 'file');
   if (fileAtts.length === 0) return '';
@@ -115,12 +278,16 @@ export function storedMessagesToLLM(
     systemPrompt?: string;
     compactedSummary?: string | null;
     repoInstructions?: string | null;
+    /** Cross-chat project memory (from `.localcode/memory.md`), sent after project instructions. */
+    projectMemory?: string | null;
     /** Workspace outline (see `getRepoMap`), sent after the project instructions. */
     repoMap?: string | null;
     /** The `search_code` tool is available: say so in the preamble. */
     codeSearch?: boolean;
     /** Skill names and descriptions (see `formatSkillsPreamble`). */
     skills?: string | null;
+    /** Deferred MCP tool catalog (see `formatMcpToolsCatalog`). */
+    mcpToolsCatalog?: string | null;
     plan?: PlanItem[];
   } = {}
 ): LLMMessage[] {
@@ -137,6 +304,10 @@ export function storedMessagesToLLM(
   if (options.repoInstructions) {
     preambleParts.push(`[Project Instructions]\n${options.repoInstructions}`);
   }
+  const projectMemoryBlock = formatProjectMemoryBlock(options.projectMemory);
+  if (projectMemoryBlock) {
+    preambleParts.push(projectMemoryBlock);
+  }
   if (options.repoMap) {
     preambleParts.push(`[Repo Map]\n${options.repoMap}`);
   }
@@ -147,6 +318,9 @@ export function storedMessagesToLLM(
   }
   if (options.skills) {
     preambleParts.push(`[Skills]\n${options.skills}`);
+  }
+  if (options.mcpToolsCatalog) {
+    preambleParts.push(`[MCP Tools]\n${options.mcpToolsCatalog}`);
   }
   if (options.compactedSummary) {
     preambleParts.push(`[Compacted Conversation Summary]\n${options.compactedSummary}`);
@@ -214,23 +388,23 @@ export function storedMessagesToLLM(
     }
   }
 
-  // Append active plan as a tiny trailing reminder only if a plan exists
+  // Append active plan as a tiny trailing reminder on step 1 (when the last message
+  // is a user message). On steps 2..N of a tool turn, `update_plan` returns the
+  // current checklist in its own tool result so earlier messages stay untouched.
   if (options.plan && options.plan.length > 0) {
     const lastIdx = messages.length - 1;
     if (lastIdx >= 0 && messages[lastIdx].role === 'user' && messages[lastIdx].content) {
-      const planLines = options.plan
-        .map((p) => `- [${p.status}] (${p.id}) ${p.title}`)
-        .join('\n');
+      const planBlock = formatCurrentPlanBlock(options.plan);
       const currentContent = messages[lastIdx].content;
       if (typeof currentContent === 'string') {
         messages[lastIdx] = {
           ...messages[lastIdx],
-          content: `${currentContent}\n\n[Current Plan]\n${planLines}`,
+          content: `${currentContent}\n\n${planBlock}`,
         };
       } else if (Array.isArray(currentContent)) {
         messages[lastIdx] = {
           ...messages[lastIdx],
-          content: [...currentContent, { type: 'text', text: `\n\n[Current Plan]\n${planLines}` }],
+          content: [...currentContent, { type: 'text', text: `\n\n${planBlock}` }],
         };
       }
     }

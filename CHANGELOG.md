@@ -2,6 +2,51 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.16.1
+
+Everything new since 0.14.1. No downloads were published for 0.15.0, 0.15.1 or 0.16.0, so their changes are here too.
+
+### Changes to check after updating
+- **New folders start untrusted.** Until you trust one (the banner, or **Chat settings → Security & Sandbox**), it can't run Auto-All chats, job chains or schedules, and its repository hooks and repository MCP servers aren't loaded. Folders you already had stay trusted.
+- **New job chains and schedules start in Auto-Edit, not Auto-All.** In Auto-Edit, local models, Claude Code and Codex still ask before running commands, so an unattended chain can wait for you. To run in Auto-All, turn on **Allow autonomous Auto-All** for the folder.
+- **Existing Auto-All schedules and chains need that switch too.** Until you turn it on, those schedules are skipped and those chain jobs don't start, including in folders you already had.
+- **Dangerous commands are blocked, also in Auto-All** (see below).
+- **Chains pause on sensitive changes:** edits to CI workflows, hooks or `package.json` scripts wait for your review.
+
+### Safety
+- **Baseline safety rules:** commands such as `rm -rf /`, force-pushing to `main` or piping a download into a shell are blocked, and file tools are kept out of credential folders such as `~/.ssh` and `~/.aws`. This is a safety net, not a guarantee: it works with local models, Claude Code (a smaller set in Auto-All) and Codex with approval cards, not with Antigravity. You can turn it off per folder.
+- **Fewer secrets for agents:** tokens and API keys in environment variables are removed before agent CLIs and local-model shell commands run. Each CLI keeps its own provider's keys.
+- **Optional sandbox, off by default:** run agent CLIs and local-model commands in bubblewrap (Linux) or in a Docker or Podman container. If the sandbox you chose isn't available, the turn doesn't start.
+- **Local API token:** the app's local API now needs a secret token that changes at every start, so other users of the computer can't use it.
+
+### Job chains and automation
+- **Pull Request delivery:** a finished chain can push its work and open or update a Pull Request with a summary, and can wait for the CI checks.
+- **Verification gate:** run a check command, such as your tests, and have failures sent back to the job to fix.
+- **Audit log:** export a chain's prompts, commands and results as a bundle, or copy a summary. Known secret patterns are redacted, but treat the files as private.
+- **Headless runner:** `local_code run-chain` runs a job chain without the app, for CI and containers, with a runner container image you build from the source.
+- **Phone alerts:** get a notification when a chat needs approval, a chain pauses or a turn fails, through ntfy or Web Push (which needs HTTPS). Off until you turn it on.
+
+### Agents and chats
+- **Codex approvals:** Codex chats now ask in the chat and follow your permission rules, when the installed Codex supports it.
+- **Two-model Approve Plan:** plan with one agent or model and let another carry it out.
+- **Project memory:** notes in `.localcode/memory.md` are given to local models in every chat of the folder, with optional automatic capture before a chat is compacted.
+- **Trusted worktree setup:** commands in `.localcode/worktree.json` run in new worktrees after you review and trust them. Local `.env` and `.worktreeinclude` files are copied too.
+- **Ready-made extras:** one-click Context7 documentation MCP and a set of starter skills.
+- **`/btw` and Activity:** several side-question cards stay collapsible and scrollable, and the Activity board shows 5-hour windows with shorter reset times.
+- **Rulesets:** rules that apply only to matching paths, shorter replies by default and an optional visual style section.
+
+### Local models
+- **Getting started:** a welcome card helps you pick a folder, sign in to a CLI or download a starter model that suits your hardware.
+- **Helper model:** an optional small second model writes commit messages and Pull Request drafts, and answers side questions. Off by default.
+- **Faster and longer chats:** the prompt cache is kept on disk and reused, `q8_0` KV-cache quantization is on by default where safe, and older tool output is trimmed from the context.
+- **Better edits and navigation:** hash-anchored editing, quieter shell output, go-to-definition, references and symbol search.
+- **Lighter MCP:** tool descriptions load when needed, and you're warned when a server's tools change.
+
+### Other
+- **Phone remote:** can be added to your phone's home screen.
+- **Shell output compression:** optional one-click install of rtk for your CLI agents.
+- **Cleanup:** stopping a turn also stops the processes it started. On Linux, the model and voice engines run separately from the app in systemd scopes.
+
 ## 0.14.1
 
 ### In-app updates

@@ -2,15 +2,20 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { FileText, Loader2, X } from 'lucide-react';
 import { api } from '../api';
 import { PermissionRulesPanel } from './PermissionRulesPanel';
+import { codexTransportOf } from '../utils/codex-transport';
 import { CheckCommandPanel } from './DiagnosticsPanels';
 import { CodeSearchPanel } from './CodeSearchPanel';
 import { SkillsHooksPanel } from './SkillsHooksPanel';
+import { WorktreeSetupPanel } from './WorktreeSetupPanel';
+import { ProjectMemoryPanel } from './ProjectMemoryPanel';
+import { SecuritySandboxPanel } from './SecuritySandboxPanel';
 import type {
   AppSettings,
   ProjectInstructionFileInfo,
   ProjectInstructionsTruncation,
   Session,
   ThinkingMode,
+  Workspace,
 } from '../types';
 
 const GLOBAL = '__global__';
@@ -28,13 +33,15 @@ interface ChatSettingsModalProps {
     >
   ) => Promise<void>;
   onClose: () => void;
+  /** A Security & Sandbox change was saved for the chat's folder. */
+  onWorkspaceChanged?: (workspace: Workspace) => void;
 }
 
 /**
  * Per-chat settings: system prompt (global default / preset / custom), whether repo
  * instruction files are sent, and an editor for those files (AGENTS.md, CLAUDE.md, ...).
  */
-export const ChatSettingsModal: React.FC<ChatSettingsModalProps> = ({ session, settings, onSave, onClose }) => {
+export const ChatSettingsModal: React.FC<ChatSettingsModalProps> = ({ session, settings, onSave, onClose, onWorkspaceChanged }) => {
   const presets = settings.systemPromptPresets ?? [];
   const globalPreset =
     presets.find((p) => p.id === settings.activeSystemPromptPresetId) ?? presets[0] ?? null;
@@ -240,13 +247,23 @@ export const ChatSettingsModal: React.FC<ChatSettingsModalProps> = ({ session, s
             </p>
           </div>
 
-          <PermissionRulesPanel workspaceId={session.workspaceId} />
+          <SecuritySandboxPanel workspaceId={session.workspaceId} onWorkspaceChanged={onWorkspaceChanged} />
+
+          <PermissionRulesPanel workspaceId={session.workspaceId} codexTransport={codexTransportOf(settings)} />
 
           <CheckCommandPanel workspaceId={session.workspaceId} />
 
           <CodeSearchPanel workspaceId={session.workspaceId} />
 
           <SkillsHooksPanel workspaceId={session.workspaceId} sessionId={session.id} />
+
+          <WorktreeSetupPanel workspaceId={session.workspaceId} />
+
+          <ProjectMemoryPanel
+            workspaceId={session.workspaceId}
+            sessionId={session.id}
+            initialAutoCapture={Boolean(settings.memoryAutoCapture)}
+          />
 
           <div className="panel-block">
             <div className="panel-block-title">

@@ -15,6 +15,7 @@ import {
   MIN_BLOCK_PCT,
   planProgressLabel,
   quotaByAgent,
+  quotaOutlookLines,
   runChainAction,
   type ChainActionClient,
 } from '../src/utils/dashboard';
@@ -282,6 +283,44 @@ describe('quota', () => {
     ]);
     expect(quota[0]!.windows.map((w) => w.label)).toEqual(['5-hour limit', 'Weekly limit']);
     expect(quota[3]).toMatchObject({ noQuota: true, planned: 2, blocked: 1 });
+  });
+
+  it('builds Quota outlook lines with both 5h and weekly windows and compact reset times', () => {
+    const HOUR = 60 * MIN;
+    const DAY = 24 * HOUR;
+    const multiUsage = {
+      claude: {
+        updatedAt: NOW,
+        windows: [
+          { group: 'Claude', label: 'Weekly limit', usedPercent: 95, resetsAt: new Date(NOW + 3 * DAY).toISOString() },
+          { group: 'Claude', label: '5-hour limit', usedPercent: 25, resetsAt: new Date(NOW + 2 * HOUR).toISOString() },
+        ],
+      },
+      codex: {
+        updatedAt: NOW,
+        windows: [
+          { group: 'Codex', label: '5-hour limit', usedPercent: 80, resetsAt: new Date(NOW - MIN).toISOString() },
+          { group: 'Codex', label: 'Weekly limit', usedPercent: 40, resetsAt: new Date(NOW + 5 * DAY).toISOString() },
+        ],
+      },
+      antigravity: {
+        updatedAt: NOW,
+        windows: [
+          { group: 'Gemini Pro', label: '5-hour limit', usedPercent: 30, resetsAt: new Date(NOW + 3 * HOUR).toISOString() },
+          { group: 'Claude / GPT', label: '5-hour limit', usedPercent: 60, resetsAt: new Date(NOW + 45 * MIN).toISOString() },
+          { group: 'Claude / GPT', label: 'Weekly limit', usedPercent: 75, resetsAt: new Date(NOW + 2 * DAY).toISOString() },
+        ],
+      },
+    };
+    const lines = quotaOutlookLines(quotaByAgent(multiUsage, [], NOW), NOW);
+    expect(lines.map((l) => [l.label, l.window.usedPercent, l.reset])).toEqual([
+      ['Claude Code 5h', 25, '2h'],
+      ['Claude Code 7d', 95, '3d'],
+      ['Codex 5h', 0, ''], // expired a minute ago
+      ['Codex 7d', 40, '5d'],
+      ['Antigravity 5h', 60, '45m'], // highest 5h across Antigravity groups
+      ['Antigravity 7d', 75, '2d'],
+    ]);
   });
 
   it('keeps the last Antigravity answer when it was not asked again', () => {

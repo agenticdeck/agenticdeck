@@ -35,10 +35,62 @@ import type {
   ChatSyncStatusInfo,
 } from './types';
 
+interface DesktopAuthBridge {
+  getLocalAuthToken?: () => Promise<string | null>;
+}
+
+let cachedLocalAuthTokenPromise: Promise<string | null> | null = null;
+let localAuthCookieReady: Promise<void> | null = null;
+
+function getLocalAuthToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const bridge = (window as unknown as { localCodeDesktop?: DesktopAuthBridge }).localCodeDesktop;
+  if (!bridge?.getLocalAuthToken) return Promise.resolve(null);
+  if (!cachedLocalAuthTokenPromise) {
+    cachedLocalAuthTokenPromise = Promise.resolve(bridge.getLocalAuthToken()).catch(() => null);
+  }
+  return cachedLocalAuthTokenPromise;
+}
+
+async function buildApiHeaders(extra?: HeadersInit, contentType?: string): Promise<Headers> {
+  const headers = new Headers(extra);
+  if (contentType && !headers.has('Content-Type')) {
+    headers.set('Content-Type', contentType);
+  }
+  if (!headers.has('Authorization')) {
+    const token = await getLocalAuthToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+  }
+  return headers;
+}
+
+async function ensureLocalAuthCookie(): Promise<void> {
+  const token = await getLocalAuthToken();
+  if (!token) return;
+  if (!localAuthCookieReady) {
+    localAuthCookieReady = fetch('/api/auth/local/bootstrap', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: '{}',
+    })
+      .then((res) => {
+        if (!res.ok) localAuthCookieReady = null;
+      })
+      .catch(() => {
+        localAuthCookieReady = null;
+      });
+  }
+  await localAuthCookieReady;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = await buildApiHeaders(init?.headers, 'application/json');
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
@@ -59,9 +111,10 @@ export class ChatSyncRequestError extends Error {
 }
 
 async function chatSyncRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = await buildApiHeaders(init?.headers, 'application/json');
   let res: Response;
   try {
-    res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...init });
+    res = await fetch(url, { ...init, headers });
   } catch (err) {
     throw new ChatSyncRequestError(err instanceof Error ? err.message : String(err), 'failed');
   }
@@ -92,6 +145,17 @@ export const api = {
   cliUpdateAction: (provider: import('./types').UpdatableCli, action: 'update' | 'later' | 'skip') =>
     request<import('./types').CliUpdatesState>(`/api/cli-updates/${provider}/${action}`, { method: 'POST' }),
 
+  // ---- rtk-oss (Apache-2.0) installer & Cloud CLI hooks ----
+  getRtkStatus: () => request<import('./types').RtkStatus>('/api/rtk/status'),
+  installRtk: () => request<import('./types').RtkInstallResponse>('/api/rtk/install', { method: 'POST' }),
+  enableRtkHook: (provider: import('./types').RtkHookProvider) =>
+    request<import('./types').RtkHookResponse>('/api/rtk/hooks', {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    }),
+  disableRtkHook: (provider: import('./types').RtkHookProvider) =>
+    request<import('./types').RtkHookResponse>(`/api/rtk/hooks/${provider}`, { method: 'DELETE' }),
+
   // ---- Voice input (whisper.cpp) ----
   voiceStatus: () => request<import('./types').VoiceStatus>('/api/voice/status'),
   voiceInstallEngine: (variant?: string) =>
@@ -118,6 +182,8 @@ export const api = {
     }),
 
   // ---- Native models (built-in llama.cpp engine) ----
+  getOnboardingStatus: () => request<import('./types').OnboardingStatus>('/api/onboarding/status'),
+  nativeHelper: () => request<import('./types').NativeHelperStatus>('/api/native/helper'),
   nativeStatus: () => request<import('./types').NativeStatus>('/api/native/status'),
   nativeModels: () =>
     request<{ models: import('./types').NativeModelFile[]; server: import('./types').NativeServerState }>(
@@ -133,7 +199,7 @@ export const api = {
     request<{ removed: boolean }>(`/api/native/engine/${variant}`, { method: 'DELETE' }),
   nativeLoad: (
     modelId: string,
-    opts: { contextLength?: number; gpuLayers?: number; flashAttention?: 'auto' | 'on' | 'off'; moeOffload?: 'auto' | 'on' | 'off'; useMmproj?: boolean; extraArgs?: string; allowLowMemory?: boolean } = {}
+    opts: { contextLength?: number; gpuLayers?: number; flashAttention?: 'auto' | 'on' | 'off'; kvCacheQuant?: 'auto' | 'f16' | 'q8_0'; moeOffload?: 'auto' | 'on' | 'off'; useMmproj?: boolean; extraArgs?: string; allowLowMemory?: boolean } = {}
   ) =>
     request<{ server: import('./types').NativeServerState }>('/api/native/load', {
       method: 'POST',
@@ -212,9 +278,15 @@ export const api = {
     request<{ deleted: boolean }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  connectMcpServer: (id: string) =>
+  connectMcpServer: (id: string, options?: { acceptSchemaChange?: boolean }) =>
     request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/connect`, {
       method: 'POST',
+      body: options ? JSON.stringify(options) : undefined,
+    }),
+  acceptMcpServerSchema: (id: string) =>
+    request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/accept-schema`, {
+      method: 'POST',
+      body: '{}',
     }),
   disconnectMcpServer: (id: string) =>
     request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/disconnect`, {
@@ -239,6 +311,11 @@ export const api = {
   setupBlenderMcp: () =>
     request<import('./types').BlenderMcpSetupResponse>('/api/mcp/setup/blender', {
       method: 'POST',
+    }),
+  setupContext7Mcp: (opts?: { apiKey?: string; probe?: boolean; registerClis?: boolean }) =>
+    request<import('./types').Context7McpSetupResponse>('/api/mcp/setup/context7', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
     }),
 
   listWorkspaces: () => request<{ workspaces: Workspace[] }>('/api/workspaces'),
@@ -293,7 +370,7 @@ export const api = {
     isolatedWorktree?: boolean;
     branchName?: string;
   }) =>
-    request<{ session: Session }>('/api/sessions', {
+    request<{ session: Session; worktreeSetup?: import('./types').WorktreeSetupRunResult }>('/api/sessions', {
       method: 'POST',
       body: JSON.stringify(input),
     }),
@@ -379,9 +456,10 @@ export const api = {
       snapshots?: import('./types').RulesetFileSnapshot[];
     } = {}
   ): Promise<import('./types').RulesetApplyResponse> => {
+    const headers = await buildApiHeaders(undefined, 'application/json');
     const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/ruleset/apply`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as Partial<import('./types').RulesetApplyResponse>;
@@ -421,6 +499,7 @@ export const api = {
       turnUsage?: import('./types').TurnUsageRecord[];
       /** Failed turns (missing on older daemons). */
       turnFailures?: import('./types').TurnFailure[];
+      codexExecTurns?: import('./types').CodexExecTurn[];
       /** Set while the chat is continued in a terminal. */
       terminalHandoff?: import('./types').TerminalHandoff | null;
     }>(`/api/sessions/${id}/messages`),
@@ -438,10 +517,13 @@ export const api = {
   cancelGodotCheck: (sessionId: string) =>
     request<{ ok: boolean }>(`/api/sessions/${sessionId}/godot-check`, { method: 'DELETE' }),
 
-  approvePlan: (sessionId: string, modelId?: string) =>
-    request<{ turnId: string }>(`/api/sessions/${sessionId}/plan/approve`, {
+  approvePlan: (
+    sessionId: string,
+    options?: string | { backend?: import('./types').SessionBackend; modelId?: string | null; effort?: import('./types').ThinkingMode }
+  ) =>
+    request<{ turnId: string; session?: Session }>(`/api/sessions/${sessionId}/plan/approve`, {
       method: 'POST',
-      body: JSON.stringify({ modelId }),
+      body: JSON.stringify(typeof options === 'string' || options === undefined ? { modelId: options } : options),
     }),
   sendTurn: (
     sessionId: string,
@@ -560,10 +642,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ message, files }),
     }),
-  draftCommitMessage: (workspaceId: string, modelId?: string) =>
+  /** `mainModelId`: used when the helper model can't do it; it is not an explicit choice. */
+  draftCommitMessage: (workspaceId: string, mainModelId?: string) =>
     request<{ message: string }>(`/api/workspaces/${workspaceId}/git/commit-message`, {
       method: 'POST',
-      body: JSON.stringify({ modelId }),
+      body: JSON.stringify({ mainModelId }),
     }),
 
   // GitHub Repositories & Clone
@@ -639,7 +722,7 @@ export const api = {
     request<{ owner: string; repo: string; prs: PullRequestInfo[] }>(
       `/api/workspaces/${workspaceId}/github/prs?state=${state}`
     ),
-  draftPullRequest: (workspaceId: string, opts?: { base?: string; modelId?: string; sessionId?: string }) =>
+  draftPullRequest: (workspaceId: string, opts?: { base?: string; mainModelId?: string; sessionId?: string }) =>
     request<{ title: string; body: string; head: string; base: string }>(
       `/api/workspaces/${workspaceId}/github/prs/draft`,
       { method: 'POST', body: JSON.stringify(opts ?? {}) }
@@ -722,6 +805,17 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ rules }),
     }),
+  // Workspace Trust & OS sandbox
+  getWorkspaceSecurity: (workspaceId: string) =>
+    request<{ security: import('./types').WorkspaceSecuritySettings; workspace: Workspace }>(
+      `/api/workspaces/${workspaceId}/security`
+    ),
+  updateWorkspaceSecurity: (workspaceId: string, patch: Partial<import('./types').WorkspaceSecuritySettings>) =>
+    request<{ security: import('./types').WorkspaceSecuritySettings; workspace: Workspace }>(
+      `/api/workspaces/${workspaceId}/security`,
+      { method: 'PUT', body: JSON.stringify(patch) }
+    ),
+  sandboxAvailability: () => request<import('./types').SandboxAvailability>('/api/sandbox/availability'),
   // Code diagnostics for local models
   languageServers: (workspaceId?: string) =>
     request<{ servers: LanguageServerStatus[] }>(
@@ -752,6 +846,61 @@ export const api = {
       `/api/workspaces/${workspaceId}/hooks/trust${sessionId ? `?sessionId=${sessionId}` : ''}`,
       { method: 'PUT', body: JSON.stringify({ hash }) }
     ),
+  getWorktreeSetup: (workspaceId: string) =>
+    request<import('./types').WorktreeSetupTrustStatus>(`/api/workspaces/${encodeURIComponent(workspaceId)}/worktree-setup`),
+  /** `hash` of `.localcode/worktree.json` the user reviewed; null revokes trust. */
+  setWorktreeSetupTrust: (workspaceId: string, hash: string | null) =>
+    request<import('./types').WorktreeSetupTrustStatus>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/worktree-setup/trust`,
+      { method: 'PUT', body: JSON.stringify({ hash }) }
+    ),
+  getProjectMemory: (workspaceId: string, sessionId?: string) =>
+    request<import('./types').ProjectMemoryStatus>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/memory${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`
+    ),
+  saveProjectMemory: (workspaceId: string, content: string, sessionId?: string) =>
+    request<import('./types').ProjectMemoryStatus>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/memory${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`,
+      { method: 'PUT', body: JSON.stringify({ content }) }
+    ),
+  clearProjectMemory: (workspaceId: string, sessionId?: string) =>
+    request<{ ok: boolean; deleted: boolean }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/memory${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`,
+      { method: 'DELETE' }
+    ),
+  getStarterSkills: (workspaceId: string, sessionId?: string) =>
+    request<{ skills: import('./types').StarterSkillStatus[] }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/starter-skills${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`
+    ),
+  installStarterSkill: (workspaceId: string, skillId: string, opts?: { overwrite?: boolean; sessionId?: string }) =>
+    request<import('./types').InstallStarterSkillResponse>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/starter-skills/install${opts?.sessionId ? `?sessionId=${encodeURIComponent(opts.sessionId)}` : ''}`,
+      { method: 'POST', body: JSON.stringify({ skillId, overwrite: opts?.overwrite }) }
+    ),
+  // Phone remote push notifications (opt-in ntfy + local VAPID Web Push)
+  getPushConfig: () => request<import('./types').PushConfigResponse>('/api/remote/push/config'),
+  updatePushConfig: (patch: Partial<import('./types').PushNotificationsConfig>) =>
+    request<import('./types').PushConfigResponse>('/api/remote/push/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  sendPushTest: (channel?: 'ntfy' | 'web_push' | 'all') =>
+    request<import('./types').PushTestResponse>('/api/remote/push/test', {
+      method: 'POST',
+      body: JSON.stringify(channel ? { channel } : {}),
+    }),
+  getPushVapidPublicKey: () =>
+    request<import('./types').VapidPublicKeyResponse>('/api/remote/push/vapid-public-key'),
+  subscribeWebPush: (subscription: import('./types').WebPushSubscriptionInput) =>
+    request<import('./types').WebPushSubscribeResponse>('/api/remote/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(subscription),
+    }),
+  unsubscribeWebPush: (target: { id?: string; endpoint?: string }) =>
+    request<import('./types').WebPushUnsubscribeResponse>('/api/remote/push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    }),
   getCheckCommand: (workspaceId: string) =>
     request<{ command: string | null }>(`/api/workspaces/${workspaceId}/check-command`),
   setCheckCommand: (workspaceId: string, command: string) =>
@@ -761,6 +910,12 @@ export const api = {
     }),
   // Planned work and when it should finish (no model calls)
   getForecast: () => request<import('./types').Forecast>('/api/forecast'),
+  exportAuditBundle: (scope: { sessionId?: string; chainId?: string }) => {
+    const query = new URLSearchParams({ format: 'json' });
+    if (scope.sessionId) query.set('sessionId', scope.sessionId);
+    if (scope.chainId) query.set('chainId', scope.chainId);
+    return request<import('./types').AuditBundle>(`/api/audit/export?${query}`);
+  },
   // Turn queue (send when no other chat is running in the folder)
   repoActivityForSession: (sessionId: string) =>
     request<import('./types').RepoActivity>(`/api/sessions/${sessionId}/repo-activity`),
@@ -807,6 +962,15 @@ export const api = {
     fallbackAgents?: import('./types').ChainFallbackAgent[];
     allowParallel?: boolean;
     maxParallel?: number;
+    verifyCommand?: string;
+    maxVerifyRetries?: number;
+    /** Opt-out of the sensitive-path circuit breaker. */
+    allowSensitiveEdits?: boolean;
+    deliveryMode?: 'branch' | 'pr';
+    /** Pull Request target; omitted means the repo's default branch. */
+    prBaseBranch?: string;
+    prDraft?: boolean;
+    waitForCiChecks?: boolean;
     /** Chain ids to wait for; the chain stays `queued` until then. */
     startAfter?: string[];
     jobs: Array<
@@ -828,6 +992,9 @@ export const api = {
       fallbackAgents?: import('./types').ChainFallbackAgent[];
       allowParallel?: boolean;
       maxParallel?: number;
+      verifyCommand?: string | null;
+      maxVerifyRetries?: number;
+      allowSensitiveEdits?: boolean;
       startAfter?: string[];
     }
   ) =>
@@ -875,30 +1042,33 @@ export function connectDaemonEvents(
 
   const connect = () => {
     if (closed) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    ws = new WebSocket(wsUrl);
+    void ensureLocalAuthCookie().then(() => {
+      if (closed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      ws = new WebSocket(wsUrl);
 
-    ws.onopen = () => {
-      onStatusChange?.(true);
-      ws?.send(JSON.stringify({ type: 'subscribe', sessionId: currentSessionId }));
-    };
+      ws.onopen = () => {
+        onStatusChange?.(true);
+        ws?.send(JSON.stringify({ type: 'subscribe', sessionId: currentSessionId }));
+      };
 
-    ws.onmessage = (e) => {
-      try {
-        const parsed = JSON.parse(String(e.data)) as AgentEvent;
-        onEvent(parsed);
-      } catch {
-        // Ignore malformed frame
-      }
-    };
+      ws.onmessage = (e) => {
+        try {
+          const parsed = JSON.parse(String(e.data)) as AgentEvent;
+          onEvent(parsed);
+        } catch {
+          // Ignore malformed frame
+        }
+      };
 
-    ws.onclose = () => {
-      onStatusChange?.(false);
-      if (!closed) {
-        reconnectTimer = window.setTimeout(connect, 1500);
-      }
-    };
+      ws.onclose = () => {
+        onStatusChange?.(false);
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 1500);
+        }
+      };
+    });
   };
 
   connect();

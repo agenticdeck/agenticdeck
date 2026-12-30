@@ -95,6 +95,45 @@ export interface TurnUsageRecord extends TurnUsage {
   createdAt: number;
 }
 
+/** Types of events recorded in the append-only local audit log. */
+export type AuditEventType =
+  | 'turn_start'
+  | 'tool_call'
+  | 'verify_gate'
+  | 'git_commit'
+  | 'chain_pause'
+  | 'chain_done'
+  | 'turn_end';
+
+/** One row in the append-only local audit log (`audit_events`). */
+export interface AuditEvent {
+  id: number;
+  ts: number;
+  workspaceId: string | null;
+  sessionId: string | null;
+  chainId: string | null;
+  turnId: string | null;
+  eventType: AuditEventType;
+  actor: string;
+  details: Record<string, unknown>;
+}
+
+/** Integrity manifest embedded in an exported JSON audit bundle. */
+export interface AuditBundleManifest {
+  version: number;
+  generatedAt: string;
+  sha256: string;
+  scope: { sessionId?: string; chainId?: string };
+  eventCount: number;
+}
+
+/** Exportable audit bundle containing integrity manifest, raw events, and PR-ready Markdown summary. */
+export interface AuditBundle {
+  manifest: AuditBundleManifest;
+  events: AuditEvent[];
+  summaryMarkdown: string;
+}
+
 /** A chat on the activity board: running now, or waiting for an approval. */
 export interface ActivityEntry {
   sessionId: string;
@@ -130,6 +169,21 @@ export interface CheckpointInfo {
   createdAt: number;
 }
 
+export interface WorkspaceSecuritySettings {
+  /** Whether the user explicitly trusted this workspace folder. */
+  trusted: boolean;
+  /** Explicit per-workspace opt-in to default/run autonomous chains & schedules in auto-all. */
+  allowAutonomousAutoAll: boolean;
+  /** Whether built-in baseline safety deny rules are active (default: true). */
+  baselineSafetyEnabled: boolean;
+  /** OS-level sandbox mode for local tools and CLI runners ('off' | 'bwrap' | 'container'). */
+  sandboxMode: SandboxMode;
+  /** Whether network access is permitted inside the OS sandbox (default: false). */
+  sandboxAllowNetwork: boolean;
+  /** Optional container image override when sandboxMode === 'container'. */
+  sandboxContainerImage: string | null;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -144,6 +198,18 @@ export interface Workspace {
   displayName?: string | null;
   /** Sidebar position, lowest on top. */
   sortOrder?: number;
+  /** Whether the user explicitly trusted this workspace folder. */
+  trusted?: boolean;
+  /** Explicit per-workspace opt-in to default/run autonomous chains & schedules in auto-all. */
+  allowAutonomousAutoAll?: boolean;
+  /** Whether built-in baseline safety deny rules are active (default: true). */
+  baselineSafetyEnabled?: boolean;
+  /** OS-level sandbox mode for local tools and CLI runners ('off' | 'bwrap' | 'container'). */
+  sandboxMode?: SandboxMode;
+  /** Whether network access is permitted inside the OS sandbox (default: false). */
+  sandboxAllowNetwork?: boolean;
+  /** Optional container image override when sandboxMode === 'container'. */
+  sandboxContainerImage?: string | null;
   createdAt: number;
   lastOpenedAt: number;
 }
@@ -202,6 +268,8 @@ export interface McpServerConfig {
   url?: string;
   headers?: Record<string, string>;
   enabled: boolean;
+  /** Set when imported from a repository's `.mcp.json` / project config; blocked from auto-start while that workspace is untrusted. */
+  repoWorkspaceId?: string;
 }
 
 export interface McpToolInfo {
@@ -219,6 +287,12 @@ export interface McpServerStatus {
   connecting?: boolean;
   tools: McpToolInfo[];
   error?: string;
+  /** Deterministic SHA-256 hash of the connected server's normalized `tools/list`. */
+  schemaHash?: string;
+  /** Last user-accepted (or first-connect) schema hash for this server. */
+  acceptedSchemaHash?: string;
+  /** True when the server reconnected with tool definitions differing from `acceptedSchemaHash`. */
+  schemaChanged?: boolean;
 }
 
 export type CliAuthProvider = 'claude-code' | 'antigravity' | 'codex';
@@ -344,6 +418,42 @@ export interface PermissionRule {
   createdAt: number;
 }
 
+export type EnvHygieneProfile = 'shell' | 'claude' | 'codex' | 'antigravity' | 'generic';
+
+/** Child-process environment secret stripping configuration. */
+export interface EnvHygieneOptions {
+  /** When false, returns a shallow copy of baseEnv without stripping. Defaults to true. */
+  enabled?: boolean;
+  /** Optional CLI profile that automatically allowlists that CLI's own auth variables. */
+  profile?: EnvHygieneProfile;
+  /** Explicit env var names or wildcard patterns (e.g. 'GH_TOKEN', 'AWS_*') to keep. */
+  allowlist?: string[];
+  /** Additional env var names or wildcard patterns to strip. */
+  extraStrip?: string[];
+}
+
+export type SandboxMode = 'off' | 'bwrap' | 'container';
+
+export type ContainerRuntime = 'docker' | 'podman';
+
+/** Optional OS-level sandbox configuration for child processes and shell tools. */
+export interface SandboxConfig {
+  mode: SandboxMode;
+  /** Whether network access is permitted inside the sandbox (default: false). */
+  allowNetwork?: boolean;
+  /** Container image for `container` mode (default: 'node:22-slim'). */
+  containerImage?: string;
+  /** Additional host paths mounted read-only into the sandbox. */
+  extraReadOnlyPaths?: string[];
+  /** Optional container runtime override ('docker' | 'podman'); auto-detected when omitted. */
+  containerRuntime?: ContainerRuntime;
+}
+
+export interface SandboxAvailability {
+  bwrap: { available: boolean; path?: string; reason?: string };
+  container: { available: boolean; runtime?: ContainerRuntime; path?: string; reason?: string };
+}
+
 export interface ApprovalDecision {
   approved: boolean;
   feedback?: string;
@@ -420,6 +530,16 @@ export interface TurnFailureDetails {
   signal?: string;
   /** The end of what the agent printed to stderr. */
   stderr?: string;
+}
+
+/** A Codex turn that ran with `codex exec`: no approval cards, no permission rules, only Codex's sandbox. */
+export interface CodexExecTurn {
+  turnId: string;
+  readOnly: boolean;
+  /** `unsupported`: the installed Codex has no usable app-server. `schedule`: a scheduled run. */
+  reason: 'unsupported' | 'schedule';
+  /** What the app-server said. */
+  detail?: string;
 }
 
 /** A failed turn as stored by the daemon, shown under its prompt. */
@@ -541,6 +661,7 @@ export type AgentEvent =
   | { type: 'compaction'; sessionId: string; turnId: string; summary: string; droppedCount: number }
   | { type: 'turn_complete'; sessionId: string; turnId: string; status: 'completed' | 'aborted' | 'max_steps' }
   | { type: 'turn_error'; sessionId: string; turnId: string; error: string; details?: TurnFailureDetails }
+  | { type: 'codex_exec_turn'; sessionId: string; turnId: string; execTurn: CodexExecTurn }
   /** A chat started or stopped running. Sent after the daemon updates its run list, to every client (drives the sidebar spinner & notifications). */
   | {
       type: 'session_status';
@@ -754,6 +875,8 @@ export interface RulesetPreset {
 }
 
 export interface AppSettings {
+  /** `exec` runs Codex chats with `codex exec` (no approval cards, no permission rules); `auto` prefers `codex app-server`. */
+  codexTransport: 'auto' | 'exec';
   lmStudioUrl: string;
   apiKey: string;
   defaultModelId: string;
@@ -793,12 +916,18 @@ export interface AppSettings {
   /** Layers offloaded to the GPU; -1 = automatic fit */
   nativeGpuLayers: number;
   nativeFlashAttention: 'auto' | 'on' | 'off';
+  /** KV-cache quantization for llama-server ('auto' uses q8_0 when supported and flash attention is not off) */
+  kvCacheQuant?: 'auto' | 'f16' | 'q8_0';
   /** Automatic MoE offloading (`--moe-cache-fit`); 'auto' = on for CUDA only */
   nativeMoeOffload: 'auto' | 'on' | 'off';
   /** Load the vision projector (mmproj) when a model has one */
   nativeUseMmproj: boolean;
   /** Extra llama-server arguments (advanced) */
   nativeExtraArgs: string;
+  /** Keep a small helper model loaded next to the main built-in model, when memory allows */
+  nativeHelperEnabled: boolean;
+  /** Built-in model id of the helper (null = none chosen) */
+  nativeHelperModelId: string | null;
   /** Token budget of the repo map given to local models (0 = off). */
   repoMapTokens: number;
   /** whisper.cpp build for voice input ('' = recommended for this machine) */
@@ -817,6 +946,8 @@ export interface AppSettings {
   cliUpdateChecks: boolean;
   /** Check GitHub releases for new AgenticDeck desktop versions automatically. */
   appUpdateChecks: boolean;
+  /** Automatically extract durable repo notes into `.localcode/memory.md` before local-model compaction. */
+  memoryAutoCapture?: boolean;
 }
 
 // ---- Desktop app self-update (duplicated in core/src/types/index.ts and web/src/types.ts) ----
@@ -938,6 +1069,7 @@ export const BUILTIN_GITHUB_CLIENT_ID =
   (globalThis as { __LOCAL_CODE_GITHUB_CLIENT_ID__?: string }).__LOCAL_CODE_GITHUB_CLIENT_ID__ ?? '';
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  codexTransport: 'auto',
   lmStudioUrl: 'http://localhost:1234',
   apiKey: '',
   defaultModelId: '',
@@ -958,9 +1090,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   nativeModelSpeculation: {},
   nativeGpuLayers: -1,
   nativeFlashAttention: 'auto',
+  kvCacheQuant: 'auto',
   nativeMoeOffload: 'auto',
   nativeUseMmproj: true,
   nativeExtraArgs: '',
+  nativeHelperEnabled: false,
+  nativeHelperModelId: null,
   repoMapTokens: 1500,
   voiceEngineVariant: '',
   voiceModel: '',
@@ -970,6 +1105,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chatSyncMachineName: '',
   cliUpdateChecks: true,
   appUpdateChecks: true,
+  memoryAutoCapture: false,
 };
 
 // ---- Chat sync API (dev-docs/CHAT_SYNC.md; duplicated in core/src/types/index.ts and web/src/types.ts) ----
@@ -1174,4 +1310,22 @@ export interface Forecast {
   agents: ForecastAgentLoad[];
   /** Predicted plan usage; finish times above already include waits and agent moves. */
   quota: ForecastQuota;
+}
+
+/** One CI check of a commit: a GitHub Actions check run or a legacy commit status. */
+export interface PrCheck {
+  name: string;
+  /** `queued`, `in_progress` or `completed` (commit statuses are mapped to these). */
+  status: string;
+  /** Set once completed: `success`, `failure`, `cancelled`, `skipped`, … */
+  conclusion: string | null;
+  url: string | null;
+}
+
+export type PrChecksState = 'pending' | 'passed' | 'failed';
+
+/** Combined CI state of a Pull Request or branch. No checks at all counts as `pending`. */
+export interface PrChecksStatus {
+  state: PrChecksState;
+  checks: PrCheck[];
 }

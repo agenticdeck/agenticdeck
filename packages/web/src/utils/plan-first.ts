@@ -20,7 +20,7 @@ export function planFirstGuarantee(backend: SessionBackend): { weaker: boolean; 
     case 'codex':
       return {
         weaker: true,
-        text: "Codex's read-only sandbox blocks writes and the MCP servers in your Codex config are off. Servers set up elsewhere (such as a project .codex/config.toml) stay on, outside the sandbox. On Windows the sandbox may be Codex's weaker \"unelevated\" one.",
+        text: "Codex's read-only sandbox blocks writes and the MCP servers in your Codex config are off. Inside it, Codex runs commands without asking, so deny rules for commands don't apply. Servers set up elsewhere (such as a project .codex/config.toml) stay on, outside the sandbox. On Windows the sandbox may be Codex's weaker \"unelevated\" one.",
       };
     case 'antigravity':
       return {

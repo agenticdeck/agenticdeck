@@ -106,6 +106,7 @@ async function setup(llmUrl: string, work: string) {
   daemon.sessions.subscribe((e) => events.push(e));
   await fetch(`${base}/api/settings`, { method: 'PUT', headers: json, body: JSON.stringify({ localProvider: 'lmstudio', lmStudioUrl: llmUrl }) });
   const { workspace } = (await (await fetch(`${base}/api/workspaces`, { method: 'POST', headers: json, body: JSON.stringify({ path: work }) })).json()) as { workspace: { id: string } };
+  daemon!.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
   await fetch(`${base}/api/workspaces/${workspace.id}/git-sync`, {
     method: 'PUT', headers: json, body: JSON.stringify({ autoPush: true, workBranch: 'work', writeRules: false }),
   });

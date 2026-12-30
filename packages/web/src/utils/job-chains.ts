@@ -5,11 +5,13 @@ import type { ChainFallbackAgent,
   ChainPauseReason,
   CliModelOption,
   JobChain,
+  McpServerConfig,
   ModelInfo,
   Session,
   SessionBackend,
   StoredMessage,
   ThinkingMode,
+  Workspace,
 } from '../types';
 import type { ParsedJob } from './job-blocks';
 import { resolveAntigravityEffortVariant, resolveModelForBackend } from './model-matching';
@@ -37,8 +39,58 @@ export interface JobDraft extends ChainJobSettings {
   proposedEffort: ThinkingMode | null;
 }
 
-/** Job settings a new chain job copies from the chat it was started from (same rules as the New chat button, except approval mode always defaults to auto-all). */
-export function jobDefaultsFrom(source: Session | null | undefined): ChainJobSettings {
+/** Workspace fields that decide whether unattended jobs may default to `auto-all`. */
+export type AutonomyWorkspace = Pick<Workspace, 'trusted' | 'allowAutonomousAutoAll'>;
+
+/**
+ * Default approval mode for unattended chain / schedule jobs: `auto-edit`, unless the workspace is
+ * trusted AND opted into autonomous Auto-All (same rule as daemon `jobSettingsFrom`: keep in sync).
+ */
+export function defaultAutonomousApproval(workspace?: AutonomyWorkspace | null): ApprovalMode {
+  return workspace?.trusted === true && workspace.allowAutonomousAutoAll === true ? 'auto-all' : 'auto-edit';
+}
+
+/** Backends whose CLI can't apply AgenticDeck allow / deny rules, so `auto-all` runs unguarded. */
+export function backendCannotEnforceDenyRules(backend: SessionBackend, codexTransport?: string | null): boolean {
+  if (backend === 'antigravity') return true;
+  // `codex exec` has no approval cards nor permission rules; `codex app-server` (auto) enforces them
+  return backend === 'codex' && codexTransport === 'exec';
+}
+
+/** Warning shown when `auto-all` is picked on a backend that can't enforce deny rules, else null. */
+export function autoAllEnforcementWarning(
+  settings: Pick<ChainJobSettings, 'backend' | 'approvalMode'>,
+  codexTransport?: string | null
+): string | null {
+  if (settings.approvalMode !== 'auto-all' || !backendCannotEnforceDenyRules(settings.backend, codexTransport)) return null;
+  const name = settings.backend === 'antigravity' ? 'Antigravity' : 'Codex (codex exec)';
+  return `${name} can't enforce AgenticDeck deny rules: in Auto-All it may run any command or edit any file without asking.`;
+}
+
+/**
+ * Everything to warn about before unattended jobs are saved or started in `workspace`: an untrusted
+ * folder, Auto-All without the opt-in (both refused by the daemon) and Auto-All without deny rules.
+ */
+export function autonomyWarnings(
+  settings: Array<Pick<ChainJobSettings, 'backend' | 'approvalMode'>>,
+  workspace?: AutonomyWorkspace | null,
+  codexTransport?: string | null
+): string[] {
+  const warnings = new Set<string>();
+  if (workspace && workspace.trusted === false) {
+    warnings.add('This workspace is untrusted: job chains and schedules are blocked until you trust it (Chat Settings → Security & Sandbox).');
+  } else if (workspace && !workspace.allowAutonomousAutoAll && settings.some((s) => s.approvalMode === 'auto-all')) {
+    warnings.add('Autonomous Auto-All is off for this workspace: pick Auto-Edit or Ask, or allow it in Chat Settings → Security & Sandbox.');
+  }
+  for (const s of settings) {
+    const warning = autoAllEnforcementWarning(s, codexTransport);
+    if (warning) warnings.add(warning);
+  }
+  return [...warnings];
+}
+
+/** Job settings a new chain job copies from the chat it was started from (same rules as the New chat button, except approval mode follows `defaultAutonomousApproval`). */
+export function jobDefaultsFrom(source: Session | null | undefined, workspace?: AutonomyWorkspace | null): ChainJobSettings {
   const s = newChatSettingsFrom(source);
   return {
     backend: s.create.backend,
@@ -47,7 +99,7 @@ export function jobDefaultsFrom(source: Session | null | undefined): ChainJobSet
     antigravityModel: s.patch.antigravityModel,
     codexModel: s.patch.codexModel,
     thinkingMode: s.patch.thinkingMode,
-    approvalMode: 'auto-all',
+    approvalMode: defaultAutonomousApproval(workspace),
     enabledMcpServers: [...s.create.enabledMcpServers],
   };
 }
@@ -89,9 +141,10 @@ export function applyProposalToDraft(draft: JobDraft, available?: AvailableChain
 export function jobDraftsFrom(
   parsed: ParsedJob[],
   source: Session | null | undefined,
-  available?: AvailableChainModels
+  available?: AvailableChainModels,
+  workspace?: AutonomyWorkspace | null
 ): JobDraft[] {
-  const defaults = jobDefaultsFrom(source);
+  const defaults = jobDefaultsFrom(source, workspace);
   return parsed.map((job, i) =>
     applyProposalToDraft(
       {
@@ -291,6 +344,12 @@ export function reasonLabel(reason: ChainPauseReason): string {
       return 'push conflict';
     case 'merge_conflict':
       return 'merge conflict';
+    case 'verify_failed':
+      return 'verification failed';
+    case 'ci_failed':
+      return 'CI checks failed';
+    case 'sensitive_changes':
+      return 'sensitive file changes';
     case 'usage_limit':
       return 'usage limit';
     case 'missing_marker':
@@ -331,6 +390,12 @@ function baseChainProgress(chain: JobChain): { label: string; tone: PillTone; ti
           : 'Starts when the chats in this repo are done',
       };
     case 'running':
+      // Every job is over, so what runs now is the Pull Request delivery
+      if (isDelivering(chain)) {
+        return chain.ciStatus === 'pending'
+          ? { label: 'CI', tone: 'running', title: 'All jobs done; waiting for CI checks on the Pull Request' }
+          : { label: 'PR', tone: 'running', title: 'All jobs done; opening the Pull Request' };
+      }
       if (runningCount > 1) {
         return {
           label: `${runningCount} parallel · ${finished}/${total}`,
@@ -373,6 +438,20 @@ function baseChainProgress(chain: JobChain): { label: string; tone: PillTone; ti
   }
 }
 
+/** True while a `pr` chain with no job left pushes, opens its Pull Request or waits for CI. */
+export function isDelivering(chain: JobChain): boolean {
+  return (
+    chain.status === 'running' &&
+    chain.deliveryMode === 'pr' &&
+    chain.jobs.every((j) => j.status === 'done' || j.status === 'skipped')
+  );
+}
+
+/** Text split at its `https://` links, so they can be rendered as anchors (odd items are links). */
+export function splitLinks(text: string): string[] {
+  return text.split(/(https:\/\/[^\s)]*[^\s).,:;])/);
+}
+
 /** True while the job's own chat resolves (or is about to resolve) a merge conflict. */
 export function isResolvingConflict(job: ChainJob): boolean {
   return Boolean(job.mergeConflict) && (job.status === 'running' || job.status === 'pending');
@@ -381,6 +460,9 @@ export function isResolvingConflict(job: ChainJob): boolean {
 export function jobStatusLabel(job: ChainJob): string {
   if (isResolvingConflict(job)) return 'resolving merge conflict';
   if (job.status === 'paused' && job.reason) return `paused: ${reasonLabel(job.reason)}`;
+  if ((job.status === 'running' || job.status === 'pending') && (job.verifyAttempts ?? 0) > 0) {
+    return `${job.status} (verify retry ${job.verifyAttempts})`;
+  }
   return job.status;
 }
 
@@ -625,4 +707,56 @@ export function releasedChainsWarning(chains: JobChain[], chain: JobChain): stri
   if (released.length === 0) return null;
   const names = released.map((c) => `"${c.title}"`).join(', ');
   return `This lets the queued ${released.length === 1 ? 'chain' : 'chains'} ${names} start.`;
+}
+
+export type McpServerLike = Pick<
+  McpServerConfig,
+  'id' | 'name' | 'command' | 'args' | 'url' | 'enabled'
+>;
+
+const WEB_BROWSING_MCP_PATTERN =
+  /\b(?:playwright|puppeteer|selenium|webdriver|browser|browserbase|browser-use|chrome-devtools|devtools|fetch|firecrawl|crawl4ai|exa|tavily|brave-search|web-?search|web-?fetch|scraping)\b/i;
+
+/**
+ * Returns display names of enabled web-browsing MCP servers referenced by `mcpIds`
+ * (matching id, name, command, args, or URL) so Run as chain can show a subtle
+ * non-blocking notice when paired with `auto-all`.
+ */
+export function findWebBrowsingMcpNames(mcpIds: string[], servers: McpServerLike[]): string[] {
+  if (mcpIds.length === 0 || servers.length === 0) return [];
+  const selected = new Set(mcpIds);
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const server of servers) {
+    if (!server.enabled || !selected.has(server.id)) continue;
+    const haystack = [
+      server.id,
+      server.name,
+      server.command ?? '',
+      ...(server.args ?? []),
+      server.url ?? '',
+    ].join(' ');
+    if (!WEB_BROWSING_MCP_PATTERN.test(haystack)) continue;
+    const label = server.name.trim() || server.id;
+    if (seen.has(label)) continue;
+    seen.add(label);
+    matched.push(label);
+  }
+  return matched;
+}
+
+/**
+ * Returns enabled web-browsing MCP display names used by any ticked `auto-all`
+ * job draft, or an empty array when no notice should be shown.
+ */
+export function autoAllWebBrowsingMcpNames(
+  drafts: Array<Pick<JobDraft, 'selected' | 'approvalMode' | 'enabledMcpServers'>>,
+  servers: McpServerLike[]
+): string[] {
+  const mcpIds = new Set<string>();
+  for (const d of drafts) {
+    if (!d.selected || d.approvalMode !== 'auto-all') continue;
+    for (const id of d.enabledMcpServers) mcpIds.add(id);
+  }
+  return findWebBrowsingMcpNames([...mcpIds], servers);
 }

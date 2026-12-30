@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import { getLocalCodeHome } from '../config/paths.js';
 import { downloadToFile, requireSha256 } from './download.js';
 import { extractArchive, findFile, gatherLibraries, type EngineInstallProgress } from './engine-installer.js';
 import { freePort, trackChild } from './native-server.js';
+import { spawnInIsolatedScope } from './systemd-scope.js';
 
 /**
  * Local speech-to-text with whisper.cpp's `whisper-server`, installed and run like the
@@ -455,7 +456,12 @@ export class WhisperServer {
     const dir = path.dirname(engine.serverPath);
     const env = { ...process.env };
     if (process.platform === 'linux') env.LD_LIBRARY_PATH = [dir, env.LD_LIBRARY_PATH].filter(Boolean).join(':');
-    const child = spawn(engine.serverPath, args, { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = await spawnInIsolatedScope(
+      engine.serverPath,
+      args,
+      { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      'AgenticDeck whisper-server'
+    );
     this.child = child;
     trackChild(child);
     child.stdout?.on('data', (d) => this.log(String(d)));
@@ -464,7 +470,8 @@ export class WhisperServer {
       child.on('error', (err) => resolve(err.message));
       child.on('exit', (code, signal) => {
         if (this.child === child) this.child = null;
-        const msg = `whisper-server exited (${signal ?? `code ${code}`})`;
+        const reason = signal === 'SIGKILL' ? 'SIGKILL — possibly out of memory' : (signal ?? `code ${code}`);
+        const msg = `whisper-server exited (${reason})`;
         if (seq === this.seq && this.state.status === 'ready') this.state = { ...this.state, status: 'error', error: msg };
         resolve(msg);
       });

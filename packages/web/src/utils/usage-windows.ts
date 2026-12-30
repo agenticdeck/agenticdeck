@@ -16,9 +16,17 @@ export function expireUsageWindows(windows: UsageWindow[], now = Date.now()): Us
   });
 }
 
+export function isFiveHourWindow(label: string): boolean {
+  return /\b5h\b|5-hour|five/i.test(label);
+}
+
+export function isWeeklyWindow(label: string): boolean {
+  return /week|seven|7-day/i.test(label);
+}
+
 function windowOrder(label: string): number {
-  if (/\b5h\b|5-hour|five/i.test(label)) return 0;
-  if (/week|seven|7-day/i.test(label)) return 1;
+  if (isFiveHourWindow(label)) return 0;
+  if (isWeeklyWindow(label)) return 1;
   return 2;
 }
 
@@ -62,4 +70,17 @@ export function formatReset(w: Pick<UsageWindow, 'resetsAt' | 'reset'>, now = Da
   const hours = Math.floor(mins / 60);
   if (hours < 48) return `resets in ${hours}h ${mins % 60}m`;
   return `resets ${new Date(iso).toLocaleDateString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
+}
+
+/** Compact reset countdown ("45m", "3h", "3d"), or "" when unknown or already reset. */
+export function formatResetShort(w: Pick<UsageWindow, 'resetsAt' | 'reset'>, now = Date.now()): string {
+  if (w.reset || !w.resetsAt) return '';
+  const ms = Date.parse(w.resetsAt) - now;
+  if (Number.isNaN(ms)) return '';
+  const mins = Math.round(ms / 60_000);
+  if (mins <= 0) return 'now';
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
 }

@@ -28,6 +28,7 @@ export type RulesetSectionId =
   | 'testing'
   | 'local-builds'
   | 'releases'
+  | 'visual-style'
   | 'local-tools';
 
 export interface RepoRulesetBranches {
@@ -111,6 +112,7 @@ export const ALL_RULESET_SECTION_IDS: readonly RulesetSectionId[] = [
   'testing',
   'local-builds',
   'releases',
+  'visual-style',
   'local-tools',
 ];
 
@@ -402,6 +404,7 @@ Every step re-reads the whole chat, so long chats cost more quota on cloud agent
   - Wait for the user's choice. If they want everything in one chat, do it without asking again. Don't do this for small or closely related changes.
 - Look in \`GLOSSARY.md\` first, then search, then read only the lines needed. For files over 150 lines, search before opening. Never print several whole files in one command.
 - Keep command output and file reads bounded: if output is cut off, search for the part you need. Don't raise the limits in \`.claude/settings.json\` without asking, and apply the same restraint on Antigravity and local models.
+- Keep prose brief: skip filler and don't restate the prompt, while keeping code, file paths, errors, and safety warnings verbatim.
 - Don't re-read what is already in the chat and hasn't changed.
 - Confirm a guessed cause with one small test before changing several files. After 3 failed attempts at the same bug, stop: report what was tried, the evidence and the options.
 - If the job grows well beyond the request, stop, say what you found, and ask.
@@ -486,6 +489,17 @@ function renderLocalTools(): string {
 - Never close a program or window that you didn't start.`;
 }
 
+function renderVisualStyle(): string {
+  return `## Visual style
+
+- Before visual work, read \`docs/STYLE_GUIDE.md\`, open the closest pictures in the \`approved\` folder and the outside reference for that subject, and say in the reply which ones you used.
+- Never copy the look of pictures in the \`need_improvement\` folder: aim for the reference the guide lists instead.
+- Save redone captures in \`need_improvement/new_version/\`.
+- Only the owner approves: never mark or move a picture to \`approved\` yourself.
+- A new style needs one approved example first, before it is used anywhere else.
+- This repository keeps its own style and pictures: don't bring in another repository's.`;
+}
+
 /** Ordered built-in ruleset sections with stable IDs. */
 export const BUILTIN_RULESET_SECTIONS: readonly RulesetSectionDefinition[] = [
   {
@@ -545,6 +559,14 @@ export const BUILTIN_RULESET_SECTIONS: readonly RulesetSectionDefinition[] = [
     starterNote: 'only if the project publishes versions',
     defaultEnabled: () => false,
     render: renderReleases,
+  },
+  {
+    id: 'visual-style',
+    title: 'Visual style',
+    optional: true,
+    starterNote: 'only if the project has its own visual style to keep',
+    defaultEnabled: () => false,
+    render: () => renderVisualStyle(),
   },
   {
     id: 'local-tools',

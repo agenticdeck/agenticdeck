@@ -10,18 +10,29 @@ import { isAllowedOrigin, isLocalHost, startDaemon, type RunningDaemon } from '@
 
 let daemon: RunningDaemon;
 let home: string;
+let prevHome: string | undefined;
 let lanPort: number;
+let localAuthHeader: Record<string, string>;
 beforeAll(async () => {
+  prevHome = process.env.LOCAL_CODE_HOME;
   home = await fs.mkdtemp(path.join(os.tmpdir(), 'agenticdeck-guard-'));
+  process.env.LOCAL_CODE_HOME = home;
   await fs.mkdir(path.join(home, 'web'));
   await fs.writeFile(path.join(home, 'web', 'index.html'), 'the app');
   await fs.writeFile(path.join(home, 'secret.txt'), 'outside');
   daemon = await startDaemon({ port: 0, dbPath: ':memory:', webDistDir: path.join(home, 'web'), credentials: new CredentialStore(home) });
+  localAuthHeader = { Authorization: `Bearer ${daemon.localAuthToken}` };
   lanPort = await freePort();
-  await fetch(`${daemon.url}/api/remote/enable`, { method: 'POST', body: JSON.stringify({ port: lanPort }) });
+  await fetch(`${daemon.url}/api/remote/enable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...localAuthHeader },
+    body: JSON.stringify({ port: lanPort }),
+  });
 });
 afterAll(async () => {
   await daemon.close();
+  if (prevHome === undefined) delete process.env.LOCAL_CODE_HOME;
+  else process.env.LOCAL_CODE_HOME = prevHome;
   await fs.rm(home, { recursive: true, force: true });
 });
 
@@ -47,9 +58,9 @@ function openWs(port: number, headers: Record<string, string>): Promise<WebSocke
 }
 
 async function pairPhone(): Promise<{ cookie: string; id: string }> {
-  const { pairing } = (await (await fetch(`${daemon.url}/api/remote/pairing`, { method: 'POST' })).json()) as { pairing: { code: string } };
+  const { pairing } = (await (await fetch(`${daemon.url}/api/remote/pairing`, { method: 'POST', headers: localAuthHeader })).json()) as { pairing: { code: string } };
   const res = await fetch(`http://127.0.0.1:${lanPort}/pair`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code: pairing.code }) });
-  const { devices } = (await (await fetch(`${daemon.url}/api/remote/status`)).json()) as { devices: Array<{ id: string }> };
+  const { devices } = (await (await fetch(`${daemon.url}/api/remote/status`, { headers: localAuthHeader })).json()) as { devices: Array<{ id: string }> };
   return { cookie: res.headers.get('set-cookie')!.split(';')[0]!, id: devices.at(-1)!.id };
 }
 
@@ -84,10 +95,10 @@ describe('who may use the local API', () => {
       expect(await openWs(daemon.port, headers), JSON.stringify(headers)).toBeNull();
     }
     expect((await request(daemon.port, { Host: 'evil.example' }, '/')).status).toBe(403);
-    for (const site of ['cross-site', 'same-site']) expect((await request(daemon.port, { 'Sec-Fetch-Site': site })).status).toBe(403);
-    expect((await request(daemon.port, { Origin: `http://${own}`, 'Sec-Fetch-Site': 'same-origin' })).status).toBe(200);
+    for (const site of ['cross-site', 'same-site']) expect((await request(daemon.port, { ...localAuthHeader, 'Sec-Fetch-Site': site })).status).toBe(403);
+    expect((await request(daemon.port, { ...localAuthHeader, Origin: `http://${own}`, 'Sec-Fetch-Site': 'same-origin' })).status).toBe(200);
     // The Vite dev server passes its own Host and Origin on
-    expect((await request(daemon.port, { Host: 'localhost:5173', Origin: 'http://localhost:5173' })).status).toBe(200);
+    expect((await request(daemon.port, { ...localAuthHeader, Host: 'localhost:5173', Origin: 'http://localhost:5173' })).status).toBe(200);
   });
 
   it('cannot be shown in a frame', async () => {
@@ -109,7 +120,7 @@ describe('who may use the local API', () => {
     const socket = net.connect(daemon.port, '127.0.0.1');
     socket.on('error', () => {});
     socket.write(
-      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${daemon.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${daemon.port}\r\nAuthorization: Bearer ${daemon.localAuthToken}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`
     );
     await new Promise((r) => socket.once('data', r));
     // Reserved bits set, no mask
@@ -144,7 +155,7 @@ describe('phone remote', () => {
     const lostWs = (await openWs(lanPort, { cookie: lost.cookie }))!;
     const keptWs = (await openWs(lanPort, { cookie: kept.cookie }))!;
     const closed = new Promise((r) => lostWs.once('close', r));
-    await fetch(`${daemon.url}/api/remote/devices/${lost.id}`, { method: 'DELETE' });
+    await fetch(`${daemon.url}/api/remote/devices/${lost.id}`, { method: 'DELETE', headers: localAuthHeader });
     await closed;
     expect(keptWs.readyState).toBe(WebSocket.OPEN);
     keptWs.terminate();
@@ -163,7 +174,7 @@ describe('phone remote', () => {
 describe('token protection route', () => {
   it('says how tokens are protected without returning any', async () => {
     await daemon.sessions.credentials.setOpenAICompatibleKey('sk-secret');
-    const res = await request(daemon.port, {}, '/api/credentials/protection');
+    const res = await request(daemon.port, localAuthHeader, '/api/credentials/protection');
     expect(JSON.parse(res.text)).toEqual({ protection: 'key-file', keychainAvailable: false, locked: false });
   });
 });

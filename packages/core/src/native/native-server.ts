@@ -1,16 +1,28 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import type { InstalledEngine } from './engine-installer.js';
 import type { NativeModelFile } from './model-library.js';
+import { KV_CACHE_K_SHORT, KV_CACHE_V_SHORT, wantsKvCacheQuant, type KvCacheQuant } from './kv-cache.js';
 import { MOE_FIT_FLAG } from './moe-offload.js';
+import {
+  CACHE_REUSE_FLAG,
+  controlsCacheReuse,
+  controlsSlotSave,
+  SLOT_SAVE_PATH_FLAG,
+  SLOTS_FLAG,
+} from './slot-cache.js';
 import { SPEC_TYPE_FLAG, SPEC_TYPES, type SpeculationMode } from './speculation.js';
+import { spawnInIsolatedScope } from './systemd-scope.js';
 
 export interface NativeLoadOptions {
   contextLength: number;
   /** -1 = let llama.cpp fit layers to free VRAM automatically */
   gpuLayers: number;
   flashAttention: 'auto' | 'on' | 'off';
+  /** KV-cache quantization ('auto' / 'q8_0' pass `-ctk q8_0 -ctv q8_0` when flash attention is not off and extraArgs do not override) */
+  kvCacheQuant?: KvCacheQuant;
   /** Attach the vision projector when the model has one */
   useMmproj: boolean;
   /** Extra llama-server arguments (advanced) */
@@ -19,6 +31,12 @@ export interface NativeLoadOptions {
   moeCacheFit?: boolean;
   /** Speculative decoding without a draft model (engine must support it) */
   speculation?: Exclude<SpeculationMode, 'off'>;
+  /** Directory for llama-server KV-cache disk slots (`--slot-save-path`) */
+  slotSavePath?: string;
+  /** Enable `--slots` HTTP endpoint when `slotSavePath` is set */
+  enableSlotsEndpoint?: boolean;
+  /** Reuse KV-cache prefix chunks of at least this many tokens (`--cache-reuse`) */
+  cacheReuse?: number;
 }
 
 export type NativeServerStatus = 'idle' | 'loading' | 'loaded' | 'error';
@@ -98,9 +116,24 @@ export function buildServerArgs(model: NativeModelFile, port: number, opts: Nati
     '-fa', opts.flashAttention,
   ];
   if (opts.gpuLayers >= 0) args.push('-ngl', String(opts.gpuLayers));
+  if (
+    opts.kvCacheQuant &&
+    wantsKvCacheQuant({ setting: opts.kvCacheQuant, flashAttention: opts.flashAttention, extraArgs: opts.extraArgs })
+  ) {
+    args.push(KV_CACHE_K_SHORT, 'q8_0', KV_CACHE_V_SHORT, 'q8_0');
+  }
   if (opts.useMmproj && model.mmprojPath) args.push('--mmproj', model.mmprojPath);
   if (opts.moeCacheFit) args.push(MOE_FIT_FLAG);
   if (opts.speculation) args.push(SPEC_TYPE_FLAG, SPEC_TYPES[opts.speculation]);
+  if (opts.slotSavePath && !controlsSlotSave(opts.extraArgs)) {
+    args.push(SLOT_SAVE_PATH_FLAG, opts.slotSavePath);
+  }
+  if (opts.slotSavePath && opts.enableSlotsEndpoint && !opts.extraArgs.includes(SLOTS_FLAG)) {
+    args.push(SLOTS_FLAG);
+  }
+  if (opts.cacheReuse && opts.cacheReuse > 0 && !controlsCacheReuse(opts.extraArgs)) {
+    args.push(CACHE_REUSE_FLAG, String(Math.floor(opts.cacheReuse)));
+  }
   args.push(...opts.extraArgs);
   return args;
 }
@@ -158,6 +191,9 @@ export class NativeModelServer {
 
   async load(engine: InstalledEngine, model: NativeModelFile, opts: NativeLoadOptions): Promise<NativeServerState> {
     await this.unload();
+    if (opts.slotSavePath) {
+      await fs.mkdir(opts.slotSavePath, { recursive: true });
+    }
     const seq = ++this.loadSeq;
     const port = await freePort();
     const args = this.buildArgs(model, port, opts);
@@ -175,11 +211,16 @@ export class NativeModelServer {
       startedAt: Date.now(),
     };
 
-    const child = spawn(engine.serverPath, args, {
-      cwd: path.dirname(engine.serverPath),
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = await spawnInIsolatedScope(
+      engine.serverPath,
+      args,
+      {
+        cwd: path.dirname(engine.serverPath),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+      'AgenticDeck llama-server'
+    );
     this.child = child;
     trackChild(child);
     child.stdout?.on('data', (d) => this.log(String(d)));
@@ -189,7 +230,8 @@ export class NativeModelServer {
       child.on('error', (err) => resolve(err.message));
       child.on('exit', (code, signal) => {
         if (this.child === child) this.child = null;
-        const msg = `llama-server exited (${signal ?? `code ${code}`})`;
+        const reason = signal === 'SIGKILL' ? 'SIGKILL — possibly out of memory' : (signal ?? `code ${code}`);
+        const msg = `llama-server exited (${reason})`;
         if (seq === this.loadSeq && this.state.status === 'loaded') {
           this.state = { ...this.state, status: 'error', error: `${msg}. ${this.lastError()}`.trim() };
         }

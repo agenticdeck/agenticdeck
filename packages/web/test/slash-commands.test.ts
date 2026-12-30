@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   commandsFor,
@@ -8,6 +10,7 @@ import {
   savedPromptText,
   slashSuggestions,
 } from '../src/utils/slash-commands';
+import { BtwStack, syncBtwCollapsed, type BtwCardState } from '../src/components/SlashCommandUi';
 import type { SavedPrompt } from '../src/types';
 
 describe('slash commands', () => {
@@ -100,5 +103,57 @@ describe('saved prompts in the / menu', () => {
     expect(items.at(-1)).toMatchObject({ name: 'Swarm', agent: 'Antigravity' });
     expect(slashSuggestions('/sw', 'antigravity', saved, own).map((c) => c.name)).toEqual(['Swarm']);
     expect(parseSlashCommand('/swarm fix it', 'antigravity', saved)).toBeNull();
+  });
+});
+
+describe('/btw stack', () => {
+  const card = (id: string, overrides: Partial<BtwCardState> = {}): BtwCardState => ({
+    id,
+    sessionId: 'sess-1',
+    question: `question ${id}`,
+    answer: `answer ${id}`,
+    ...overrides,
+  });
+
+  it('auto-collapses older cards when new ones arrive and expands when down to one', () => {
+    expect([...syncBtwCollapsed(new Set(), [], ['a'])]).toEqual([]);
+    expect([...syncBtwCollapsed(new Set(), ['a'], ['a', 'b'])]).toEqual(['a']);
+    expect([...syncBtwCollapsed(new Set(['a']), ['a', 'b'], ['a', 'b', 'c'])]).toEqual(['a', 'b']);
+    // Switching back to a chat that already has multiple cards collapses all but the newest
+    expect([...syncBtwCollapsed(new Set(), ['x'], ['a', 'b', 'c'])]).toEqual(['a', 'b']);
+    // Preserves manual expand/collapse when a sibling is closed (still > 1 left)
+    expect([...syncBtwCollapsed(new Set(['b']), ['a', 'b', 'c'], ['a', 'b'])]).toEqual(['b']);
+    // Closing down to the sole remaining card expands it
+    expect([...syncBtwCollapsed(new Set(['a']), ['a', 'b'], ['a'])]).toEqual([]);
+    // Manual collapse of a single card stays collapsed when ids don't change
+    expect([...syncBtwCollapsed(new Set(['a']), ['a'], ['a'])]).toEqual(['a']);
+  });
+
+  it('renders empty when there are no cards, single expanded card without Close all, and stacked cards collapsed except the newest', () => {
+    const noop = () => {};
+    expect(renderToStaticMarkup(React.createElement(BtwStack, { cards: [], onClose: noop, onCloseAll: noop }))).toBe('');
+
+    const single = renderToStaticMarkup(
+      React.createElement(BtwStack, { cards: [card('1')], onClose: noop, onCloseAll: noop })
+    );
+    expect(single).toContain('btw-stack-list');
+    expect(single).not.toContain('Close all');
+    expect(single).toContain('aria-expanded="true"');
+    expect(single).toContain('answer 1');
+
+    const multi = renderToStaticMarkup(
+      React.createElement(BtwStack, {
+        cards: [card('1', { answer: undefined }), card('2')],
+        onClose: noop,
+        onCloseAll: noop,
+      })
+    );
+    expect(multi).toContain('2 side answers');
+    expect(multi).toContain('Close all');
+    expect(multi).toContain('aria-expanded="false"');
+    expect(multi).toContain('aria-expanded="true"');
+    expect(multi).toContain('spin');
+    expect(multi).not.toContain('Thinking about it');
+    expect(multi).toContain('answer 2');
   });
 });

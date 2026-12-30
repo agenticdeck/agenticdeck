@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AgentEvent, SessionBackend, UsageWindow } from '@local-code/core';
+import type { AgentEvent, MessageAttachment, SessionBackend, UsageWindow, Workspace } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
 import {
   ChainError,
@@ -85,7 +85,13 @@ export interface ScheduleInput {
 export interface ScheduleHost {
   subscribe(listener: (event: AgentEvent) => void): () => void;
   onTurnSettled(listener: (s: TurnSettled) => void): () => void;
-  startTurn(sessionId: string, prompt: string): Promise<{ turnId: string }>;
+  startTurn(
+    sessionId: string,
+    prompt: string,
+    overrideModelId?: string,
+    attachments?: MessageAttachment[],
+    options?: { codexExec?: boolean }
+  ): Promise<{ turnId: string }>;
   isRelocating?(workspaceId: string): boolean;
   readonly isStopping: boolean;
   readonly turnFiles: { inFolder(folder: string): unknown[] };
@@ -149,15 +155,20 @@ function parseRule(raw: unknown): ScheduleRule {
 }
 
 /** Validates the target and agent settings with the same rules as job chains. */
-function parseWork(rawTarget: unknown, rawSettings: unknown): { target: ScheduleTarget; settings: ChainJobSettings } {
+function parseWork(
+  rawTarget: unknown,
+  rawSettings: unknown,
+  workspace?: Pick<Workspace, 'trusted' | 'allowAutonomousAutoAll'> | null
+): { target: ScheduleTarget; settings: ChainJobSettings } {
   const t = (rawTarget ?? {}) as Record<string, unknown>;
   const s = (rawSettings ?? {}) as JobInput;
   const list =
     t.kind === 'prompt' ? [{ title: 'Scheduled', prompt: t.prompt }] : t.kind === 'chain' && Array.isArray(t.jobs) ? t.jobs : null;
   if (!list || list.length === 0) throw new ChainError('The schedule needs a prompt or at least one job.');
   if (list.length > MAX_CHAIN_JOBS) throw new ChainError(`A chain can have at most ${MAX_CHAIN_JOBS} jobs.`);
+  const defaults = jobSettingsFrom(null, workspace);
   const jobs = list.map((j, i) =>
-    buildJob({ ...s, title: (j as JobInput)?.title, prompt: (j as JobInput)?.prompt }, jobSettingsFrom(null), i)
+    buildJob({ ...s, title: (j as JobInput)?.title, prompt: (j as JobInput)?.prompt }, defaults, i)
   );
   return {
     target:
@@ -240,7 +251,8 @@ export class ScheduleRunner {
 
   create(input: ScheduleInput): Schedule {
     const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId : '';
-    if (!this.db.getWorkspace(workspaceId)) throw new ChainError('Workspace not found.', 404);
+    const workspace = this.db.getWorkspace(workspaceId);
+    if (!workspace) throw new ChainError('Workspace not found.', 404);
     const now = this.now();
     const s: Schedule = {
       id: `sched_${crypto.randomUUID().slice(0, 10)}`,
@@ -248,7 +260,7 @@ export class ScheduleRunner {
       name: '',
       enabled: input.enabled !== false,
       rule: parseRule(input.rule),
-      ...parseWork(input.target, input.settings),
+      ...parseWork(input.target, input.settings, workspace),
       catchUp: input.catchUp === true,
       nextRunAt: null,
       pendingSince: null,
@@ -267,9 +279,10 @@ export class ScheduleRunner {
   /** Changes the given fields; a new rule or re-enabling computes the next run from now. */
   update(id: string, patch: ScheduleInput): Schedule {
     const current = this.require(id);
+    const workspace = this.db.getWorkspace(current.workspaceId);
     const s: Schedule = { ...current };
     if (patch.target !== undefined || patch.settings !== undefined) {
-      Object.assign(s, parseWork(patch.target ?? s.target, patch.settings ?? s.settings));
+      Object.assign(s, parseWork(patch.target ?? s.target, patch.settings ?? s.settings, workspace));
     }
     if (patch.rule !== undefined) s.rule = parseRule(patch.rule);
     if (typeof patch.enabled === 'boolean') s.enabled = patch.enabled;
@@ -295,6 +308,16 @@ export class ScheduleRunner {
   async runNow(id: string): Promise<Schedule> {
     const s = this.require(id);
     if (s.lastRun?.status === 'running') throw new ChainError('This schedule is already running.', 409);
+    const workspace = this.db.getWorkspace(s.workspaceId);
+    if (!workspace?.trusted) {
+      throw new ChainError('This workspace is untrusted. Trust the workspace in Security & Sandbox before running schedules.', 403);
+    }
+    if (s.settings.approvalMode === 'auto-all' && !workspace.allowAutonomousAutoAll) {
+      throw new ChainError(
+        'Autonomous Auto-All is disabled for this workspace. Enable it in Security & Sandbox or switch the schedule to Auto-Edit.',
+        403
+      );
+    }
     s.runRequested = true;
     this.save(s);
     await this.tick();
@@ -371,6 +394,18 @@ export class ScheduleRunner {
   private async launch(s: Schedule, due: boolean): Promise<void> {
     const workspace = this.db.getWorkspace(s.workspaceId);
     if (!workspace || this.host.isRelocating?.(s.workspaceId)) return;
+    if (!workspace.trusted) {
+      this.skip(s, 'Workspace is untrusted. Trust this workspace in Security & Sandbox to allow schedules to run.', due);
+      return;
+    }
+    if (s.settings.approvalMode === 'auto-all' && !workspace.allowAutonomousAutoAll) {
+      this.skip(
+        s,
+        'Autonomous Auto-All is disabled for this workspace. Enable it in Security & Sandbox or switch the schedule to Auto-Edit.',
+        due
+      );
+      return;
+    }
     // A chain waits for its folder by itself
     if (s.target.kind === 'prompt' && this.host.turnFiles.inFolder(workspace.path).length > 0) return;
     // "Run now" is the user's own choice, so only scheduled runs check the quota
@@ -415,7 +450,7 @@ export class ScheduleRunner {
       });
       run.sessionId = session.id;
       this.save(s);
-      await this.host.startTurn(session.id, s.target.prompt);
+      await this.host.startTurn(session.id, s.target.prompt, undefined, [], { codexExec: true });
     } catch (err) {
       s.lastRun = { ...run, status: 'failed', note: (err as Error).message };
       this.save(s, true);

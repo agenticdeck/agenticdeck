@@ -52,6 +52,10 @@
 - **Parallel jobs:** Independent jobs run side by side in separate git worktrees and merge back, automatically copying `.env` and any files listed in `.worktreeinclude` so builds and tests work right away.
 - **Verification gates:** Optionally run a check command (such as tests or typecheck) before a job chain finishes, stopping on failure so broken work doesn't land silently.
 - **Usage-limit handling:** Wait for the reset, or let up to three backup agents take over in your order.
+- **Pause on sensitive changes:** A chain stops for your review when a job edits CI workflows, hooks or `package.json` scripts.
+- **Pull Request delivery:** End a chain by pushing its work to a Pull Request with a summary, and optionally wait for its CI checks.
+- **Audit bundle:** Export what a chain asked, ran and changed, with secrets redacted on a best-effort basis.
+- **Headless runner:** `local_code run-chain` runs a chain without the app, for CI and containers, with a [runner container image](dev-docs/HEADLESS_RUNNER.md) you build from the source.
 - **Run as chain:** Turn an agent's plan into a chain straight from its reply.
 - **Schedules:** Start a prompt or chain once, daily, on weekdays or every few hours while the app is open.
 - **Message queue:** Line up a message for when another chat finishes in the same folder.
@@ -65,6 +69,7 @@
 - **Shared drafts:** Unsent text follows you between the PC and your phone.
 
 ### Local models
+- **Guided start:** A welcome card helps you pick a folder, sign in to a CLI or download a starter model sized for your hardware.
 - **Built-in engine:** Downloads local models and runs llama.cpp natively on CUDA, Vulkan or the CPU—no third-party app required. Enables safe `q8_0` KV-cache quantization by default with smarter memory-fit sizing so longer contexts fit in less VRAM.
 - **Model downloads:** Get GGUF models from Hugging Face, or use the ones LM Studio already has.
 - **Models bigger than your VRAM:** Mixture-of-Experts models can keep their busiest parts on the GPU and the rest in RAM: automatic with CUDA, optional with Vulkan.
@@ -75,6 +80,8 @@
 - **Repo map:** A compact outline of your project, so small models search less.
 - **Search by meaning:** An optional index finds code by what it does.
 - **Code diagnostics & LSP navigation:** Errors from your language server go back to the model after each edit, alongside LSP symbol navigation (go-to-definition, references and workspace symbols).
+- **Helper model:** An optional small second model writes commit messages and Pull Request drafts and answers side questions.
+- **Project memory:** Notes in `.localcode/memory.md` carry over between local chats in a folder.
 - **Lean context & reliable edits:** Hash-anchored file editing (`hashline`), built-in quiet shell output filtering, observation masking of older tool outputs and KV-cache-friendly plan reminders reduce token waste and keep edits accurate.
 - **Subagents, skills and hooks:** Delegate a task, load skills and run hook scripts you trust.
 - **Repeat-loop guard:** Detects when a local model repeats the same call with the same result and prompts a new approach or stops the turn.
@@ -84,7 +91,7 @@
 - **Accept or reject:** Go through changes file by file, or piece by piece.
 - **AI code review:** A read-only review of a branch, pull request or turn checked against what you asked for, with PR comments and an optional fix-and-re-review loop.
 - **Always push:** Pull before each turn, then commit and push to a work branch, never to `main`.
-- **Worktree chats:** Give a chat its own branch and folder, with automatic `.env` and `.worktreeinclude` file copying.
+- **Worktree chats:** Give a chat its own branch and folder, with automatic `.env` and `.worktreeinclude` file copying. Setup commands in `.localcode/worktree.json` run there once you trust them.
 - **File tracking:** Chats sharing a folder don't commit each other's work.
 - **GitHub tools:** Sign in, pick a repo and branch, and open pull requests.
 
@@ -92,9 +99,16 @@
 - **Godot:** One-click setup lets agents create scenes, run the project and read its errors.
 - **Godot visual check:** Capture a short frame sequence from your running game so an agent can spot flicker, lighting or animation bugs.
 - **Blender:** One-click setup lets agents work in your open Blender.
+- **Docs and starter skills:** One-click Context7 documentation MCP and a curated set of starter skills.
+- **Shell output compression:** Optional one-click install of rtk for your CLI agents.
 - **Browser testing:** One-click Playwright setup, plus a button that sends an agent to try your running site.
 - **Dev servers and preview:** Start your project, watch its logs and preview it in the app.
 - **MCP servers:** Add your own or import the ones you set up for Claude, with deferred MCP tool loading (and `ENABLE_TOOL_SEARCH=auto` for Claude Code) plus MCP schema pinning to cut prompt overhead and flag unexpected schema changes.
+
+### Safety
+- **Workspace trust:** New folders start untrusted: no Auto-All, job chains, schedules, repository hooks or repository MCP servers until you trust them.
+- **Baseline safety rules:** Blocks common destructive commands and access to credential folders for local models, Claude Code and Codex with approval cards. A safety net, not a guarantee.
+- **Optional sandbox:** Run agent CLIs and local-model commands in bubblewrap (Linux), Docker or Podman. Off by default. [What it covers](SECURITY.md#sandbox).
 
 ### Keeping track
 - **Usage meter:** 5-hour and weekly plan limits with reset times.
@@ -106,6 +120,7 @@
 
 ### Your devices and rules
 - **Encrypted chat sync:** Move chats between computers through your own GitHub repository.
+- **Phone alerts:** Optional notifications through ntfy or Web Push when a chat needs approval, a chain pauses or a turn fails.
 - **Phone remote (PWA):** Install AgenticDeck to your phone's home screen over your home network or Tailscale HTTPS (with an in-app HTTPS voice hint). Off until you turn it on.
 - **Portable:** One file, with your data saved next to it.
 - **Approvals:** Choose how much agents may do alone. Allow or deny commands and paths per folder.
@@ -232,7 +247,7 @@ It runs the official CLI installed on your computer (`claude`, `codex`, `agy`) a
 They stay with the CLIs. AgenticDeck starts the CLI's own login command, shows its sign-in link and passes on the code if you have to paste one. It doesn't copy or store the login. To see whether you are signed in, it asks the CLI. Only for older Claude Code versions without `claude auth status` does it open `~/.claude/.credentials.json`, to check whether a login is there. The content isn't kept, shown or sent. The code is in [`packages/core/src/providers`](packages/core/src/providers) (`claude-code-runner.ts`, `cli-auth-manager.ts`). GitHub works differently: AgenticDeck can use the login of the `gh` CLI. [Details](SECURITY.md#saved-tokens)
 
 **Can agents run commands without asking me?**
-Yes, if you let them. New chats start in **Ask**, or copy the mode of the chat you have open. Job chains and schedules start in **Auto-All**, which turns off the CLIs' own permission checks so that nothing waits for you. You can change the mode for each job before you start. [What each mode does](SECURITY.md#approval-modes)
+Yes, if you let them. New chats start in **Ask**, or copy the mode of the chat you have open. Job chains and schedules start in **Auto-Edit**, which edits files and, with local models, Claude Code and Codex, asks before running commands. For unattended runs you can turn on **Allow autonomous Auto-All** for a trusted folder: it turns off the CLIs' own permission checks. [What each mode does](SECURITY.md#approval-modes)
 
 **Is there telemetry?**
 No. There are no analytics and no AgenticDeck server. Most network traffic comes from what you use: model APIs, agent CLIs, Hugging Face, GitHub and MCP servers. On its own, the app loads its fonts from Google Fonts and checks daily for new agent CLI versions (you can switch that check off), among a few others. [All automatic connections](SECURITY.md#no-telemetry-local-storage)

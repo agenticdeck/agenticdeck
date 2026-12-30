@@ -12,6 +12,7 @@ import type {
   SessionBackend,
 } from '../types';
 import { getApprovalModeOptions } from '../utils/approval-mode';
+import type { CodexTransport } from '../utils/codex-transport';
 import { findingDiff, reviewLoopText } from '../utils/review';
 import { CliModelPicker } from './CliModelPicker';
 
@@ -33,9 +34,10 @@ const AGENTS: Array<[SessionBackend, string]> = [
 /** Agent and model for a review, plus the workspace's auto-review switches. */
 export const ReviewStartModal: React.FC<{
   request: ReviewRequest;
+  codexTransport: CodexTransport;
   onStarted: (sessionId: string) => void;
   onClose: () => void;
-}> = ({ request, onStarted, onClose }) => {
+}> = ({ request, codexTransport, onStarted, onClose }) => {
   const [agent, setAgent] = useState<ReviewAgent>({ backend: 'claude-code', model: null });
   const [auto, setAuto] = useState<AutoReviewSettings | null>(null);
   const [localModels, setLocalModels] = useState<ModelInfo[]>([]);
@@ -183,7 +185,7 @@ export const ReviewStartModal: React.FC<{
                     value={fixApprovalMode}
                     onChange={(e) => setFixApprovalMode(e.target.value as ApprovalMode)}
                   >
-                    {getApprovalModeOptions(agent.backend).map((o) => (
+                    {getApprovalModeOptions(agent.backend, codexTransport).map((o) => (
                       <option key={o.mode} value={o.mode}>
                         {o.label}: {o.description}
                       </option>

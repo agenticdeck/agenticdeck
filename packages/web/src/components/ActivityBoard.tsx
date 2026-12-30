@@ -7,6 +7,7 @@ import {
   formatFinish,
   planProgressLabel,
   quotaByAgent,
+  quotaOutlookLines,
   usageLevel,
   type AttentionCard,
 } from '../utils/dashboard';
@@ -68,6 +69,7 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
   const blocked = forecast?.blocked.length ?? 0;
   const finish = forecast?.finish ? formatFinish(forecast.finish, now) : null;
   const quota = quotaByAgent(usage, forecast?.agents ?? [], now).filter((q) => q.highest);
+  const outlookLines = quotaOutlookLines(quota, now);
   const attention = attentionCards(entries ?? [], jobChains, forecast?.blocked ?? []);
   const risky = quota.flatMap((q) => {
     const risk = agentRisk(forecast?.quota?.windows ?? [], q.backend);
@@ -99,24 +101,28 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
         <SummaryCard
           label="Quota outlook"
           value={
-            quota.length === 0 ? (
+            outlookLines.length === 0 ? (
               '—'
             ) : (
               <span className="dash-card-lines">
-                {quota.map((q) => (
-                  <span key={q.backend} title={`${q.highest!.group} · ${q.highest!.label}`}>
-                    {q.label} <span className={`usage-pct ${usageLevel(q.highest!.usedPercent)}`}>{q.highest!.usedPercent}%</span>
+                {outlookLines.map((line) => (
+                  <span key={line.key} className="dash-quota-line" title={line.title}>
+                    <span className="dash-quota-name">{line.label}</span>
+                    <span className="dash-quota-val">
+                      <span className={`usage-pct ${usageLevel(line.window.usedPercent)}`}>{line.window.usedPercent}%</span>
+                      {line.reset && <span className="dash-quota-reset"> / {line.reset}</span>}
+                    </span>
                   </span>
                 ))}
               </span>
             )
           }
           hint={
-            quota.length === 0
+            outlookLines.length === 0
               ? 'no plan data yet'
               : risky.length > 0
                 ? `With planned work: ${risky.join(', ')}`
-                : 'highest used window, now'
+                : 'current usage / reset'
           }
         />
       </div>

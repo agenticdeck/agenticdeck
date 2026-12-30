@@ -31,6 +31,8 @@ vi.mock('@local-code/core', async (importOriginal) => {
     ...core,
     runClaudeCodeTurn: fake('claude-code', core.runClaudeCodeTurn),
     runAntigravityTurn: fake('antigravity', core.runAntigravityTurn),
+    // The app-server has its own tests (codex-app-server-session.test.ts)
+    runCodexAppServerTurn: async () => ({ status: 'unsupported', reason: 'test' }),
     runCodexTurn: fake('codex', core.runCodexTurn),
   };
 });

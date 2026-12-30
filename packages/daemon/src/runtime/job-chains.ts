@@ -3,10 +3,13 @@ import { existsSync } from 'node:fs';
 import {
   detectAntigravityCli,
   detectCodexCli,
-  getCodexUsage,
   detectClaudeCli,
+  filterShellOutput,
   getAntigravityUsage,
+  getAugmentedEnv,
+  getCodexUsage,
   runGit,
+  spawnIsolatedProcess,
   type AgentEvent,
   type ApprovalMode,
   type MessageAttachment,
@@ -15,11 +18,35 @@ import {
   type StoredMessage,
   type ThinkingMode,
   type UsageWindow,
+  type Workspace,
 } from '@local-code/core';
+import type { PrChecksStatus } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
 import { expireUsageWindows } from './usage-windows.js';
 import type { JobMergeResult } from './job-worktree-merge.js';
 import { repoWorkspaceIds } from './repo-group.js';
+import { buildAuditBundle, recordAuditEvent } from './audit-log.js';
+import {
+  CI_TIMING,
+  ChainDeliveries,
+  sanitizeBaseBranch,
+  sanitizeDeliveryMode,
+  type ChainCiStatus,
+  type ChainDeliveryMode,
+  type ChainPrInput,
+  type ChainPrResult,
+  type CiTiming,
+} from './job-chain-delivery.js';
+import {
+  detectSensitiveChanges,
+  hasPackageJsonScriptsChanged,
+  isPackageJsonPath,
+  isSensitivePath,
+  sensitiveSnapshot,
+  type SensitiveBase,
+} from './chain-sensitive-paths.js';
+
+export { detectSensitiveChanges, hasPackageJsonScriptsChanged, isPackageJsonPath, isSensitivePath };
 
 /**
  * Job chains: AgenticDeck runs a list of job prompts one after another, each in its own new chat,
@@ -38,6 +65,11 @@ export const MAX_PARALLEL_JOBS = 6;
 export const CHAIN_WORKTREE_PREFIX = 'agenticdeck-chain/';
 /** Automatic merge-conflict resolution turns per job before the chain pauses (reset by Resume). */
 export const MAX_MERGE_ATTEMPTS = 2;
+/** Maximum automatic verification-gate retries per job before pausing with `verify_failed`. */
+export const MAX_VERIFY_RETRIES = 2;
+export const VERIFY_TIMEOUT_MS = 180_000;
+const VERIFY_OUTPUT_MAX_CHARS = 4_000;
+const MAX_VERIFY_COMMAND_LENGTH = 500;
 
 export type JobChainStatus = 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'cancelled';
 export type ChainJobStatus = 'pending' | 'running' | 'done' | 'paused' | 'skipped' | 'cancelled';
@@ -49,6 +81,9 @@ export type ChainPauseReason =
   | 'step_limit'
   | 'push_conflict'
   | 'merge_conflict'
+  | 'verify_failed'
+  | 'sensitive_changes'
+  | 'ci_failed'
   | 'usage_limit'
   | 'missing_marker'
   | 'user';
@@ -97,6 +132,18 @@ export interface ChainJob extends ChainJobSettings {
   mergeConflict?: MergeConflictInfo | null;
   /** Automatic conflict-resolution turns used since the last Resume (at most `MAX_MERGE_ATTEMPTS`). */
   mergeAttempts?: number;
+  /** Automatic verification-gate retry turns used since the last Resume (at most `maxVerifyRetries`). */
+  verifyAttempts?: number;
+  /** Internal: bounded filtered failure output from the last failed verification command. */
+  verifyFailure?: string | null;
+  /** Internal: what the sensitive-path review compares against; kept across retries of the same checkout. */
+  reviewBase?: SensitiveBase | null;
+  /** Sensitive files modified by this job when paused with `sensitive_changes`. */
+  sensitiveFiles?: string[];
+  /** Internal: user approved sensitive changes via Resume and the job only needs final merge/completion. */
+  sensitiveApproved?: boolean;
+  /** Internal: job finished with JOB DONE and paused before merge/completion for sensitive-path review. */
+  pendingSensitiveFinalize?: boolean;
 }
 
 export interface MergeConflictInfo {
@@ -137,6 +184,22 @@ export interface JobChain {
   allowParallel: boolean;
   /** Maximum concurrent jobs when `allowParallel` is true (1..MAX_PARALLEL_JOBS). */
   maxParallel: number;
+  /** Optional shell command run in the job's working directory before merging/advancing. */
+  verifyCommand?: string | null;
+  /** Max retry turns after a failed verification command (0..MAX_VERIFY_RETRIES). */
+  maxVerifyRetries?: number;
+  /** Opt-out of the sensitive-path circuit breaker (workflows, hooks, package.json scripts). */
+  allowSensitiveEdits?: boolean;
+  /** `pr`: once every job is done, push the work and open or update a Pull Request. Default `branch`. */
+  deliveryMode: ChainDeliveryMode;
+  /** Target of the Pull Request; unset means the repo's default branch. */
+  prBaseBranch?: string;
+  prDraft?: boolean;
+  /** The chain is `done` only once the Pull Request's CI checks pass. */
+  waitForCiChecks?: boolean;
+  prUrl?: string;
+  prNumber?: number;
+  ciStatus?: ChainCiStatus;
   /** Backends that hit their quota limit in this chain, mapped to their reset timestamp (ms). Internal bookkeeping. */
   exhaustedBackends?: Partial<Record<SessionBackend, number>>;
   /** Pause requested while a job runs: pause once it is over. */
@@ -209,6 +272,10 @@ export interface ChainHost {
   isJobBranchMerged?(workspaceId: string, branchName: string): Promise<boolean>;
   /** Removes a parallel job's worktree and temporary branch without merging (e.g. on cancel or fresh restart). */
   removeJobWorktree?(workspaceId: string, worktreePath: string, branchName?: string | null): Promise<void>;
+  /** Pushes the chain's work and creates or updates its Pull Request (`deliveryMode: 'pr'`). */
+  openChainPullRequest?(workspaceId: string, input: ChainPrInput): Promise<ChainPrResult>;
+  /** CI state of a pushed commit (`waitForCiChecks`). */
+  getPrChecksStatus?(workspaceId: string, ref: string): Promise<PrChecksStatus>;
   readonly isStopping: boolean;
   readonly turnFiles: { inFolder(folder: string): Array<{ sessionId: string }> };
   /** True while chats or waiting messages of the repo go before a queued chain. */
@@ -239,6 +306,16 @@ export interface CreateChainInput {
   fallbackAgents?: unknown;
   allowParallel?: boolean;
   maxParallel?: unknown;
+  /** Optional verification command run in the job's cwd after `JOB DONE` and before merging/advancing. */
+  verifyCommand?: unknown;
+  /** Retry limit for the verification command (capped at `MAX_VERIFY_RETRIES`). */
+  maxVerifyRetries?: unknown;
+  /** Opt-out of the sensitive-path circuit breaker. */
+  allowSensitiveEdits?: boolean;
+  deliveryMode?: unknown;
+  prBaseBranch?: unknown;
+  prDraft?: unknown;
+  waitForCiChecks?: unknown;
   /** Chain ids to wait for; the chain stays `queued` until they are done or cancelled. */
   startAfter?: unknown;
   jobs: JobInput[];
@@ -312,9 +389,14 @@ const MODEL_FIELDS = {
 /**
  * Settings a job's chat copies from the chat that started the chain. Same rules as the code
  * block **New chat** button (`web/src/utils/new-chat-from.ts`), except `approvalMode` defaults
- * to `auto-all` so unattended chain jobs do not stall waiting for approval: keep both in sync.
+ * to `'auto-edit'` unless the workspace is trusted AND has opted into `allowAutonomousAutoAll`.
  */
-export function jobSettingsFrom(source: Session | null | undefined): ChainJobSettings {
+export function jobSettingsFrom(
+  source: Session | null | undefined,
+  workspace?: Pick<Workspace, 'trusted' | 'allowAutonomousAutoAll'> | null
+): ChainJobSettings {
+  const defaultApproval: ApprovalMode =
+    workspace?.trusted && workspace?.allowAutonomousAutoAll ? 'auto-all' : 'auto-edit';
   return {
     backend: source?.backend ?? 'lmstudio',
     modelId: source?.modelId ?? null,
@@ -322,7 +404,7 @@ export function jobSettingsFrom(source: Session | null | undefined): ChainJobSet
     antigravityModel: source?.antigravityModel ?? null,
     codexModel: source?.codexModel ?? null,
     thinkingMode: source?.thinkingMode ?? 'default',
-    approvalMode: 'auto-all',
+    approvalMode: defaultApproval,
     enabledMcpServers: source?.enabledMcpServers ?? [],
   };
 }
@@ -332,12 +414,15 @@ export function jobFooter(
   jobNumber: number,
   jobCount: number,
   title: string,
-  options?: { worktreeBranch?: string | null; isLast?: boolean }
+  options?: { worktreeBranch?: string | null; isLast?: boolean; commitForPr?: boolean }
 ): string {
   const last = options?.isLast ?? jobNumber === jobCount;
   const gitLine = options?.worktreeBranch
     ? `- You are running in an isolated git worktree on branch \`${options.worktreeBranch}\` for parallel execution: commit your work on this branch, and do NOT switch branches or push directly to the main work branch. AgenticDeck will merge your branch back automatically when you finish.`
-    : '- Commit and push your work as AGENTS.md says.';
+    : '- Commit and push your work as AGENTS.md says.' +
+      (options?.commitForPr
+        ? ' This chain ends with a Pull Request made from the committed history, so commit your finished work on the current branch.'
+        : '');
   return [
     '---',
     `AgenticDeck job chain: job ${jobNumber} of ${jobCount} ("${title}").`,
@@ -396,6 +481,12 @@ export function reasonLabel(reason: ChainPauseReason): string {
       return 'push conflict';
     case 'merge_conflict':
       return 'merge conflict';
+    case 'verify_failed':
+      return 'verification failed';
+    case 'sensitive_changes':
+      return 'sensitive file changes';
+    case 'ci_failed':
+      return 'CI checks failed';
     case 'usage_limit':
       return 'usage limit';
     case 'missing_marker':
@@ -403,6 +494,116 @@ export function reasonLabel(reason: ChainPauseReason): string {
     case 'user':
       return 'paused by the user';
   }
+}
+
+export interface VerifyCommandResult {
+  ok: boolean;
+  exitCode: number | null;
+  output: string;
+  timedOut: boolean;
+}
+
+export function sanitizeVerifyCommand(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().slice(0, MAX_VERIFY_COMMAND_LENGTH);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function clampVerifyRetries(raw: unknown, fallback = MAX_VERIFY_RETRIES): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return Math.max(0, Math.min(MAX_VERIFY_RETRIES, Math.floor(fallback)));
+  return Math.max(0, Math.min(MAX_VERIFY_RETRIES, Math.floor(n)));
+}
+
+function boundTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const marker = '[... earlier output omitted ...]\n';
+  return marker + text.slice(-(maxChars - marker.length));
+}
+
+/** Runs a chain's verification command in `cwd` and returns filtered, bounded output on failure. */
+export async function runVerifyCommand(
+  command: string,
+  cwd: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<VerifyCommandResult> {
+  const timeoutMs = Math.max(1_000, options.timeoutMs ?? VERIFY_TIMEOUT_MS);
+  const isolated = await spawnIsolatedProcess(command, [], {
+    cwd,
+    shell: true,
+    env: { ...getAugmentedEnv(), PAGER: 'cat', CI: '1' },
+    label: 'AgenticDeck verify command',
+    scopePrefix: 'verify',
+  });
+  const { child } = isolated;
+  const raw = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((resolve) => {
+    let output = '';
+    let timedOut = false;
+    let settled = false;
+    const maxCapture = 200_000;
+    const append = (chunk: Buffer) => {
+      if (output.length < maxCapture) output += chunk.toString('utf8');
+    };
+    const finish = (res: { code: number | null; output: string; timedOut: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      void Promise.race([
+        isolated.cleanupSurvivors({ graceMs: 500 }),
+        new Promise<void>((r) => setTimeout(r, 2000).unref()),
+      ]).then(() => resolve(res));
+    };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      void isolated.terminateTree({ graceMs: 1500 });
+    }, timeoutMs);
+    const onAbort = () => {
+      void isolated.terminateTree({ graceMs: 1500 });
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('error', (err) => {
+      finish({ code: 1, output: `${output}\nProcess error: ${err.message}`, timedOut });
+    });
+    child.on('close', (code) => {
+      finish({ code, output, timedOut });
+    });
+  });
+
+  if (!raw.timedOut && raw.code === 0) {
+    return { ok: true, exitCode: 0, output: '', timedOut: false };
+  }
+  const filtered = filterShellOutput(raw.output.trim(), { command, exitCode: raw.code });
+  const body = filtered.text || (raw.timedOut ? `Command timed out after ${timeoutMs}ms.` : '(no output)');
+  return {
+    ok: false,
+    exitCode: raw.code,
+    output: boundTail(body, VERIFY_OUTPUT_MAX_CHARS),
+    timedOut: raw.timedOut,
+  };
+}
+
+/** Follow-up prompt asking the job's chat to fix a failed verification gate command. */
+export function verifyRetryPrompt(
+  command: string,
+  failureOutput: string,
+  attempt: number,
+  maxRetries: number
+): string {
+  return [
+    `The job chain verification gate failed (retry ${attempt} of ${maxRetries}).`,
+    `Command: \`${command}\``,
+    '',
+    'Filtered failure output:',
+    '```',
+    failureOutput.trim() || '(no output)',
+    '```',
+    '',
+    'Fix the failure, verify your fix, and end your reply with a final line that is exactly `JOB DONE`, or `JOB BLOCKED: <reason>` if you cannot fix it.',
+  ].join('\n');
 }
 
 /** The reply's final line: `JOB DONE`, `JOB BLOCKED: <reason>`, or neither. Markdown emphasis is ignored. */
@@ -549,7 +750,7 @@ export function isActiveChain(chain: Pick<JobChain, 'status' | 'autoResume' | 'r
 export class ChainError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 400
+    readonly status: 400 | 403 | 404 | 409 = 400
   ) {
     super(message);
   }
@@ -566,8 +767,10 @@ export class JobChainRunner {
   private readonly userPausing = new Set<string>();
   /** Jobs currently awaiting `startTurn` (before the turn registers with `host`). */
   private readonly startingJobs = new Set<string>();
-  /** Jobs currently inside `onSettled` (head check, worktree merge, or quota reset lookup). */
+  /** Jobs currently inside `onSettled` (head check, verification gate, worktree merge, or quota reset lookup). */
   private readonly settlingJobs = new Set<string>();
+  /** Abort controllers for in-flight verification commands, keyed by job id. */
+  private readonly verifyControllers = new Map<string, AbortController>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private tickScheduled = false;
   private ticking: Promise<void> = Promise.resolve();
@@ -596,10 +799,36 @@ export class JobChainRunner {
     return false;
   };
 
+  /** Runs a verification gate command in `cwd`. Replaceable in tests. */
+  verifyRunner: (
+    command: string,
+    cwd: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ) => Promise<VerifyCommandResult> = runVerifyCommand;
+
+  /** Inspects git changes for sensitive paths before merging/advancing. Replaceable in tests. */
+  sensitiveChangeDetector: (cwd: string, base: Partial<SensitiveBase>) => Promise<string[]> = detectSensitiveChanges;
+
+  /** How long and how often a PR chain waits for CI. Replaceable in tests. */
+  ciTiming: CiTiming = CI_TIMING;
+
+  private readonly deliveries: ChainDeliveries;
+
   constructor(
     private readonly db: LocalCodeDatabase,
     private readonly host: ChainHost
   ) {
+    this.deliveries = new ChainDeliveries({
+      host,
+      auditSummary: (chainId) => buildAuditBundle(db, { chainId }).summaryMarkdown,
+      timing: () => this.ciTiming,
+      changed: (chain) => this.changed(chain),
+      complete: (chain) => {
+        chain.status = 'done';
+        this.finishWithNote(chain);
+      },
+      pause: (chain, reason, message) => this.pauseChain(chain, reason, message),
+    });
     for (const raw of this.db.listJobChainRows()) {
       const chain = sanitizeChain(raw);
       if (chain) this.chains.set(chain.id, chain);
@@ -615,6 +844,14 @@ export class JobChainRunner {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Returns the chain ID owning a job chat session, if any. */
+  chainIdForSession(sessionId: string): string | null {
+    for (const chain of this.chains.values()) {
+      if (chain.jobs.some((j) => j.sessionId === sessionId)) return chain.id;
+    }
+    return null;
   }
 
   /**
@@ -648,6 +885,9 @@ export class JobChainRunner {
   /** Stops timers and new work (daemon shutting down); stored state is kept for the restart. */
   dispose(): void {
     this.disposed = true;
+    this.deliveries.stopAll();
+    for (const c of this.verifyControllers.values()) c.abort();
+    this.verifyControllers.clear();
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
   }
@@ -704,12 +944,29 @@ export class JobChainRunner {
     if (input.sourceSessionId && !source) throw new ChainError(`Session not found: ${input.sourceSessionId}`, 404);
     const workspaceId = input.workspaceId ?? source?.workspaceId;
     if (!workspaceId) throw new ChainError('workspaceId or sourceSessionId is required.');
-    if (!this.db.getWorkspace(workspaceId)) throw new ChainError(`Workspace not found: ${workspaceId}`, 404);
+    const workspace = this.db.getWorkspace(workspaceId);
+    if (!workspace) throw new ChainError(`Workspace not found: ${workspaceId}`, 404);
+    if (!workspace.trusted) {
+      throw new ChainError(
+        'This workspace is untrusted. Trust the workspace in Security & Sandbox before starting a job chain.',
+        403
+      );
+    }
     if (source && source.workspaceId !== workspaceId) throw new ChainError('The source chat belongs to another workspace.');
     if (!Array.isArray(input.jobs) || input.jobs.length === 0) throw new ChainError('A chain needs at least one job.');
     if (input.jobs.length > MAX_CHAIN_JOBS) throw new ChainError(`A chain can have at most ${MAX_CHAIN_JOBS} jobs.`);
-    const defaults = jobSettingsFrom(source);
+    const defaults = jobSettingsFrom(source, workspace);
     const jobs = input.jobs.map((j, i) => buildJob(j, defaults, i));
+    if (jobs.some((j) => j.approvalMode === 'auto-all') && !workspace.allowAutonomousAutoAll) {
+      throw new ChainError(
+        'Autonomous Auto-All is disabled for this workspace. Enable "Allow autonomous Auto-All" in Security & Sandbox, or use Auto-Edit / Ask.',
+        403
+      );
+    }
+    const prBase = typeof input.prBaseBranch === 'string' ? input.prBaseBranch.trim() : '';
+    if (input.deliveryMode === 'pr' && prBase && !sanitizeBaseBranch(prBase)) {
+      throw new ChainError(`Not a branch name: "${prBase}"`);
+    }
     resolveJobDependencies(input.jobs, jobs);
     const startAfter = this.waitList(input.startAfter, workspaceId);
     const now = Date.now();
@@ -719,6 +976,8 @@ export class JobChainRunner {
         : jobs.length === 1
           ? jobs[0]!.title
           : `${jobs[0]!.title} + ${jobs.length - 1} more`;
+    const verifyCommand = sanitizeVerifyCommand(input.verifyCommand);
+    const maxVerifyRetries = clampVerifyRetries(input.maxVerifyRetries, MAX_VERIFY_RETRIES);
     const chain: JobChain = {
       id: `chain_${crypto.randomUUID().slice(0, 10)}`,
       workspaceId,
@@ -734,6 +993,17 @@ export class JobChainRunner {
       fallbackAgents: parseFallbackAgents(input.fallbackAgents),
       allowParallel: input.allowParallel === true,
       maxParallel: clampMaxParallel(input.maxParallel),
+      verifyCommand,
+      maxVerifyRetries,
+      allowSensitiveEdits: input.allowSensitiveEdits === true,
+      deliveryMode: sanitizeDeliveryMode(input.deliveryMode),
+      ...(input.deliveryMode === 'pr'
+        ? {
+            prBaseBranch: sanitizeBaseBranch(input.prBaseBranch),
+            prDraft: input.prDraft === true,
+            waitForCiChecks: input.waitForCiChecks === true,
+          }
+        : {}),
       pauseRequested: false,
       defaults,
       jobs,
@@ -755,6 +1025,9 @@ export class JobChainRunner {
       fallbackAgents?: unknown;
       allowParallel?: unknown;
       maxParallel?: unknown;
+      verifyCommand?: unknown;
+      maxVerifyRetries?: unknown;
+      allowSensitiveEdits?: unknown;
       /** Queued chains only; an empty list starts the chain now. */
       startAfter?: unknown;
     }
@@ -775,6 +1048,15 @@ export class JobChainRunner {
     }
     if (patch.maxParallel !== undefined) {
       chain.maxParallel = clampMaxParallel(patch.maxParallel, chain.maxParallel);
+    }
+    if (patch.verifyCommand !== undefined) {
+      chain.verifyCommand = sanitizeVerifyCommand(patch.verifyCommand);
+    }
+    if (patch.maxVerifyRetries !== undefined) {
+      chain.maxVerifyRetries = clampVerifyRetries(patch.maxVerifyRetries, chain.maxVerifyRetries ?? MAX_VERIFY_RETRIES);
+    }
+    if (typeof patch.allowSensitiveEdits === 'boolean') {
+      chain.allowSensitiveEdits = patch.allowSensitiveEdits;
     }
     this.changed(chain);
     if (chain.status === 'running' || chain.status === 'queued') this.schedule();
@@ -850,6 +1132,8 @@ export class JobChainRunner {
     chain.pauseRequested = true;
     for (const job of running) {
       if (job.sessionId) this.waitingSessions.delete(job.sessionId);
+      const vc = this.verifyControllers.get(job.id);
+      if (vc) vc.abort();
       const aborted = job.sessionId ? this.host.abortTurn(job.sessionId) : false;
       if (!aborted && !this.startingJobs.has(job.id) && !this.settlingJobs.has(job.id)) {
         job.status = 'paused';
@@ -869,6 +1153,98 @@ export class JobChainRunner {
   }
 
   /**
+   * Called when the user manually starts a normal turn inside a paused job's chat (for example,
+   * after switching its agent because of a quota limit). Transitions the job and chain back to
+   * `running`, syncs the chat's agent/model onto the job, and returns the hidden `jobFooter` so
+   * the turn settles and advances (or finishes) the chain when it completes.
+   */
+  async resumeJobForManualTurn(session: Session, effectiveCwd: string): Promise<string | null> {
+    if (this.disposed || this.host.isStopping) return null;
+    let found: { chain: JobChain; job: ChainJob; index: number } | null = null;
+    for (const chain of this.chains.values()) {
+      if (chain.status !== 'paused' && chain.status !== 'running' && chain.status !== 'waiting') continue;
+      const index = chain.jobs.findIndex(
+        (j) => j.status === 'paused' && j.sessionId === session.id && !this.startingJobs.has(j.id)
+      );
+      if (index >= 0) {
+        found = { chain, job: chain.jobs[index]!, index };
+        break;
+      }
+    }
+    if (!found) return null;
+    const { chain, job, index } = found;
+    const workspace = this.db.getWorkspace(chain.workspaceId);
+    if (!workspace?.trusted) return null;
+    const baseSha = await headSha(effectiveCwd);
+    if (
+      this.disposed ||
+      this.host.isStopping ||
+      job.status !== 'paused' ||
+      (chain.status !== 'paused' && chain.status !== 'running' && chain.status !== 'waiting')
+    ) {
+      return null;
+    }
+
+    this.syncJobFromSession(job, session);
+    if (job.reason === 'verify_failed') {
+      job.verifyAttempts = 0;
+      job.verifyFailure = null;
+    }
+    if (job.reason === 'merge_conflict') {
+      job.mergeAttempts = 0;
+    }
+    if (job.reason === 'sensitive_changes') {
+      job.pendingSensitiveFinalize = false;
+      job.sensitiveApproved = false;
+      job.sensitiveFiles = undefined;
+    }
+    const isLast = chain.jobs.every((j) => j.id === job.id || j.status === 'done' || j.status === 'skipped');
+    chain.waitingForChat = false;
+    job.status = 'running';
+    job.turnId = null;
+    job.reason = null;
+    job.message = null;
+    job.continueInChat = false;
+    job.verifyFailure = null;
+    job.startedAt = Date.now();
+    job.finishedAt = null;
+    job.attempts += 1;
+    job.baseSha = baseSha;
+    if (chain.status === 'paused') {
+      chain.status = 'running';
+      chain.pauseReason = null;
+      chain.pauseMessage = null;
+      chain.resumeAt = null;
+      chain.pauseRequested = false;
+      this.userPausing.delete(chain.id);
+      this.clearTimer(chain.id);
+    } else if (
+      chain.pauseRequested &&
+      !this.userPausing.has(chain.id) &&
+      !chain.jobs.some((j) => j.status === 'paused')
+    ) {
+      chain.pauseRequested = false;
+    }
+    this.outcomes.delete(session.id);
+    this.changed(chain);
+    return jobFooter(index + 1, chain.jobs.length, job.title, {
+      worktreeBranch: job.worktreeBranch ?? null,
+      isLast,
+      commitForPr: chain.deliveryMode === 'pr' && !workspace.autoPush,
+    });
+  }
+
+  private syncJobFromSession(job: ChainJob, session: Session): void {
+    job.backend = session.backend;
+    job.modelId = session.modelId ?? null;
+    job.claudeModel = session.claudeModel ?? null;
+    job.antigravityModel = session.antigravityModel ?? null;
+    job.codexModel = session.codexModel ?? null;
+    job.thinkingMode = session.thinkingMode ?? 'default';
+    job.approvalMode = session.approvalMode;
+  }
+
+  /**
    * Resumes a paused chain: from `fromJobId` when given (earlier unfinished jobs are skipped,
    * that job and the later ones run again), else from the first unfinished job. A paused job
    * continues in its own chat unless `fresh` is set.
@@ -876,9 +1252,25 @@ export class JobChainRunner {
   resume(id: string, options: { fromJobId?: string; fresh?: boolean } = {}): JobChain {
     const chain = this.require(id);
     if (chain.status !== 'paused') throw new ChainError(`Only a paused chain can be resumed (it is ${chain.status}).`, 409);
+    const workspace = this.db.getWorkspace(chain.workspaceId);
+    if (!workspace?.trusted) {
+      throw new ChainError(
+        'This workspace is untrusted. Trust the workspace in Security & Sandbox before resuming this job chain.',
+        403
+      );
+    }
     const now = Date.now();
     const pausedAtLimit = chain.pauseReason === 'usage_limit' && chain.resumeAt && chain.resumeAt > now;
     const resetJobForRestart = (job: ChainJob, continueInChat: boolean, resumeConflict = false) => {
+      // A sensitive_changes pause already finished its turn with JOB DONE; resuming approves
+      // those reviewed changes so the runner merges (if worktree) and advances without re-running the LLM.
+      if (!options.fresh && job.status === 'paused' && job.reason === 'sensitive_changes' && job.pendingSensitiveFinalize) {
+        job.status = 'pending';
+        job.sensitiveApproved = true;
+        job.reason = null;
+        job.message = null;
+        return;
+      }
       // A merge conflict resumes its resolution in the job's worktree with fresh attempts. Kept
       // even without the chat or worktree: `startJob` first checks whether it was merged by hand.
       if (resumeConflict && job.status === 'paused' && job.reason === 'merge_conflict' && job.worktreeBranch) {
@@ -890,9 +1282,20 @@ export class JobChainRunner {
       }
       job.status = 'pending';
       job.continueInChat = continueInChat;
-      if (!continueInChat) {
+      if (continueInChat) {
+        if (job.reason === 'verify_failed') {
+          job.verifyAttempts = 0;
+          job.verifyFailure = null;
+        }
+        if (job.reason === 'sensitive_changes') {
+          job.sensitiveApproved = true;
+          job.pendingSensitiveFinalize = false;
+          job.sensitiveFiles = undefined;
+        }
+      } else {
         if (job.worktreePath) {
           void this.host.removeJobWorktree?.(chain.workspaceId, job.worktreePath, job.worktreeBranch).catch(() => {});
+          job.reviewBase = null;
         }
         job.sessionId = null;
         job.turnId = null;
@@ -903,6 +1306,11 @@ export class JobChainRunner {
         job.worktreeBranch = null;
         job.mergeConflict = null;
         job.mergeAttempts = 0;
+        job.verifyAttempts = 0;
+        job.verifyFailure = null;
+        job.sensitiveFiles = undefined;
+        job.sensitiveApproved = false;
+        job.pendingSensitiveFinalize = false;
       }
     };
 
@@ -956,6 +1364,7 @@ export class JobChainRunner {
     chain.pauseMessage = null;
     chain.resumeAt = null;
     chain.pauseRequested = false;
+    delete chain.ciStatus;
     this.userPausing.delete(chain.id);
     this.clearTimer(chain.id);
     this.changed(chain);
@@ -973,6 +1382,7 @@ export class JobChainRunner {
     const chain = this.require(id);
     if (chain.status === 'done' || chain.status === 'cancelled') return publicChain(chain);
     chain.status = 'cancelled';
+    this.deliveries.stop(chain.id);
     delete chain.startAfter;
     chain.pauseRequested = false;
     chain.resumeAt = null;
@@ -980,6 +1390,8 @@ export class JobChainRunner {
     this.clearTimer(chain.id);
     for (const job of chain.jobs) {
       if (job.sessionId) this.waitingSessions.delete(job.sessionId);
+      const vc = this.verifyControllers.get(job.id);
+      if (vc) vc.abort();
       if (job.worktreePath) {
         void this.host.removeJobWorktree?.(chain.workspaceId, job.worktreePath, job.worktreeBranch).catch(() => {});
         job.worktreePath = null;
@@ -1044,6 +1456,11 @@ export class JobChainRunner {
     const existingIds = new Map<string, string>(fixed.map((j) => [j.id, j.id]));
     resolveJobDependencies(jobs, next, existingIds);
     chain.jobs = [...fixed, ...next];
+    // Added work goes into the Pull Request too: deliver again once it is done
+    if (next.length > 0) {
+      this.deliveries.stop(chain.id);
+      delete chain.ciStatus;
+    }
     this.changed(chain);
     if (chain.status === 'running') this.schedule();
     return publicChain(chain);
@@ -1082,7 +1499,18 @@ export class JobChainRunner {
       const workspace = this.db.getWorkspace(chain.workspaceId);
       if (!workspace) {
         // Workspace removed: nothing left to run in
+        this.deliveries.stop(chain.id);
         this.chains.delete(chain.id);
+        continue;
+      }
+      if (!workspace.trusted) {
+        if (!chain.jobs.some((j) => j.status === 'running')) {
+          this.pauseChain(
+            chain,
+            'blocked',
+            'This workspace is untrusted. Trust the workspace in Security & Sandbox before continuing this job chain.'
+          );
+        }
         continue;
       }
       const runningJobs = chain.jobs.filter((j) => j.status === 'running');
@@ -1093,6 +1521,16 @@ export class JobChainRunner {
         }
         continue;
       }
+
+      // Finalize any jobs that paused for sensitive-path review and have now been approved via Resume
+      const approvedSensitive = chain.jobs.filter(
+        (j) => j.status === 'pending' && j.pendingSensitiveFinalize && (j.sensitiveApproved || chain.allowSensitiveEdits)
+      );
+      for (const job of approvedSensitive) {
+        if (this.disposed || this.host.isStopping) return;
+        await this.finalizeSensitiveJob(chain, job);
+      }
+      if (chain.status !== 'running' && chain.status !== 'waiting') continue;
 
       if (!chain.allowParallel) {
         if (runningJobs.length > 0) continue;
@@ -1107,8 +1545,7 @@ export class JobChainRunner {
           if (pausedJob) {
             this.pauseChain(chain, pausedJob.reason ?? 'error', pausedJob.message);
           } else {
-            chain.status = 'done';
-            this.finishWithNote(chain);
+            this.completeChain(chain);
           }
           continue;
         }
@@ -1129,8 +1566,7 @@ export class JobChainRunner {
         if (pausedJob) {
           this.pauseChain(chain, pausedJob.reason ?? 'error', pausedJob.message);
         } else {
-          chain.status = 'done';
-          this.finishWithNote(chain);
+          this.completeChain(chain);
         }
         continue;
       }
@@ -1261,6 +1697,34 @@ export class JobChainRunner {
     allowMainFallback = false
   ): Promise<boolean> {
     if (job.mergeConflict && job.worktreeBranch && (await this.conflictJobSettled(chain, job))) return false;
+    let session = job.continueInChat && job.sessionId ? this.db.getSession(job.sessionId) : null;
+    if (session) this.syncJobFromSession(job, session);
+    const workspace = this.db.getWorkspace(chain.workspaceId);
+    if (!workspace?.trusted) {
+      job.status = 'paused';
+      job.reason = 'blocked';
+      job.message = 'This workspace is untrusted. Trust the workspace in Security & Sandbox before continuing.';
+      job.finishedAt = Date.now();
+      if (!chain.jobs.some((j) => j.status === 'running')) this.pauseChain(chain, 'blocked', job.message);
+      else {
+        chain.pauseRequested = true;
+        this.changed(chain);
+      }
+      return false;
+    }
+    if (job.approvalMode === 'auto-all' && !workspace.allowAutonomousAutoAll) {
+      job.status = 'paused';
+      job.reason = 'blocked';
+      job.message =
+        'Autonomous Auto-All is disabled for this workspace. Enable "Allow autonomous Auto-All" in Security & Sandbox, or change the job approval mode.';
+      job.finishedAt = Date.now();
+      if (!chain.jobs.some((j) => j.status === 'running')) this.pauseChain(chain, 'blocked', job.message);
+      else {
+        chain.pauseRequested = true;
+        this.changed(chain);
+      }
+      return false;
+    }
     if (chain.allowAgentFallback) {
       const now = Date.now();
       this.pruneExhaustedBackends(chain, now);
@@ -1288,11 +1752,11 @@ export class JobChainRunner {
       }
     }
 
-    let session = job.continueInChat && job.sessionId ? this.db.getSession(job.sessionId) : null;
     let effectiveCwd = cwd;
     let worktreePath: string | null = session?.worktreePath ?? null;
     let worktreeBranch: string | null = worktreePath ? (session?.worktreeBranch ?? null) : null;
     const conflict = session && job.mergeConflict ? job.mergeConflict : null;
+    const verifyFailure = session && !conflict && job.verifyFailure ? job.verifyFailure : null;
     const prompt = !session
       ? job.prompt
       : conflict
@@ -1300,7 +1764,14 @@ export class JobChainRunner {
             { ...conflict, branch: conflict.branch ?? this.db.getWorkspace(chain.workspaceId)?.workBranch ?? null },
             worktreeBranch ?? job.worktreeBranch ?? null
           )
-        : continuePrompt(job.reason, job.message);
+        : verifyFailure && chain.verifyCommand
+          ? verifyRetryPrompt(
+              chain.verifyCommand,
+              verifyFailure,
+              job.verifyAttempts ?? 1,
+              clampVerifyRetries(chain.maxVerifyRetries)
+            )
+          : continuePrompt(job.reason, job.message);
     let pendingSessionId: string | null = null;
     let createdWorktree = false;
     let createdNewBranch = false;
@@ -1436,6 +1907,7 @@ export class JobChainRunner {
     }
 
     const baseSha = await headSha(effectiveCwd);
+    const reviewBase = job.reviewBase ?? (await newReviewBase(effectiveCwd, baseSha));
     if (haltedBeforeStart()) {
       if (createdWorktree && worktreePath) {
         void this.host
@@ -1475,12 +1947,14 @@ export class JobChainRunner {
     job.reason = null;
     job.message = null;
     job.continueInChat = false;
+    job.verifyFailure = null;
     job.worktreePath = worktreePath;
     job.worktreeBranch = worktreeBranch;
     job.startedAt = Date.now();
     job.finishedAt = null;
     job.attempts += 1;
     job.baseSha = baseSha;
+    job.reviewBase = reviewBase;
     if (chain.status !== 'waiting') chain.status = 'running';
     this.outcomes.delete(session.id);
     this.changed(chain);
@@ -1488,6 +1962,7 @@ export class JobChainRunner {
     try {
       const { turnId } = await this.host.startTurn(session.id, prompt, undefined, [], {
         modelNote: jobFooter(index + 1, chain.jobs.length, job.title, {
+          commitForPr: chain.deliveryMode === 'pr' && !this.db.getWorkspace(chain.workspaceId)?.autoPush,
           worktreeBranch,
           isLast,
         }),
@@ -1524,6 +1999,32 @@ export class JobChainRunner {
     const marker = job.sessionId && job.turnId ? parseJobMarker(this.lastReply(job.sessionId, job.turnId)) : { kind: 'none' as const };
     if (marker.kind === 'done') {
       const workspace = this.db.getWorkspace(chain.workspaceId);
+      const verifyCwd = job.worktreePath || workspace?.path || null;
+      if (chain.verifyCommand && verifyCwd) {
+        const verified = await this.verifyJob(chain, job, verifyCwd);
+        if (verified.kind === 'gone') return;
+        if (verified.kind === 'retrying') {
+          this.changed(chain);
+          return;
+        }
+        if (verified.kind === 'failed') {
+          job.status = 'paused';
+          job.reason = 'verify_failed';
+          job.message = verified.message;
+          job.finishedAt = Date.now();
+          this.pauseChain(chain, 'verify_failed', verified.message);
+          return;
+        }
+      }
+      const sensitive = verifyCwd ? await this.sensitiveReview(chain, job, verifyCwd) : null;
+      if (sensitive) {
+        job.status = 'paused';
+        job.reason = 'sensitive_changes';
+        job.message = sensitive;
+        job.finishedAt = Date.now();
+        this.pauseChain(chain, 'sensitive_changes', sensitive);
+        return;
+      }
       if (job.worktreePath && job.worktreeBranch && this.host.mergeJobWorktree) {
         const result = await this.mergeBack(chain, job);
         if (result.kind === 'resolving' || result.kind === 'gone') return;
@@ -1660,6 +2161,31 @@ export class JobChainRunner {
       }
     };
 
+    // Deterministic verification gate: runs in the job's cwd (worktree or main checkout) before merging/advancing
+    if (!reason && chain.verifyCommand && headCwd) {
+      const verified = await this.verifyJob(chain, job, headCwd);
+      if (verified.kind === 'gone') return;
+      if (verified.kind === 'retrying') {
+        syncWaitingStatus();
+        this.changed(chain);
+        this.schedule();
+        return;
+      }
+      if (verified.kind === 'failed') {
+        reason = 'verify_failed';
+        message = verified.message;
+      }
+    }
+
+    // Sensitive-path circuit breaker: inspect changed files before merging a worktree or advancing
+    if (!reason && headCwd) {
+      const sensitive = await this.sensitiveReview(chain, job, headCwd);
+      if (sensitive) {
+        reason = 'sensitive_changes';
+        message = sensitive;
+      }
+    }
+
     // Merge finished parallel worktree branch back into the main checkout
     if (!reason && job.worktreePath && job.worktreeBranch && this.host.mergeJobWorktree) {
       const result = await this.mergeBack(chain, job);
@@ -1695,8 +2221,7 @@ export class JobChainRunner {
         if (pausedJob) {
           this.pauseChain(chain, pausedJob.reason ?? 'error', pausedJob.message);
         } else {
-          chain.status = 'done';
-          this.finishWithNote(chain);
+          this.completeChain(chain);
         }
       } else {
         this.changed(chain);
@@ -1739,6 +2264,137 @@ export class JobChainRunner {
   }
 
   /**
+   * The sensitive-path circuit breaker: records what a finished job touched and returns the pause
+   * message, or null when the job may go on. Fails closed when the changes can't be inspected.
+   */
+  private async sensitiveReview(chain: JobChain, job: ChainJob, cwd: string): Promise<string | null> {
+    if (chain.allowSensitiveEdits || job.sensitiveApproved) return null;
+    let files: string[];
+    try {
+      files = await this.sensitiveChangeDetector(cwd, job.reviewBase ?? { sha: job.baseSha ?? null, since: job.startedAt });
+    } catch (err) {
+      job.sensitiveFiles = undefined;
+      job.pendingSensitiveFinalize = true;
+      return `Could not check the job's changes for sensitive files (${err instanceof Error ? err.message : String(err)}). Review them and resume the chain to approve and continue.`;
+    }
+    if (files.length === 0) return null;
+    job.sensitiveFiles = files;
+    job.pendingSensitiveFinalize = true;
+    return `Modified sensitive files (${files.join(', ')}). Review the changes and resume the chain to approve and continue.`;
+  }
+
+  /**
+   * Completes a job that previously paused with `sensitive_changes` after the user reviewed
+   * and resumed the chain: merges its worktree (if any) and marks it `done` without re-running the LLM.
+   */
+  private async finalizeSensitiveJob(chain: JobChain, job: ChainJob): Promise<void> {
+    job.status = 'running';
+    job.pendingSensitiveFinalize = false;
+    job.reason = null;
+    job.message = null;
+    job.sensitiveFiles = undefined;
+    this.changed(chain);
+
+    if (job.worktreePath && job.worktreeBranch && this.host.mergeJobWorktree) {
+      const result = await this.mergeBack(chain, job);
+      if (result.kind === 'gone') return;
+      if (result.kind === 'resolving') {
+        this.changed(chain);
+        this.schedule();
+        return;
+      }
+      if (result.kind === 'failed') {
+        job.status = 'paused';
+        job.reason = result.reason;
+        job.message = result.message;
+        job.finishedAt = Date.now();
+        if (chain.jobs.some((j) => j.status === 'running')) {
+          chain.pauseRequested = true;
+          this.changed(chain);
+        } else {
+          this.pauseChain(chain, result.reason, result.message);
+        }
+        return;
+      }
+    }
+
+    job.status = 'done';
+    job.finishedAt = Date.now();
+    this.changed(chain);
+  }
+
+  /**
+   * Runs the chain's `verifyCommand` in `cwd`. On failure, schedules a bounded follow-up retry turn
+   * in the job's chat while retries remain; otherwise returns `failed` (`verify_failed`).
+   */
+  private async verifyJob(
+    chain: JobChain,
+    job: ChainJob,
+    cwd: string
+  ): Promise<{ kind: 'passed' | 'retrying' | 'gone' } | { kind: 'failed'; message: string }> {
+    const command = chain.verifyCommand;
+    if (!command) return { kind: 'passed' };
+    const controller = new AbortController();
+    this.verifyControllers.set(job.id, controller);
+    let result: VerifyCommandResult;
+    try {
+      result = await this.verifyRunner(command, cwd, { signal: controller.signal }).catch((err) => ({
+        ok: false,
+        exitCode: 1,
+        output: err instanceof Error ? err.message : String(err),
+        timedOut: false,
+      }));
+    } finally {
+      this.verifyControllers.delete(job.id);
+    }
+    if (this.disposed || this.host.isStopping || job.status !== 'running') return { kind: 'gone' };
+    if (this.userPausing.has(chain.id)) {
+      return { kind: 'failed', message: `Verification interrupted by pause.` };
+    }
+    const maxRetries = clampVerifyRetries(chain.maxVerifyRetries);
+    const used = job.verifyAttempts ?? 0;
+    recordAuditEvent(this.db, {
+      workspaceId: chain.workspaceId,
+      sessionId: job.sessionId,
+      chainId: chain.id,
+      turnId: job.turnId,
+      eventType: 'verify_gate',
+      actor: 'job-chain',
+      details: {
+        jobId: job.id,
+        jobTitle: job.title,
+        command,
+        exitCode: result.exitCode,
+        ok: result.ok,
+        timedOut: Boolean(result.timedOut),
+        retryCount: used,
+        maxRetries,
+        cwd,
+        ...(result.output ? { outputExcerpt: result.output.slice(0, 600) } : {}),
+      },
+    });
+    if (result.ok) {
+      job.verifyFailure = null;
+      return { kind: 'passed' };
+    }
+    if (used < maxRetries && job.sessionId && this.db.getSession(job.sessionId) && !chain.pauseRequested) {
+      job.verifyAttempts = used + 1;
+      job.verifyFailure = result.output;
+      job.status = 'pending';
+      job.continueInChat = true;
+      job.reason = null;
+      job.message = `Verification failed (retry ${used + 1} of ${maxRetries}): ${command}`;
+      return { kind: 'retrying' };
+    }
+    const detail = result.timedOut ? 'timed out' : `exited with code ${result.exitCode ?? 'unknown'}`;
+    const summary = result.output ? `\n${result.output.slice(0, 600)}` : '';
+    return {
+      kind: 'failed',
+      message: `Verification command "${command}" ${detail} after ${used} retr${used === 1 ? 'y' : 'ies'}.${summary}`,
+    };
+  }
+
+  /**
    * Merges a finished worktree job back into the main checkout. On a conflict the job returns to
    * `pending` so its own chat resolves it next (`conflictPrompt`, at most `MAX_MERGE_ATTEMPTS`
    * automatic turns): `resolving`. `gone`: the job was cancelled meanwhile.
@@ -1759,6 +2415,7 @@ export class JobChainRunner {
     if (job.status !== 'running') return { kind: 'gone' };
     if (merged.ok) {
       job.commitSha = merged.commitSha ?? job.commitSha;
+      this.recordMergeCommit(chain, job, merged);
       job.worktreePath = null;
       job.mergeConflict = null;
       if (job.sessionId) {
@@ -1774,6 +2431,7 @@ export class JobChainRunner {
     if (!merged.conflict) {
       if (merged.worktreeRemoved) {
         job.commitSha = merged.commitSha ?? job.commitSha;
+        this.recordMergeCommit(chain, job, merged);
         job.worktreePath = null;
         job.mergeConflict = null;
         if (job.sessionId) {
@@ -1944,7 +2602,18 @@ export class JobChainRunner {
     this.changed(chain);
   }
 
+  /** Every job is over: done at once, or after the Pull Request (and its checks) for `pr` chains. */
+  private completeChain(chain: JobChain): void {
+    if (chain.deliveryMode === 'pr') {
+      this.deliveries.start(chain);
+      return;
+    }
+    chain.status = 'done';
+    this.finishWithNote(chain);
+  }
+
   private pauseChain(chain: JobChain, reason: ChainPauseReason, message: string | null): void {
+    this.deliveries.stop(chain.id);
     this.userPausing.delete(chain.id);
     chain.status = 'paused';
     chain.pauseReason = reason;
@@ -1955,8 +2624,49 @@ export class JobChainRunner {
     this.finishWithNote(chain);
   }
 
+  /** Audits the commit a parallel job's merge put on the work branch (serial jobs commit per turn). */
+  private recordMergeCommit(chain: JobChain, job: ChainJob, merged: JobMergeResult): void {
+    const { commitSha, changedFiles = [] } = merged;
+    if (!commitSha) return;
+    recordAuditEvent(this.db, {
+      workspaceId: chain.workspaceId,
+      sessionId: job.sessionId,
+      chainId: chain.id,
+      turnId: job.turnId,
+      eventType: 'git_commit',
+      actor: 'job-chain',
+      details: {
+        jobId: job.id,
+        jobTitle: job.title,
+        branch: job.worktreeBranch,
+        commitSha,
+        source: 'chain_merge',
+        changedFiles,
+        changedFileCount: changedFiles.length,
+      },
+    });
+  }
+
   /** Saves and broadcasts the chain with a summary note in the source chat (end or pause). */
   private finishWithNote(chain: JobChain): void {
+    if (chain.status === 'done' || chain.status === 'paused') {
+      recordAuditEvent(this.db, {
+        workspaceId: chain.workspaceId,
+        sessionId: chain.sourceSessionId,
+        chainId: chain.id,
+        eventType: chain.status === 'done' ? 'chain_done' : 'chain_pause',
+        actor: 'job-chain',
+        details: {
+          title: chain.title,
+          status: chain.status,
+          reason: chain.pauseReason ?? null,
+          message: chain.pauseMessage ?? null,
+          jobCount: chain.jobs.length,
+          doneCount: chain.jobs.filter((j) => j.status === 'done').length,
+          ...(chain.prUrl ? { prUrl: chain.prUrl, ciStatus: chain.ciStatus ?? null } : {}),
+        },
+      });
+    }
     const note = this.addSummaryNote(chain);
     this.changed(chain, note ?? undefined);
     // Its last job no longer holds the folder: another chain may have been waiting for it
@@ -1984,8 +2694,15 @@ export class JobChainRunner {
         return `| ${i + 1} | ${cell(job.title)} | ${cell(chat)} | ${job.commitSha ? `\`${job.commitSha.slice(0, 7)}\`` : '—'} | ${status} |`;
       }),
     ];
+    if (chain.prUrl) {
+      const ci = chain.ciStatus ? ` · CI checks: ${chain.ciStatus}` : '';
+      lines.push('', `Pull Request: [#${chain.prNumber}](${chain.prUrl})${ci}`);
+    }
     if (chain.status === 'paused') {
-      if (chain.pauseMessage) lines.push('', `Reason: ${chain.pauseMessage.replace(/\s+/g, ' ').slice(0, 500)}`);
+      if (chain.pauseReason === 'ci_failed' && chain.pauseMessage) {
+        // Keeps one failing check (and its link) per line
+        lines.push('', chain.pauseMessage.slice(0, 2000));
+      } else if (chain.pauseMessage) lines.push('', `Reason: ${chain.pauseMessage.replace(/\s+/g, ' ').slice(0, 500)}`);
       if (chain.resumeAt) {
         lines.push(
           '',
@@ -2068,10 +2785,13 @@ export class JobChainRunner {
   }
 
   private removeChain(chain: JobChain): void {
+    this.deliveries.stop(chain.id);
     this.userPausing.delete(chain.id);
     this.clearTimer(chain.id);
     for (const job of chain.jobs) {
       if (job.sessionId) this.waitingSessions.delete(job.sessionId);
+      const vc = this.verifyControllers.get(job.id);
+      if (vc) vc.abort();
       if (job.worktreePath) {
         void this.host.removeJobWorktree?.(chain.workspaceId, job.worktreePath, job.worktreeBranch).catch(() => {});
         job.worktreePath = null;
@@ -2267,6 +2987,23 @@ function transitivePrerequisites(jobs: ChainJob[], rootId: string): Set<string> 
   return out;
 }
 
+async function newReviewBase(cwd: string, sha: string | null): Promise<SensitiveBase> {
+  // A failed snapshot only means more files get reviewed
+  const dirty = await sensitiveSnapshot(cwd).catch(() => ({}));
+  return { sha, since: Date.now(), dirty };
+}
+
+function sanitizeReviewBase(raw: unknown): SensitiveBase | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<SensitiveBase>;
+  const dirty = Object.entries(r.dirty && typeof r.dirty === 'object' ? r.dirty : {});
+  return {
+    sha: typeof r.sha === 'string' ? r.sha : null,
+    since: typeof r.since === 'number' ? r.since : null,
+    dirty: Object.fromEntries(dirty.filter(([, v]) => typeof v === 'string')),
+  };
+}
+
 /** The chain as the API shows it (internal bookkeeping left out). */
 function publicChain(chain: JobChain): JobChain {
   const { exhaustedBackends: _exhaustedBackends, ...rest } = chain;
@@ -2274,15 +3011,39 @@ function publicChain(chain: JobChain): JobChain {
     ...rest,
     ...(chain.startAfter ? { startAfter: [...chain.startAfter] } : {}),
     defaults: { ...chain.defaults, enabledMcpServers: [...chain.defaults.enabledMcpServers] },
-    jobs: chain.jobs.map(({ baseSha: _baseSha, worktreePath: _worktreePath, ...job }) => ({
-      ...job,
-      dependsOn: [...job.dependsOn],
-      enabledMcpServers: [...job.enabledMcpServers],
-    })),
+    jobs: chain.jobs.map(
+      ({
+        baseSha: _baseSha,
+        worktreePath: _worktreePath,
+        verifyFailure: _verifyFailure,
+        reviewBase: _reviewBase,
+        sensitiveApproved: _sensitiveApproved,
+        pendingSensitiveFinalize: _pendingSensitiveFinalize,
+        ...job
+      }) => ({
+        ...job,
+        dependsOn: [...job.dependsOn],
+        enabledMcpServers: [...job.enabledMcpServers],
+        ...(job.sensitiveFiles ? { sensitiveFiles: [...job.sensitiveFiles] } : {}),
+      })
+    ),
   };
 }
 
 /** Validates a stored chain (skips damaged rows instead of crashing the daemon). */
+/** Stored PR fields; chains without them (all older ones) gain none. */
+function sanitizeDeliveryFields(c: Partial<JobChain>): Partial<JobChain> {
+  const base = sanitizeBaseBranch(c.prBaseBranch);
+  return {
+    ...(base ? { prBaseBranch: base } : {}),
+    ...(typeof c.prDraft === 'boolean' ? { prDraft: c.prDraft } : {}),
+    ...(typeof c.waitForCiChecks === 'boolean' ? { waitForCiChecks: c.waitForCiChecks } : {}),
+    ...(typeof c.prUrl === 'string' && c.prUrl.startsWith('https://') ? { prUrl: c.prUrl } : {}),
+    ...(typeof c.prNumber === 'number' ? { prNumber: c.prNumber } : {}),
+    ...(c.ciStatus === 'pending' || c.ciStatus === 'passed' || c.ciStatus === 'failed' ? { ciStatus: c.ciStatus } : {}),
+  };
+}
+
 function sanitizeChain(raw: unknown): JobChain | null {
   const c = raw as Partial<JobChain> | null;
   if (!c || typeof c.id !== 'string' || typeof c.workspaceId !== 'string' || !Array.isArray(c.jobs)) return null;
@@ -2312,6 +3073,14 @@ function sanitizeChain(raw: unknown): JobChain | null {
       continueInChat: j.continueInChat === true,
       mergeConflict: sanitizeConflict(j.mergeConflict),
       mergeAttempts: typeof j.mergeAttempts === 'number' ? j.mergeAttempts : 0,
+      verifyAttempts: typeof j.verifyAttempts === 'number' && j.verifyAttempts >= 0 ? Math.floor(j.verifyAttempts) : 0,
+      verifyFailure: typeof j.verifyFailure === 'string' ? j.verifyFailure : null,
+      ...(Array.isArray(j.sensitiveFiles)
+        ? { sensitiveFiles: j.sensitiveFiles.filter((f): f is string => typeof f === 'string') }
+        : {}),
+      reviewBase: sanitizeReviewBase(j.reviewBase),
+      sensitiveApproved: j.sensitiveApproved === true,
+      pendingSensitiveFinalize: j.pendingSensitiveFinalize === true,
     });
   }
   if (jobs.length === 0) return null;
@@ -2336,6 +3105,11 @@ function sanitizeChain(raw: unknown): JobChain | null {
     fallbackAgents: parseFallbackAgents(c.fallbackAgents),
     allowParallel: c.allowParallel === true,
     maxParallel: clampMaxParallel(c.maxParallel),
+    verifyCommand: sanitizeVerifyCommand(c.verifyCommand),
+    maxVerifyRetries: clampVerifyRetries(c.maxVerifyRetries, MAX_VERIFY_RETRIES),
+    allowSensitiveEdits: c.allowSensitiveEdits === true,
+    deliveryMode: sanitizeDeliveryMode(c.deliveryMode),
+    ...sanitizeDeliveryFields(c),
     ...(Object.keys(exhaustedBackends).length > 0 ? { exhaustedBackends } : {}),
     pauseRequested: c.pauseRequested === true,
     ...(c.status === 'queued' && Array.isArray(c.startAfter)

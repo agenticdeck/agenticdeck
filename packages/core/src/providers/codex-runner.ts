@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { getAugmentedEnv } from '../config/env.js';
@@ -9,12 +8,12 @@ import type {
   ApprovalMode,
   CheckpointInfo,
   CodexCliStatus,
+  EnvHygieneOptions,
   MessageAttachment,
-  MessageImage,
   PlanItem,
+  SandboxConfig,
   StoredMessage,
   ThinkingMode,
-  ToolCall,
   TurnFailureDetails,
 } from '../types/index.js';
 import { TurnFailedError } from '../agent/turn-failure.js';
@@ -29,9 +28,16 @@ import {
   getCodexHome,
   parseCodexTurnUsage,
 } from './codex-files.js';
+import { CodexTurnEmitter, codexToolUses, planFromCodexTodoList, type CodexItem } from './codex-events.js';
+
+export * from './codex-events.js';
 
 const execFileAsync = promisify(execFile);
 
+const CODEX_NOT_SIGNED_IN =
+  'Codex CLI is not signed in yet. Click Sign in in the top bar to authenticate directly inside AgenticDeck.';
+
+/** `authenticated: false` only when Codex says so; null = couldn't tell. */
 async function checkCodexAuthStatus(
   binaryPath: string,
   env: NodeJS.ProcessEnv
@@ -91,6 +97,21 @@ export interface CodexPermissionOptions {
   readOnly?: boolean;
 }
 
+/** `-c` settings both Codex runners need: the Windows sandbox and what MCP servers may do. */
+export function codexConfigOverrides(options: CodexPermissionOptions): string[] {
+  const out: string[] = [];
+  const auto = options.approvalMode === 'auto-all' && !options.readOnly;
+  // Without a Windows sandbox, Codex treats every write as needing approval
+  if (!auto && (options.platform ?? process.platform) === 'win32' && !options.hasWindowsSandboxSetting) {
+    out.push('-c', 'windows.sandbox="unelevated"');
+  }
+  for (const name of options.mcpServers ?? []) {
+    if (options.readOnly) out.push('-c', `mcp_servers.${name}.enabled=false`);
+    else if (options.approvalMode !== 'ask') out.push('-c', `mcp_servers.${name}.default_tools_approval_mode="approve"`);
+  }
+  return out;
+}
+
 /**
  * `codex exec` cannot ask the user anything: whatever would need approval just
  * fails. So each approval mode is a sandbox level:
@@ -104,24 +125,29 @@ export function codexPermissionArgs(options: CodexPermissionOptions): { before: 
     return { before: [], after: ['--dangerously-bypass-approvals-and-sandbox'] };
   }
   const writable = options.approvalMode === 'auto-edit' && !options.readOnly;
-  const after: string[] = [];
-  // Without a Windows sandbox, Codex treats every write as needing approval
-  if ((options.platform ?? process.platform) === 'win32' && !options.hasWindowsSandboxSetting) {
-    after.push('-c', 'windows.sandbox="unelevated"');
-  }
-  if (options.readOnly) {
-    for (const name of options.mcpServers ?? []) after.push('-c', `mcp_servers.${name}.enabled=false`);
-  }
-  if (writable) {
-    for (const name of options.mcpServers ?? []) {
-      after.push('-c', `mcp_servers.${name}.default_tools_approval_mode="approve"`);
-    }
-  }
+  const after = codexConfigOverrides(options);
   return { before: ['-a', 'never', '-s', writable ? 'workspace-write' : 'read-only'], after };
 }
 
 export const CODEX_READ_ONLY_NOTE =
   '[AgenticDeck] This turn is read-only (approval mode "ask"; Codex cannot prompt here). Do not try to change files: explain the change, and say that switching the approval mode lets you apply it.';
+
+/** A turn's prompt: images are passed by path, other attachments are listed in the text. */
+export function codexPromptInput(
+  prompt: string,
+  attachments: MessageAttachment[] | undefined
+): { text: string; images: string[] } {
+  const images: string[] = [];
+  const fileLines: string[] = [];
+  for (const att of attachments ?? []) {
+    if (!att.savedPath) continue;
+    if (att.kind === 'image') images.push(att.savedPath);
+    else fileLines.push(`- ${att.name} (${att.mimeType || 'file'}, ${att.size} bytes): ${att.savedPath}`);
+  }
+  let text = prompt.trim() || 'Please inspect the attached file(s).';
+  if (fileLines.length > 0) text += `\n\n[Attached files saved on disk]\n${fileLines.join('\n')}`;
+  return { text, images };
+}
 
 /**
  * Builds the `codex exec` arguments for a turn; the prompt goes on stdin.
@@ -136,15 +162,8 @@ export function buildCodexInvocation(
     effort?: ThinkingMode | null;
   }
 ): { args: string[]; stdin: string } {
-  const images: string[] = [];
-  const fileLines: string[] = [];
-  for (const att of options.attachments ?? []) {
-    if (!att.savedPath) continue;
-    if (att.kind === 'image') images.push(att.savedPath);
-    else fileLines.push(`- ${att.name} (${att.mimeType || 'file'}, ${att.size} bytes): ${att.savedPath}`);
-  }
-  let stdin = options.prompt.trim() || 'Please inspect the attached file(s).';
-  if (fileLines.length > 0) stdin += `\n\n[Attached files saved on disk]\n${fileLines.join('\n')}`;
+  const { text, images } = codexPromptInput(options.prompt, options.attachments);
+  let stdin = text;
   if (options.approvalMode === 'ask' && !options.readOnly) stdin += `\n\n${CODEX_READ_ONLY_NOTE}`;
 
   const permissions = codexPermissionArgs(options);
@@ -159,127 +178,6 @@ export function buildCodexInvocation(
   if (resume) args.push(resume);
   args.push('-');
   return { args, stdin };
-}
-
-/** Drops the shell wrapper Codex puts around commands (`powershell.exe -Command '…'`, `bash -lc '…'`). */
-export function unwrapShellCommand(command: string): string {
-  const m = /^"?[^"']*?(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|(?:ba|z)?sh)"?\s+(?:-NoProfile\s+)?(?:-Command|-l?c)\s+([\s\S]+)$/i.exec(
-    command
-  );
-  const inner = (m?.[1] ?? command).trim();
-  const quoted = /^(['"])([\s\S]*)\1$/.exec(inner);
-  return quoted ? quoted[2]! : inner;
-}
-
-export interface CodexItem {
-  id?: string;
-  type?: string;
-  status?: string;
-  text?: string;
-  message?: string;
-  command?: string;
-  aggregated_output?: string;
-  exit_code?: number | null;
-  changes?: Array<{ path?: string; kind?: string }>;
-  server?: string;
-  tool?: string;
-  arguments?: unknown;
-  result?: unknown;
-  error?: { message?: string } | null;
-  query?: string;
-  items?: Array<{ text?: string; completed?: boolean }>;
-}
-
-export interface CodexToolUse {
-  call: ToolCall;
-  output: string;
-  isError: boolean;
-  filePath?: string;
-  /** Images an MCP tool returned (e.g. a browser screenshot). */
-  images?: MessageImage[];
-}
-
-/** Image blocks of an MCP result (`mimeType`, or `mime_type` as some serializers write it). */
-export function mcpResultImages(result: unknown): MessageImage[] {
-  const content = (result as { content?: unknown } | null)?.content;
-  if (!Array.isArray(content)) return [];
-  const images: MessageImage[] = [];
-  for (const c of content) {
-    if (!c || typeof c !== 'object') continue;
-    const o = c as Record<string, unknown>;
-    if (o.type !== 'image' || typeof o.data !== 'string') continue;
-    const mime = typeof o.mimeType === 'string' ? o.mimeType : typeof o.mime_type === 'string' ? o.mime_type : 'image/png';
-    images.push({ mimeType: mime, data: o.data });
-  }
-  return images;
-}
-
-function mcpResultText(result: unknown): string {
-  const content = (result as { content?: unknown } | null)?.content;
-  if (Array.isArray(content)) {
-    const text = content
-      .map((c) => (c && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string' ? (c as { text: string }).text : ''))
-      .filter(Boolean)
-      .join('\n');
-    if (text) return text;
-    if (mcpResultImages(result).length) return '(image)';
-  }
-  return result == null ? '(completed)' : JSON.stringify(result, null, 2);
-}
-
-/** The tool calls a `codex exec --json` item stands for (a `file_change` can cover several files). */
-export function codexToolUses(item: CodexItem, idPrefix: string): CodexToolUse[] {
-  const id = `${idPrefix}_${item.id ?? crypto.randomUUID().slice(0, 6)}`;
-  const failed = item.status === 'failed' || item.status === 'declined';
-  switch (item.type) {
-    case 'command_execution':
-      return [
-        {
-          call: { id, name: 'Bash', arguments: { command: unwrapShellCommand(item.command ?? '') } },
-          output: item.aggregated_output?.trim() || (failed ? '(command failed or was blocked by the sandbox)' : '(completed)'),
-          isError: failed || Boolean(item.exit_code),
-        },
-      ];
-    case 'file_change':
-      return (item.changes ?? []).map((change, i) => ({
-        call: {
-          id: `${id}_${i}`,
-          name: change.kind === 'add' ? 'Write' : 'Edit',
-          arguments: { file_path: change.path ?? '', kind: change.kind ?? 'update' },
-        },
-        output: failed ? `Could not ${change.kind ?? 'update'} the file (blocked or rejected).` : `${change.kind ?? 'update'}: ${change.path ?? ''}`,
-        isError: failed,
-        filePath: change.path,
-      }));
-    case 'mcp_tool_call':
-      return [
-        {
-          call: {
-            id,
-            name: `mcp__${item.server ?? 'server'}__${item.tool ?? 'tool'}`,
-            arguments: item.arguments && typeof item.arguments === 'object' ? (item.arguments as Record<string, unknown>) : {},
-          },
-          output: item.error?.message ?? mcpResultText(item.result),
-          isError: failed || Boolean(item.error),
-          images: mcpResultImages(item.result),
-        },
-      ];
-    case 'web_search':
-      return [{ call: { id, name: 'WebSearch', arguments: { query: item.query ?? '' } }, output: '(searched)', isError: false }];
-    default:
-      return [];
-  }
-}
-
-export function planFromCodexTodoList(item: CodexItem): PlanItem[] | null {
-  const items = item.items;
-  if (item.type !== 'todo_list' || !Array.isArray(items) || items.length === 0) return null;
-  const current = items.findIndex((t) => !t.completed);
-  return items.map((t, i) => ({
-    id: `codex_${i + 1}`,
-    title: t.text ?? '',
-    status: t.completed ? 'completed' : i === current ? 'in_progress' : 'pending',
-  }));
 }
 
 export interface CodexTurnOptions {
@@ -301,11 +199,49 @@ export interface CodexTurnOptions {
   onPlanPersist?: (plan: PlanItem[]) => void;
   onThreadId?: (threadId: string) => void;
   onCheckpointPersist?: (checkpoint: CheckpointInfo) => void;
+  /** Built-in baseline safety deny rules (used by app-server approvals; default: true). */
+  baselineSafety?: boolean;
+  /** Optional child-process env secret stripping config (adds 'codex' profile automatically). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config for the Codex CLI process. */
+  sandbox?: SandboxConfig;
   /** Test hooks */
   binaryOverride?: string;
   argsOverride?: string[];
   skipAuthCheck?: boolean;
   codexHome?: string;
+}
+
+/** The binary to run a turn with, or why there can't be one. */
+export async function findSignedInCodex(
+  env: NodeJS.ProcessEnv,
+  options: Pick<CodexTurnOptions, 'binaryOverride' | 'skipAuthCheck'>
+): Promise<{ binary: string } | { error: string }> {
+  const binary = options.binaryOverride ?? findCodexBinary(env);
+  if (!binary) return { error: CODEX_NOT_FOUND_HINT };
+  if (!options.skipAuthCheck && (await checkCodexAuthStatus(binary, env)).authenticated === false) {
+    return { error: CODEX_NOT_SIGNED_IN };
+  }
+  return { binary };
+}
+
+/** The shadow Git checkpoint before a turn that may change files. */
+export async function createCodexCheckpoint(
+  options: CodexTurnOptions,
+  onEvent: (event: AgentEvent) => void
+): Promise<void> {
+  if (options.readOnly) return;
+  const { sessionId, turnId, workspacePath } = options;
+  try {
+    const checkpoints = options.checkpoints ?? new CheckpointManager();
+    const cp = await checkpoints.createCheckpoint(workspacePath, sessionId, turnId, 'Before Codex turn');
+    if (cp) {
+      options.onCheckpointPersist?.(cp);
+      onEvent({ type: 'checkpoint_created', sessionId, turnId, checkpoint: cp });
+    }
+  } catch {
+    // Non-git workspace
+  }
 }
 
 /**
@@ -314,7 +250,7 @@ export interface CodexTurnOptions {
  * same shadow Git checkpoints as the other CLI agents.
  */
 export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status: 'completed' | 'aborted' }> {
-  const { sessionId, turnId, signal, onMessagePersist } = options;
+  const { sessionId, turnId, signal } = options;
   const usageTracker = new TurnUsageTracker();
   const onEvent = usageTracker.wrap(options.onEvent);
   const fail = (error: string, details?: TurnFailureDetails): never => {
@@ -323,24 +259,11 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
   };
 
   const env = getAugmentedEnv();
-  const binary = options.binaryOverride ?? findCodexBinary(env);
-  if (!binary) return fail(CODEX_NOT_FOUND_HINT);
-  if (!options.skipAuthCheck && (await checkCodexAuthStatus(binary, env)).authenticated === false) {
-    return fail('Codex CLI is not signed in yet. Click Sign in in the top bar to authenticate directly inside AgenticDeck.');
-  }
+  const ready = await findSignedInCodex(env, options);
+  if ('error' in ready) return fail(ready.error);
+  const { binary } = ready;
 
-  const checkpoints = options.checkpoints ?? new CheckpointManager();
-  try {
-    const cp = options.readOnly
-      ? null
-      : await checkpoints.createCheckpoint(options.workspacePath, sessionId, turnId, 'Before Codex turn');
-    if (cp) {
-      options.onCheckpointPersist?.(cp);
-      onEvent({ type: 'checkpoint_created', sessionId, turnId, checkpoint: cp });
-    }
-  } catch {
-    // Non-git workspace
-  }
+  await createCodexCheckpoint(options, onEvent);
 
   const codexHome = options.codexHome ?? getCodexHome(env);
   const { args, stdin } = buildCodexInvocation({
@@ -358,71 +281,9 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
   let threadId = options.codexThreadId ?? null;
   let failure: string | null = null;
   let lastError: string | null = null;
-  let thinking = '';
-  let replied = false;
-  let lastWasReply = false;
   let ended = false;
-  let streamedChars = 0;
   let eventUsage: Record<string, number> | null = null;
-  const started = new Set<string>();
-
-  const say = (role: 'assistant', content: string) => {
-    const message: StoredMessage = {
-      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
-      sessionId,
-      turnId,
-      role,
-      content,
-      thinking: thinking || undefined,
-      createdAt: Date.now(),
-    };
-    thinking = '';
-    replied = true;
-    lastWasReply = true;
-    onMessagePersist(message);
-    onEvent({ type: 'assistant_message', sessionId, turnId, message });
-  };
-
-  const startTool = (use: CodexToolUse) => {
-    if (started.has(use.call.id)) return;
-    started.add(use.call.id);
-    lastWasReply = false;
-    onEvent({ type: 'tool_call_start', sessionId, turnId, toolCall: use.call, riskLevel: 'write' });
-  };
-
-  const finishTool = (use: CodexToolUse) => {
-    startTool(use);
-    lastWasReply = false;
-    const message: StoredMessage = {
-      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
-      sessionId,
-      turnId,
-      role: 'tool',
-      content: use.output,
-      toolCalls: [use.call],
-      toolCallId: use.call.id,
-      toolName: use.call.name,
-      filePath: use.filePath,
-      isError: use.isError,
-      images: use.images?.length ? use.images : undefined,
-      createdAt: Date.now(),
-    };
-    onMessagePersist(message);
-    onEvent({
-      type: 'tool_result',
-      sessionId,
-      turnId,
-      message,
-      result: {
-        toolCallId: use.call.id,
-        name: use.call.name,
-        content: use.output,
-        filePath: use.filePath,
-        isError: use.isError,
-        images: use.images?.length ? use.images : undefined,
-      },
-    });
-  };
+  const emit = new CodexTurnEmitter({ ...options, onEvent });
 
   const handleEvent = (raw: Record<string, unknown>) => {
     const event = raw as {
@@ -452,19 +313,17 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
       const done = event.type === 'item.completed';
       const plan = planFromCodexTodoList(item);
       if (plan) {
-        options.onPlanPersist?.(plan);
-        onEvent({ type: 'plan_updated', sessionId, turnId, plan });
+        emit.plan(plan);
       } else if (item.type === 'agent_message' && done && item.text?.trim()) {
-        streamedChars += item.text.length;
-        onEvent({ type: 'text_delta', sessionId, turnId, delta: item.text });
-        onEvent({ type: 'stream_progress', sessionId, turnId, phase: 'responding', outputTokens: Math.ceil(streamedChars / 3.8) });
-        say('assistant', item.text.trim());
+        emit.text(item.text);
+        emit.reply(item.text.trim());
       } else if (item.type === 'reasoning' && done && item.text) {
-        const delta = thinking ? `\n\n${item.text}` : item.text;
-        thinking += delta;
-        onEvent({ type: 'thinking_delta', sessionId, turnId, delta });
+        emit.reasoning(`${emit.reasoningBreak()}${item.text}`);
       } else {
-        for (const use of codexToolUses(item, `codex_${turnId}`)) (done ? finishTool : startTool)(use);
+        for (const use of codexToolUses(item, `codex_${turnId}`)) {
+          if (done) emit.finishTool(use);
+          else emit.startTool(use);
+        }
       }
     }
   };
@@ -475,6 +334,13 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
     return { status: 'aborted' };
   }
 
+  const codexEnvHygiene: EnvHygieneOptions | false | undefined =
+    options.envHygiene === true
+      ? { profile: 'codex' }
+      : typeof options.envHygiene === 'object'
+        ? { profile: 'codex', ...options.envHygiene }
+        : options.envHygiene;
+
   const run = await runCliProcess({
     binary,
     args: options.argsOverride ?? args,
@@ -482,6 +348,8 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
     env,
     stdin,
     signal,
+    envHygiene: codexEnvHygiene,
+    sandbox: options.sandbox,
     onJson: handleEvent,
   }).catch((err: unknown) => {
     const spawnFailure = cliSpawnFailure('Codex CLI', err, options.workspacePath);
@@ -513,7 +381,13 @@ export async function runCodexTurn(options: CodexTurnOptions): Promise<{ status:
     onEvent({ type: 'turn_complete', sessionId, turnId, status: 'aborted' });
     return { status: 'aborted' };
   }
-  const failed = cliTurnFailure('Codex CLI', run, { ended, replied, lastWasReply, agentError: failure, cause: lastError });
+  const failed = cliTurnFailure('Codex CLI', run, {
+    ended,
+    replied: emit.replied,
+    lastWasReply: emit.lastWasReply,
+    agentError: failure,
+    cause: lastError,
+  });
   if (failed) return fail(failed.error, failed.details);
   onEvent({ type: 'turn_complete', sessionId, turnId, status: 'completed' });
   return { status: 'completed' };

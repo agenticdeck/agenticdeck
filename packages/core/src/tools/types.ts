@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  EnvHygieneOptions,
   OpenAIToolSchema,
   PlanItem,
+  SandboxConfig,
   ToolExecutionResult,
   ToolRiskLevel,
 } from '../types/index.js';
@@ -32,6 +34,12 @@ export interface ToolContext {
   runSubagent?: (args: Record<string, unknown>, toolCallId: string) => Promise<ToolExecutionResult>;
   /** Set by the loop once a `resolveShellCommand` command passed the rules and the approval gate. */
   approvedCommand?: string;
+  /** Whether built-in baseline safety deny rules are active (default: true). */
+  baselineSafety?: boolean;
+  /** Child-process env secret stripping config (default: enabled for shell tool). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config for shell command execution (default: mode 'off'). */
+  sandbox?: SandboxConfig;
 }
 
 export interface AgentTool {

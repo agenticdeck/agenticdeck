@@ -102,6 +102,16 @@ describe('settings-draft', () => {
     expect(dirtySections(initial, addedRuleset)).toEqual(['prompts']);
   });
 
+  it('keeps the helper model off by default, and saves it with the local section', () => {
+    const initial = draftFromSettings(BASE_SETTINGS);
+    expect(initial).toMatchObject({ nativeHelperEnabled: false, nativeHelperModelId: null });
+    const on = { ...initial, nativeHelperEnabled: true };
+    expect(dirtySections(initial, on)).toEqual(['local']);
+    const chosen = { ...on, nativeHelperModelId: 'small' };
+    expect(dirtySections(on, chosen)).toEqual(['local']);
+    expect(draftToSettingsPatch(chosen)).toMatchObject({ nativeHelperEnabled: true, nativeHelperModelId: 'small' });
+  });
+
   it('builds a normalized settings patch without touching githubClientId', () => {
     const draft = {
       ...draftFromSettings(BASE_SETTINGS),

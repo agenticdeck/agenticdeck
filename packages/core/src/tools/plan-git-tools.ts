@@ -1,5 +1,5 @@
 import type { PlanItem } from '../types/index.js';
-import { truncateToolOutput } from '../context/context-manager.js';
+import { formatCurrentPlanBlock, truncateToolOutput } from '../context/context-manager.js';
 import type { AgentTool } from './types.js';
 
 export const updatePlanTool: AgentTool = {
@@ -51,11 +51,14 @@ export const updatePlanTool: AgentTool = {
 
     ctx.onPlanUpdated?.(plan);
 
-    const rendered = plan.map((p) => `- [${p.status}] (${p.id}) ${p.title}`).join('\n');
+    const content =
+      plan.length > 0
+        ? `Plan updated (${plan.length} items).\n\n${formatCurrentPlanBlock(plan)}`
+        : 'Plan cleared (0 items).';
     return {
       toolCallId,
       name: this.name,
-      content: `Plan updated (${plan.length} items):\n${rendered}`,
+      content,
     };
   },
 };

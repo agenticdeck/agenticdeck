@@ -60,7 +60,10 @@ export interface SettingsDraft {
   nativeModelSpeculation: AppSettings['nativeModelSpeculation'];
   nativeGpuLayers: number;
   nativeFlashAttention: AppSettings['nativeFlashAttention'];
+  kvCacheQuant: NonNullable<AppSettings['kvCacheQuant']>;
   nativeMoeOffload: AppSettings['nativeMoeOffload'];
+  nativeHelperEnabled: boolean;
+  nativeHelperModelId: string | null;
   nativeUseMmproj: boolean;
   nativeExtraArgs: string;
   lmStudioUrl: string;
@@ -100,7 +103,10 @@ export function draftFromSettings(settings: AppSettings): SettingsDraft {
     nativeModelSpeculation: { ...(settings.nativeModelSpeculation ?? {}) },
     nativeGpuLayers: settings.nativeGpuLayers ?? -1,
     nativeFlashAttention: settings.nativeFlashAttention ?? 'auto',
+    kvCacheQuant: settings.kvCacheQuant ?? 'auto',
     nativeMoeOffload: settings.nativeMoeOffload ?? 'auto',
+    nativeHelperEnabled: settings.nativeHelperEnabled ?? false,
+    nativeHelperModelId: settings.nativeHelperModelId ?? null,
     nativeUseMmproj: settings.nativeUseMmproj ?? true,
     nativeExtraArgs: settings.nativeExtraArgs ?? '',
     lmStudioUrl: settings.lmStudioUrl,
@@ -187,7 +193,10 @@ export function dirtySections(initial: SettingsDraft, current: SettingsDraft): S
     !sameModes(initial.nativeModelSpeculation, current.nativeModelSpeculation) ||
     initial.nativeGpuLayers !== current.nativeGpuLayers ||
     initial.nativeFlashAttention !== current.nativeFlashAttention ||
+    initial.kvCacheQuant !== current.kvCacheQuant ||
     initial.nativeMoeOffload !== current.nativeMoeOffload ||
+    initial.nativeHelperEnabled !== current.nativeHelperEnabled ||
+    initial.nativeHelperModelId !== current.nativeHelperModelId ||
     initial.nativeUseMmproj !== current.nativeUseMmproj ||
     initial.nativeExtraArgs !== current.nativeExtraArgs ||
     initial.lmStudioUrl !== current.lmStudioUrl ||
@@ -261,7 +270,10 @@ export function draftToSettingsPatch(draft: SettingsDraft): Partial<AppSettings>
     nativeModelSpeculation: draft.nativeModelSpeculation,
     nativeGpuLayers: Math.max(-1, Math.round(draft.nativeGpuLayers)),
     nativeFlashAttention: draft.nativeFlashAttention,
+    kvCacheQuant: draft.kvCacheQuant,
     nativeMoeOffload: draft.nativeMoeOffload,
+    nativeHelperEnabled: draft.nativeHelperEnabled,
+    nativeHelperModelId: draft.nativeHelperModelId,
     nativeUseMmproj: draft.nativeUseMmproj,
     nativeExtraArgs: draft.nativeExtraArgs,
     voiceEngineVariant: draft.voiceEngineVariant,

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnIsolatedProcess } from '../process/process-isolation.js';
 import { findBinaryInPath, getAugmentedEnv } from '../config/env.js';
 import { antigravityModelHasEmbeddedEffort } from './antigravity-runner.js';
 import { resolveClaudeModel } from './cli-models.js';
@@ -117,7 +117,7 @@ export function parseClaudeJsonResult(stdout: string): string {
 }
 
 /** Runs a CLI once and returns stdout; rejects with stderr on a non-zero exit or after the timeout. */
-export function runCliOnce(options: {
+export async function runCliOnce(options: {
   binary: string;
   args: string[];
   cwd: string;
@@ -127,13 +127,15 @@ export function runCliOnce(options: {
   /** Written to the process's stdin (otherwise it gets none). */
   input?: string;
 }): Promise<string> {
+  const isolated = await spawnIsolatedProcess(options.binary, options.args, {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    label: 'AgenticDeck side question',
+    scopePrefix: 'sideq',
+  });
+  const { child } = isolated;
   return new Promise((resolve, reject) => {
-    const child = spawn(options.binary, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -142,17 +144,21 @@ export function runCliOnce(options: {
       settled = true;
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
-      fn();
+      void Promise.race([
+        isolated.cleanupSurvivors({ graceMs: 500 }),
+        new Promise<void>((r) => setTimeout(r, 2000).unref()),
+      ]).then(fn);
     };
     const timer = setTimeout(() => {
-      child.kill();
+      void isolated.terminateTree({ graceMs: 1000 });
       finish(() => reject(new Error('The side question timed out.')));
     }, options.timeoutMs ?? SIDE_QUESTION_TIMEOUT_MS);
     const onAbort = () => {
-      child.kill();
+      void isolated.terminateTree({ graceMs: 1000 });
       finish(() => reject(new Error('The side question was cancelled.')));
     };
-    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdin?.on('error', () => {});
     child.stdin?.end(options.input);
     child.stdout?.on('data', (d: Buffer) => (stdout += d.toString('utf8')));

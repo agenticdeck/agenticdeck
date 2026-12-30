@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getAugmentedEnv } from '../config/env.js';
 import { JsonRpcConnection } from './jsonrpc.js';
-import type { LspDiagnostic } from './format.js';
+import {
+  normalizeLocations,
+  type LspDiagnostic,
+  type LspLocation,
+  type LspRawSymbol,
+} from './format.js';
 
 export interface LspTimings {
   initializeMs: number;
@@ -12,6 +17,8 @@ export interface LspTimings {
   waitMs: number;
   /** Quiet time after a report before it is taken as final (longer for an empty one). */
   settleMs: number;
+  /** Tight timeout for symbol / definition / references queries. */
+  requestMs?: number;
 }
 
 export type LspTransport = { command: string; args: string[] } | { tcpPort: number };
@@ -24,6 +31,8 @@ interface OpenDocument {
   /** Bumped on every report for this document. */
   reports: number;
 }
+
+const DEFAULT_REQUEST_MS = 5000;
 
 /** File URIs differ in escaping and drive-letter case between servers: compare paths instead. */
 function uriKey(uri: string): string {
@@ -86,6 +95,9 @@ export class LspClient {
           textDocument: {
             synchronization: { didSave: true },
             publishDiagnostics: { versionSupport: true },
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            definition: { linkSupport: true },
+            references: {},
           },
           workspace: { configuration: true, workspaceFolders: true },
         },
@@ -109,27 +121,70 @@ export class LspClient {
     if (!connection || connection.isClosed) throw new Error('the server stopped');
     const uri = pathToFileURL(absPath).href;
     const key = uriKey(uri);
-    let doc = this.documents.get(key);
-    if (doc && doc.text === text && doc.diagnostics !== null) return doc.diagnostics;
+    const existing = this.documents.get(key);
+    if (existing && existing.text === text && existing.diagnostics !== null) return existing.diagnostics;
 
-    const before = doc?.reports ?? 0;
-    if (!doc) {
-      doc = { path: absPath, version: 1, text, diagnostics: null, reports: 0 };
-      this.documents.set(key, doc);
-      connection.notify('textDocument/didOpen', { textDocument: { uri, languageId, version: 1, text } });
-    } else {
-      doc.version += 1;
-      doc.text = text;
-      doc.diagnostics = null;
-      connection.notify('textDocument/didChange', {
-        textDocument: { uri, version: doc.version },
-        contentChanges: [{ text }],
-      });
-    }
-    // Some servers (rust-analyzer, Godot) only check on save
-    connection.notify('textDocument/didSave', { textDocument: { uri }, text });
+    const before = existing?.reports ?? 0;
+    const { doc } = this.syncDocument(absPath, text, languageId, true);
     await this.waitForReport(doc, before, signal);
     return doc.diagnostics;
+  }
+
+  /** Queries `textDocument/documentSymbol` for a file. */
+  async documentSymbols(
+    absPath: string,
+    text: string,
+    languageId: string,
+    signal?: AbortSignal
+  ): Promise<LspRawSymbol[]> {
+    const { uri } = this.syncDocument(absPath, text, languageId, false);
+    const raw = await this.requestWithAbort(
+      'textDocument/documentSymbol',
+      { textDocument: { uri } },
+      signal
+    );
+    return Array.isArray(raw) ? (raw as LspRawSymbol[]) : [];
+  }
+
+  /** Queries `textDocument/definition` at 0-based `line` and `character`. */
+  async definition(
+    absPath: string,
+    text: string,
+    languageId: string,
+    line: number,
+    character: number,
+    signal?: AbortSignal
+  ): Promise<LspLocation[]> {
+    const { uri } = this.syncDocument(absPath, text, languageId, false);
+    const raw = await this.requestWithAbort(
+      'textDocument/definition',
+      { textDocument: { uri }, position: { line, character } },
+      signal
+    );
+    return normalizeLocations(raw);
+  }
+
+  /** Queries `textDocument/references` at 0-based `line` and `character`. */
+  async references(
+    absPath: string,
+    text: string,
+    languageId: string,
+    line: number,
+    character: number,
+    includeDeclaration = true,
+    signal?: AbortSignal
+  ): Promise<LspLocation[]> {
+    const { uri } = this.syncDocument(absPath, text, languageId, false);
+    const raw = await this.requestWithAbort(
+      'textDocument/references',
+      {
+        textDocument: { uri },
+        position: { line, character },
+        context: { includeDeclaration },
+      },
+      signal
+    );
+    return normalizeLocations(raw);
   }
 
   closeDocument(absPath: string): void {
@@ -165,6 +220,66 @@ export class LspClient {
         // Already gone
       }
     }
+  }
+
+  private syncDocument(
+    absPath: string,
+    text: string,
+    languageId: string,
+    forceSave: boolean
+  ): { uri: string; doc: OpenDocument } {
+    const connection = this.connection;
+    if (!connection || connection.isClosed) throw new Error('the server stopped');
+    const uri = pathToFileURL(absPath).href;
+    const key = uriKey(uri);
+    let doc = this.documents.get(key);
+    let changed = false;
+
+    if (!doc) {
+      doc = { path: absPath, version: 1, text, diagnostics: null, reports: 0 };
+      this.documents.set(key, doc);
+      connection.notify('textDocument/didOpen', { textDocument: { uri, languageId, version: 1, text } });
+      changed = true;
+    } else if (doc.text !== text) {
+      doc.version += 1;
+      doc.text = text;
+      doc.diagnostics = null;
+      connection.notify('textDocument/didChange', {
+        textDocument: { uri, version: doc.version },
+        contentChanges: [{ text }],
+      });
+      changed = true;
+    }
+    if (changed || forceSave) {
+      // Some servers (rust-analyzer, Godot) only update on save
+      connection.notify('textDocument/didSave', { textDocument: { uri }, text });
+    }
+    return { uri, doc };
+  }
+
+  private requestWithAbort(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    const connection = this.connection;
+    if (!connection || connection.isClosed) return Promise.reject(new Error('the server stopped'));
+    if (signal?.aborted) return Promise.reject(new Error('request aborted'));
+
+    const timeoutMs = this.timings.requestMs ?? DEFAULT_REQUEST_MS;
+    const req = connection.request(method, params, timeoutMs);
+    if (!signal) return req;
+
+    return new Promise<unknown>((resolve, reject) => {
+      const onAbort = () => reject(new Error('request aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.then(
+        (val) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    });
   }
 
   private connect(): Promise<JsonRpcConnection> {

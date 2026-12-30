@@ -11,6 +11,9 @@ import {
   hasAskJobs,
   hasParallelOpportunity,
   jobDraftsFrom,
+  autoAllEnforcementWarning,
+  autonomyWarnings,
+  defaultAutonomousApproval,
   jobInputsFrom,
   moveDraft,
   noteChainId,
@@ -26,6 +29,8 @@ import {
   jobStatusLabel,
   chainsToStartAfter,
   releasedChainsWarning,
+  findWebBrowsingMcpNames,
+  autoAllWebBrowsingMcpNames,
 } from '../src/utils/job-chains';
 
 const session = (id: string, extra: Partial<Session> = {}): Session =>
@@ -90,22 +95,52 @@ const parsed = [
   { number: 3, title: 'Three', after: [2], afterNote: 'after Job 2', prompt: ' ' },
 ];
 
+describe('autonomous approval defaults and warnings', () => {
+  const trusted = { trusted: true, allowAutonomousAutoAll: false };
+  const optedIn = { trusted: true, allowAutonomousAutoAll: true };
+
+  it('defaults to auto-all only in a trusted folder that opted in', () => {
+    expect(jobDraftsFrom(parsed, null, undefined, optedIn)[0]!.approvalMode).toBe('auto-all');
+    expect(jobDraftsFrom(parsed, null, undefined, trusted)[0]!.approvalMode).toBe('auto-edit');
+    expect(defaultAutonomousApproval({ trusted: false, allowAutonomousAutoAll: true })).toBe('auto-edit');
+    expect(defaultAutonomousApproval(null)).toBe('auto-edit');
+  });
+
+  it('warns about auto-all on backends that cannot enforce deny rules', () => {
+    const warn = (backend: Session['backend'], transport: string, approvalMode: Session['approvalMode'] = 'auto-all') =>
+      autoAllEnforcementWarning({ backend, approvalMode }, transport);
+    expect(warn('antigravity', 'auto')).toMatch(/Antigravity/);
+    expect(warn('codex', 'exec')).toMatch(/codex exec/);
+    expect(warn('codex', 'auto')).toBeNull();
+    expect(warn('claude-code', 'exec')).toBeNull();
+    expect(warn('antigravity', 'auto', 'auto-edit')).toBeNull();
+  });
+
+  it('collects each warning once, including the ones the daemon would refuse', () => {
+    const job = { backend: 'antigravity' as const, approvalMode: 'auto-all' as const };
+    expect(autonomyWarnings([job, job], optedIn)).toHaveLength(1);
+    expect(autonomyWarnings([job], trusted)[0]).toMatch(/Auto-All is off/);
+    expect(autonomyWarnings([job], { trusted: false, allowAutonomousAutoAll: false })[0]).toMatch(/untrusted/);
+    expect(autonomyWarnings([{ backend: 'claude-code', approvalMode: 'auto-edit' }], trusted)).toEqual([]);
+  });
+});
+
 describe('job drafts', () => {
-  it('copies the source chat settings into every job and always defaults approval mode to auto-all', () => {
+  it('copies the source chat settings into every job and defaults approval mode to auto-edit', () => {
     const drafts = jobDraftsFrom(parsed, session('src', { approvalMode: 'ask' }));
     expect(drafts[1]).toMatchObject({
       selected: true,
       backend: 'claude-code',
       claudeModel: 'opus',
       thinkingMode: 'high',
-      approvalMode: 'auto-all',
+      approvalMode: 'auto-edit',
       enabledMcpServers: ['blender'],
     });
     expect(drafts[0]!.enabledMcpServers).not.toBe(drafts[1]!.enabledMcpServers);
     expect(hasAskJobs(drafts)).toBe(false);
     expect(hasAskJobs(jobDraftsFrom(parsed, null))).toBe(false);
-    expect(jobDraftsFrom(parsed, null)[0]!.approvalMode).toBe('auto-all');
-    expect(jobDraftsFrom(parsed, session('src', { approvalMode: 'auto-edit' }))[0]!.approvalMode).toBe('auto-all');
+    expect(jobDraftsFrom(parsed, null)[0]!.approvalMode).toBe('auto-edit');
+    expect(jobDraftsFrom(parsed, session('src', { approvalMode: 'auto-all' }))[0]!.approvalMode).toBe('auto-edit');
     drafts[0]!.approvalMode = 'ask';
     expect(hasAskJobs(drafts)).toBe(true);
   });
@@ -162,7 +197,7 @@ describe('job drafts', () => {
       thinkingMode: 'low',
     });
     expect(draftSummaryLabel(drafts[0]!, { antigravityModels: agyModels })).toBe(
-      'Antigravity · Gemini Neon (High) · Auto-All'
+      'Antigravity · Gemini Neon (High) · Auto-Edit'
     );
 
     // Switching a draft to Claude Code re-resolves the same proposal to Claude's model family
@@ -481,5 +516,52 @@ describe('queued chains', () => {
   it('warns when cancelling a chain lets a queued one start', () => {
     expect(releasedChainsWarning(chains, chains[0]!)).toBe('This lets the queued chain "b" start.');
     expect(releasedChainsWarning(chains, chains[2]!)).toBeNull();
+  });
+});
+
+describe('findWebBrowsingMcpNames', () => {
+  const servers = [
+    { id: 'pw', name: 'Playwright', command: 'npx', args: ['@playwright/mcp@latest'], enabled: true },
+    { id: 'docs', name: 'Docs Helper', command: 'npx', args: ['-y', '@modelcontextprotocol/server-fetch'], enabled: true },
+    { id: 'pup', name: 'UI Runner', command: 'puppeteer-mcp', args: [], enabled: false },
+    { id: 'browser', name: 'Browser Tools', url: 'http://127.0.0.1:9222/mcp', enabled: true },
+    { id: 'blender', name: 'Blender', command: 'blender-mcp', args: [], enabled: true },
+  ];
+
+  it('detects enabled web-browsing MCPs by id, name, command, args, or URL', () => {
+    expect(findWebBrowsingMcpNames(['pw', 'docs', 'pup', 'browser', 'blender'], servers)).toEqual([
+      'Playwright',
+      'Docs Helper',
+      'Browser Tools',
+    ]);
+  });
+
+  it('ignores unselected, disabled, and non-browsing servers and deduplicates labels', () => {
+    expect(findWebBrowsingMcpNames(['blender', 'pup'], servers)).toEqual([]);
+    expect(findWebBrowsingMcpNames([], servers)).toEqual([]);
+    expect(findWebBrowsingMcpNames(['pw', 'pw'], servers)).toEqual(['Playwright']);
+  });
+
+  it('autoAllWebBrowsingMcpNames returns names only when a ticked job uses auto-all with a browsing MCP', () => {
+    expect(
+      autoAllWebBrowsingMcpNames(
+        [
+          { selected: true, approvalMode: 'ask', enabledMcpServers: ['pw'] },
+          { selected: false, approvalMode: 'auto-all', enabledMcpServers: ['docs'] },
+          { selected: true, approvalMode: 'auto-edit', enabledMcpServers: ['browser'] },
+        ],
+        servers
+      )
+    ).toEqual([]);
+
+    expect(
+      autoAllWebBrowsingMcpNames(
+        [
+          { selected: true, approvalMode: 'auto-all', enabledMcpServers: ['blender', 'pw'] },
+          { selected: true, approvalMode: 'ask', enabledMcpServers: ['docs'] },
+        ],
+        servers
+      )
+    ).toEqual(['Playwright']);
   });
 });

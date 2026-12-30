@@ -9,8 +9,10 @@ import type {
   AntigravityCliStatus,
   ApprovalMode,
   CheckpointInfo,
+  EnvHygieneOptions,
   MessageAttachment,
   PlanItem,
+  SandboxConfig,
   StoredMessage,
   ToolCall,
   TurnFailureDetails,
@@ -128,6 +130,10 @@ export interface AntigravityTurnOptions {
   onPlanPersist?: (plan: PlanItem[]) => void;
   onConversationId?: (conversationId: string) => void;
   onCheckpointPersist?: (checkpoint: CheckpointInfo) => void;
+  /** Optional child-process env secret stripping config (adds 'antigravity' profile automatically). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config for the Antigravity CLI process. */
+  sandbox?: SandboxConfig;
   /** Test hooks */
   binaryOverride?: string;
   argsOverride?: string[];
@@ -537,12 +543,21 @@ export async function runAntigravityTurn(options: AntigravityTurnOptions): Promi
     }
   };
 
+  const agyEnvHygiene: EnvHygieneOptions | false | undefined =
+    options.envHygiene === true
+      ? { profile: 'antigravity' }
+      : typeof options.envHygiene === 'object'
+        ? { profile: 'antigravity', ...options.envHygiene }
+        : options.envHygiene;
+
   const run = await runCliProcess({
     binary: agyBin,
     args,
     cwd: workspacePath,
     env,
     signal,
+    envHygiene: agyEnvHygiene,
+    sandbox: options.sandbox,
     onJson: handleEvent,
   }).catch((err: unknown) => {
     const failure = cliSpawnFailure('Antigravity CLI', err, workspacePath);

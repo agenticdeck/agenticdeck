@@ -7,8 +7,16 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { connectGitHubLogin, type AgentEvent, type AppSettings, type CredentialStore, type GitHubService } from '@local-code/core';
 import { LocalCodeDatabase } from '../db/database.js';
 import { SessionManager } from '../runtime/session-manager.js';
-import { createDaemonApp } from './app.js';
+import { PushNotificationService } from '../runtime/push-notifications.js';
+import { createDaemonApp, pushTestHooks } from './app.js';
 import { isAllowedOrigin, isLocalHost } from './request-guard.js';
+import {
+  generateLocalAuthToken,
+  getLocalAuthFilePath,
+  removeLocalAuthFile,
+  verifyLocalAuthHeaders,
+  writeLocalAuthFile,
+} from './local-auth.js';
 import { Hono } from 'hono';
 import { pairPageHtml, parseCookie, REMOTE_COOKIE, RemoteAccess } from './remote-access.js';
 
@@ -24,6 +32,10 @@ export interface StartDaemonOptions {
   cliUpdateChecks?: boolean;
   /** Use this computer's gh login and renew browser sign-ins. Off by default so tests never touch a real login. */
   githubLogin?: boolean;
+  /** Optional explicit per-launch token (useful for deterministic tests). */
+  localAuthToken?: string;
+  /** Override where `daemon-auth.json` is written, or `false` to skip writing (e.g. smoke tests). */
+  localAuthFilePath?: string | false;
   /** Called whenever settings are saved through the HTTP API. */
   onSettingsChanged?: (settings: AppSettings) => void;
 }
@@ -31,6 +43,7 @@ export interface StartDaemonOptions {
 export interface RunningDaemon {
   port: number;
   url: string;
+  localAuthToken: string;
   db: LocalCodeDatabase;
   sessions: SessionManager;
   close: () => Promise<void>;
@@ -64,11 +77,91 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
   ).__LOCAL_CODE_WEB_ASSETS__;
 
   const remote = new RemoteAccess(db);
+  const push = new PushNotificationService({
+    getConfig: () => db.getPushNotificationsConfig(),
+    getSubscriptions: () => db.listWebPushSubscriptions(),
+    removeSubscription: (idOrEndpoint) => {
+      db.removeWebPushSubscription(idOrEndpoint);
+    },
+    getVapidKeys: () => db.getVapidKeys(),
+    fetchFn: (input, init) => (pushTestHooks.fetchFn ?? fetch)(input, init),
+  });
+  const chainLastPause = new Map<string, string>();
+  push.attach({
+    subscribe: (listener) => {
+      const unsubSessions = sessions.subscribe((event) => {
+        if (event.type === 'tool_approval_required') {
+          const title = db.getSession(event.sessionId)?.title;
+          listener({
+            kind: 'approval',
+            sessionId: event.sessionId,
+            title: title ? `Approval needed: ${title}` : 'Approval needed',
+            body: `${event.request.toolCall.name} is waiting for approval.`,
+          });
+        } else if (event.type === 'turn_error') {
+          const title = db.getSession(event.sessionId)?.title;
+          listener({
+            kind: 'turn_error',
+            sessionId: event.sessionId,
+            title: title ? `Turn failed: ${title}` : 'Turn failed',
+            body: event.error || 'An agent turn stopped with an error.',
+          });
+        }
+      });
+      const unsubChains = sessions.chains.subscribe((event) => {
+        if (event.type === 'job_chain_deleted') {
+          chainLastPause.delete(event.chainId);
+          return;
+        }
+        const { chain } = event;
+        if (chain.status !== 'paused') {
+          chainLastPause.delete(chain.id);
+          return;
+        }
+        const reason = chain.pauseReason ?? 'paused';
+        if (reason === 'user') return;
+        const sig = `${chain.status}:${reason}:${chain.pauseMessage ?? ''}`;
+        if (chainLastPause.get(chain.id) === sig) return;
+        chainLastPause.set(chain.id, sig);
+        const pausedJob = chain.jobs.find((j) => j.status === 'paused');
+        listener({
+          kind: 'chain_pause',
+          chainId: chain.id,
+          reason,
+          sessionId: pausedJob?.sessionId ?? chain.sourceSessionId ?? undefined,
+          title:
+            reason === 'merge_conflict'
+              ? `Merge conflict: ${chain.title}`
+              : reason === 'verify_failed'
+                ? `Verification failed: ${chain.title}`
+                : reason === 'sensitive_changes'
+                  ? `Sensitive changes need review: ${chain.title}`
+                  : reason === 'ci_failed'
+                    ? `CI checks failed: ${chain.title}`
+                  : `Job chain paused: ${chain.title}`,
+          body: chain.pauseMessage || pausedJob?.message || `Job chain paused (${reason}).`,
+        });
+      });
+      return () => {
+        unsubSessions();
+        unsubChains();
+      };
+    },
+  });
+
+  const localAuthToken =
+    options.localAuthToken !== undefined ? options.localAuthToken : generateLocalAuthToken();
+  if (!localAuthToken) {
+    throw new Error('localAuthToken must not be empty.');
+  }
+
   const app = createDaemonApp({
     db,
     sessions,
     remote,
+    push,
     localHost: host,
+    localAuthToken,
     webDistDir: options.webDistDir ?? resolveDefaultWebDistDir(),
     embeddedWebAssets: options.embeddedWebAssets ?? globalAssets,
     onSettingsChanged: options.onSettingsChanged,
@@ -102,9 +195,21 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    // Other websites must not read chat events or answer approvals
-    verifyClient: (info: { origin?: string; req: import('node:http').IncomingMessage }) =>
-      isLocalHost(info.req.headers.host, host) && isAllowedOrigin(info.origin || undefined, info.req.headers.host),
+    // Other websites must not read chat events or answer approvals; local clients must present the launch token
+    verifyClient: (
+      info: { origin?: string; req: import('node:http').IncomingMessage },
+      callback: (res: boolean, code?: number, message?: string) => void
+    ) => {
+      if (!isLocalHost(info.req.headers.host, host) || !isAllowedOrigin(info.origin || undefined, info.req.headers.host)) {
+        callback(false, 403, 'Forbidden');
+        return;
+      }
+      if (!verifyLocalAuthHeaders(info.req.headers, localAuthToken)) {
+        callback(false, 401, 'Unauthorized');
+        return;
+      }
+      callback(true);
+    },
   });
   wss.on('connection', (ws) => handleConnection(ws));
 
@@ -181,8 +286,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
         if (c.req.path.startsWith('/api/')) return c.json({ error: 'Not paired. Open /pair on this device.' }, 401);
         return c.redirect('/pair', 302);
       }
-      // Pairing and device management stay on the PC only
-      if (c.req.path.startsWith('/api/remote')) return c.json({ error: 'Manage remote access from the PC.' }, 403);
+      // Pairing and device management stay on the PC only; Web Push registration is allowed for paired phones
+      const allowedRemotePushPaths = new Set([
+        '/api/remote/push/vapid-public-key',
+        '/api/remote/push/subscribe',
+        '/api/remote/push/unsubscribe',
+      ]);
+      if (c.req.path.startsWith('/api/remote') && !allowedRemotePushPaths.has(c.req.path)) {
+        return c.json({ error: 'Manage remote access from the PC.' }, 403);
+      }
       return app.fetch(c.req.raw, { viaPhoneRemote: true });
     });
 
@@ -303,12 +415,32 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
   const boundPort = addr.port;
   const url = `http://${host}:${boundPort}`;
 
+  const authFilePath =
+    options.localAuthFilePath === false
+      ? null
+      : (options.localAuthFilePath ?? getLocalAuthFilePath());
+  if (authFilePath) {
+    writeLocalAuthFile(
+      {
+        token: localAuthToken,
+        port: boundPort,
+        pid: process.pid,
+        createdAt: Date.now(),
+      },
+      authFilePath
+    );
+  }
+
   return {
     port: boundPort,
     url,
+    localAuthToken,
     db,
     sessions,
     close: async () => {
+      if (authFilePath) {
+        removeLocalAuthFile(authFilePath, localAuthToken);
+      }
       await sessions.stopAllTurns();
       unsubscribe();
       unsubscribeProcs();
@@ -319,6 +451,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
       // A running update is left to finish: the app never kills it
       sessions.cliUpdates.stop();
       unsubscribeCliUpdates();
+      push.dispose();
       sessions.processes.stopAll();
       sessions.mcp.disconnectAll();
       sessions.cliAuth.disposeAll();

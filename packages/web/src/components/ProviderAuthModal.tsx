@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { CODEX_TRANSPORT_HELP, codexModeLabel, type CodexTransport } from '../utils/codex-transport';
 import { CliInstallPanel } from './CliInstallPanel';
 import type {
   AntigravityCliStatus,
@@ -29,6 +30,8 @@ interface ProviderAuthModalProps {
   status: ClaudeCliStatus | AntigravityCliStatus;
   approvalMode?: ApprovalMode;
   onApprovalModeChange?: (mode: ApprovalMode) => Promise<void>;
+  codexTransport: CodexTransport;
+  onCodexTransportChange: (transport: CodexTransport) => Promise<void>;
   onStatusChanged: () => Promise<void>;
   onClose: () => void;
 }
@@ -44,6 +47,8 @@ export const ProviderAuthModal: React.FC<ProviderAuthModalProps> = ({
   status,
   approvalMode,
   onApprovalModeChange,
+  codexTransport,
+  onCodexTransportChange,
   onStatusChanged,
   onClose,
 }) => {
@@ -64,6 +69,14 @@ export const ProviderAuthModal: React.FC<ProviderAuthModalProps> = ({
   const [showReauthOptions, setShowReauthOptions] = useState(false);
   const logRef = useRef<HTMLPreElement | null>(null);
   const prevStatusRef = useRef<CliLoginSessionState['status']>('idle');
+
+  const changeCodexTransport = async (value: CodexTransport) => {
+    try {
+      await onCodexTransportChange(value);
+    } catch (err) {
+      setActionMsg({ kind: 'error', text: (err as Error).message });
+    }
+  };
 
   // Initial sync with daemon
   useEffect(() => {
@@ -495,19 +508,27 @@ export const ProviderAuthModal: React.FC<ProviderAuthModalProps> = ({
                   Tool &amp; Command Permissions
                 </span>
                 <span className="badge">
-                  {approvalMode === 'auto-all'
+                  {provider === 'codex'
+                    ? codexModeLabel(approvalMode, codexTransport)
+                    : approvalMode === 'auto-all'
                     ? 'All Allowed'
                     : approvalMode === 'auto-edit'
                       ? provider === 'antigravity'
                         ? 'Auto-Edit (files)'
                         : 'Auto-Edit + Ask'
-                      : provider === 'codex' || provider === 'antigravity'
+                      : provider === 'antigravity'
                         ? 'Read-only'
                         : 'Ask in Chat'}
                 </span>
               </div>
               <p className="field-help">
-                {provider === 'codex' ? (
+                {provider === 'codex' && codexTransport === 'auto' ? (
+                  <>
+                    <strong>Ask</strong> asks in the chat before edits and commands, <strong>Auto-Edit</strong>{' '}
+                    edits files in your project and asks before commands, <strong>Auto-All</strong> never asks and
+                    has no sandbox. Permission rules apply in all three.
+                  </>
+                ) : provider === 'codex' ? (
                   <>
                     Codex can&apos;t ask for approval here, so each mode is a sandbox: <strong>Ask</strong> is
                     read-only, <strong>Auto-Edit</strong> edits and runs commands inside your project (MCP
@@ -536,17 +557,37 @@ export const ProviderAuthModal: React.FC<ProviderAuthModalProps> = ({
                     className={approvalMode === mode ? 'active' : ''}
                     onClick={() => void onApprovalModeChange(mode)}
                   >
-                    {mode === 'ask'
-                      ? provider === 'codex' || provider === 'antigravity'
+                    {provider === 'codex'
+                      ? codexModeLabel(mode, codexTransport)
+                      : mode === 'ask'
+                      ? provider === 'antigravity'
                         ? 'Read-only'
                         : 'Ask in Chat'
                       : mode === 'auto-edit'
-                        ? provider === 'codex'
-                          ? 'Auto-Edit (sandbox)'
-                          : provider === 'antigravity'
-                            ? 'Auto-Edit (files)'
-                            : 'Auto-Edit + Ask'
+                        ? provider === 'antigravity'
+                          ? 'Auto-Edit (files)'
+                          : 'Auto-Edit + Ask'
                         : 'Allow All (Auto-All)'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {provider === 'codex' && status.available && (
+            <div className="panel-block">
+              <div className="panel-block-title">Approval cards (all Codex chats)</div>
+              <p className="field-help">{CODEX_TRANSPORT_HELP[codexTransport]}</p>
+              <div className="segmented" role="group" aria-label="Codex approval cards">
+                {(['auto', 'exec'] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={codexTransport === value ? 'active' : ''}
+                    aria-pressed={codexTransport === value}
+                    onClick={() => void changeCodexTransport(value)}
+                  >
+                    {value === 'auto' ? 'On (recommended)' : 'Off (codex exec)'}
                   </button>
                 ))}
               </div>

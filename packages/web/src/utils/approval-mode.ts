@@ -1,4 +1,5 @@
 import type { ApprovalMode, SessionBackend } from '../types';
+import type { CodexTransport } from './codex-transport';
 
 export interface ApprovalModeOption {
   mode: ApprovalMode;
@@ -18,7 +19,27 @@ export const APPROVAL_MODE_LABELS: Record<ApprovalMode, string> = {
  * Returns the approval mode options with accurate one-line descriptions
  * matching each backend's real runtime behaviour.
  */
-export function getApprovalModeOptions(backend: SessionBackend): ApprovalModeOption[] {
+export function getApprovalModeOptions(backend: SessionBackend, codexTransport: CodexTransport): ApprovalModeOption[] {
+  if (backend === 'codex' && codexTransport === 'auto') {
+    return [
+      {
+        mode: 'ask',
+        label: APPROVAL_MODE_LABELS.ask,
+        description: 'Ask before editing files or running commands.',
+      },
+      {
+        mode: 'auto-edit',
+        label: APPROVAL_MODE_LABELS['auto-edit'],
+        description: 'Edit files in the folder automatically; ask before running commands.',
+      },
+      {
+        mode: 'auto-all',
+        label: APPROVAL_MODE_LABELS['auto-all'],
+        description: 'No sandbox; edit files and run commands without asking.',
+      },
+    ];
+  }
+
   if (backend === 'codex') {
     return [
       {
@@ -81,8 +102,9 @@ export function getApprovalModeOptions(backend: SessionBackend): ApprovalModeOpt
 
 export function activeApprovalModeOption(
   backend: SessionBackend,
-  mode: ApprovalMode
+  mode: ApprovalMode,
+  codexTransport: CodexTransport
 ): ApprovalModeOption {
-  const options = getApprovalModeOptions(backend);
+  const options = getApprovalModeOptions(backend, codexTransport);
   return options.find((opt) => opt.mode === mode) ?? options[0];
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { ChatImage } from './ChatImage';
 import { ChatLink } from './ChatLink';
+import { ChainPrStatus, DEFAULT_DELIVERY, DeliveryFields, LinkedText, deliveryInput } from './ChainDelivery';
 import { chatMarkdownUrlTransform } from '../utils/chat-link';
 import remarkGfm from 'remark-gfm';
 import {
@@ -10,7 +11,10 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   ExternalLink,
+  Globe,
   ListOrdered,
   Loader2,
   Pause,
@@ -21,18 +25,21 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { copyAuditSummary, downloadAuditBundle } from '../utils/audit-export';
 import { confirmDialog } from '../utils/app-dialog';
 import type {
   ApprovalMode,
   ChainFallbackAgent,
   CliModelOption,
   JobChain,
+  McpServerConfig,
   ModelInfo,
   ChainJobSettings,
   Session,
   SessionBackend,
   StoredMessage,
   ThinkingMode,
+  Workspace,
 } from '../types';
 import type { ParsedJob } from '../utils/job-blocks';
 import {
@@ -40,6 +47,8 @@ import {
   APPROVAL_LABELS,
   EFFORT_OPTIONS,
   applyProposalToDraft,
+  autoAllWebBrowsingMcpNames,
+  autonomyWarnings,
   canResumeFrom,
   chainMovedOnSinceNote,
   chainsAhead,
@@ -248,6 +257,10 @@ const FallbackAgentsPicker: React.FC<{
   );
 };
 
+const SENSITIVE_EDITS_LABEL = "Don't pause when a job edits sensitive files";
+const SENSITIVE_EDITS_HINT =
+  'Off: the chain pauses for review, before merging, when a job edits CI workflows, hooks or package.json scripts.';
+
 const ONE_AT_A_TIME_HINT =
   '"Always push" is off for this folder, so jobs run one at a time, in dependency order. Turn it on to run independent jobs in parallel.';
 
@@ -257,11 +270,14 @@ export const RunAsChainDialog: React.FC<{
   localModels: ModelInfo[];
   /** "Always push" is on for the chat's folder: parallel jobs need it. */
   alwaysPush: boolean;
+  /** The chat's folder: decides the default approval mode and what is blocked. */
+  workspace: Workspace | null;
+  codexTransport?: string | null;
   /** Unfinished chains of the repo, for "Start after other chains finish". */
   ahead: Array<{ chain: JobChain; ticked: boolean }>;
   onClose: () => void;
   onCreated: (chain: JobChain) => void;
-}> = ({ jobs, source, localModels, alwaysPush, ahead, onClose, onCreated }) => {
+}> = ({ jobs, source, localModels, alwaysPush, workspace, codexTransport, ahead, onClose, onCreated }) => {
   const [waitForChains, setWaitForChains] = useState(false);
   const [pickedAhead, setPickedAhead] = useState<Record<string, boolean>>({});
   const startAfter = waitForChains
@@ -270,17 +286,24 @@ export const RunAsChainDialog: React.FC<{
   const [claudeModels, setClaudeModels] = useState<CliModelOption[]>([]);
   const [antigravityModels, setAntigravityModels] = useState<CliModelOption[]>([]);
   const [codexModels, setCodexModels] = useState<CliModelOption[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
   const availableModels = useMemo<AvailableChainModels>(
     () => ({ claudeModels, antigravityModels, codexModels, localModels }),
     [claudeModels, antigravityModels, codexModels, localModels]
   );
-  const [drafts, setDrafts] = useState<JobDraft[]>(() => jobDraftsFrom(jobs, source, { localModels }));
+  const [drafts, setDrafts] = useState<JobDraft[]>(() => jobDraftsFrom(jobs, source, { localModels }, workspace));
   const [title, setTitle] = useState(() => chainTitleFor(jobDraftsFrom(jobs, source, { localModels }), source.title));
   const [autoResume, setAutoResume] = useState(false);
   const [allowAgentFallback, setAllowAgentFallback] = useState(false);
   const [pickedFallbacks, setPickedFallbacks] = useState<ChainFallbackAgent[] | null>(null);
   const [allowParallel, setAllowParallel] = useState(() => hasParallelOpportunity(drafts));
   const [maxParallel, setMaxParallel] = useState(3);
+  const [allowSensitiveEdits, setAllowSensitiveEdits] = useState(false);
+  const [verifyEnabled, setVerifyEnabled] = useState(false);
+  const [verifyCommand, setVerifyCommand] = useState('');
+  const [maxVerifyRetries, setMaxVerifyRetries] = useState(2);
+  const [delivery, setDelivery] = useState(DEFAULT_DELIVERY);
+  const verifyEditedRef = useRef(false);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -312,6 +335,20 @@ export const RunAsChainDialog: React.FC<{
         )
       );
     });
+    void api
+      .getCheckCommand(source.workspaceId)
+      .then((res) => {
+        if (!cancelled && res.command && !verifyEditedRef.current) {
+          setVerifyCommand(res.command);
+        }
+      })
+      .catch(() => {});
+    void api
+      .listMcpServers()
+      .then((res) => {
+        if (!cancelled) setMcpServers(res.servers.map((s) => s.config));
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -321,6 +358,11 @@ export const RunAsChainDialog: React.FC<{
   const ticked = drafts.filter((d) => d.selected && d.prompt.trim()).length;
   const warnings = useMemo(() => orderWarnings(drafts, allowParallel), [drafts, allowParallel]);
   const askWarning = hasAskJobs(drafts);
+  const safetyWarnings = autonomyWarnings(drafts.filter((d) => d.selected), workspace, codexTransport);
+  const webBrowsingMcps = useMemo(
+    () => autoAllWebBrowsingMcpNames(drafts, mcpServers),
+    [drafts, mcpServers]
+  );
   const fallbackAgents = pickedFallbacks ?? defaultFallbackAgents(drafts[0]?.backend ?? source.backend);
 
   const patch = (key: string, change: Partial<JobDraft>) =>
@@ -381,8 +423,12 @@ export const RunAsChainDialog: React.FC<{
         allowAgentFallback,
         fallbackAgents: allowAgentFallback ? fallbackAgents : undefined,
         allowParallel,
+        allowSensitiveEdits,
         maxParallel: allowParallel ? maxParallel : undefined,
+        verifyCommand: verifyEnabled && verifyCommand.trim() ? verifyCommand.trim() : undefined,
+        maxVerifyRetries: verifyEnabled && verifyCommand.trim() ? maxVerifyRetries : undefined,
         startAfter: startAfter.length > 0 ? startAfter : undefined,
+        ...deliveryInput(delivery),
         jobs: jobInputsFrom(drafts),
       });
       onCreated(chain);
@@ -545,10 +591,19 @@ export const RunAsChainDialog: React.FC<{
           {askWarning && (
             <div className="chain-warning">
               <AlertTriangle size={13} /> A ticked job uses the <strong>Ask</strong> approval mode: the chain waits at
-              every approval until you answer it in that job's chat.
+              every approval until you answer it in that job's chat. Antigravity, and Codex with its approval cards
+              turned off, can&apos;t ask: their jobs are read-only instead.
             </div>
           )}
-          {warnings.map((w) => (
+          {webBrowsingMcps.length > 0 && (
+            <p className="field-help" role="note" style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '6px 0' }}>
+              <Globe size={12} style={{ flexShrink: 0 }} />
+              <span>
+                Note: unattended <strong>auto-all</strong> jobs can browse external pages via {webBrowsingMcps.join(', ')}.
+              </span>
+            </p>
+          )}
+          {[...safetyWarnings, ...warnings].map((w) => (
             <div key={w} className="chain-warning">
               <AlertTriangle size={13} /> {w}
             </div>
@@ -596,6 +651,48 @@ export const RunAsChainDialog: React.FC<{
             <input type="checkbox" checked={autoResume} onChange={(e) => setAutoResume(e.target.checked)} />
             Resume by itself when a usage limit resets
           </label>
+          <label className="chain-check" title={SENSITIVE_EDITS_HINT}>
+            <input type="checkbox" checked={allowSensitiveEdits} onChange={(e) => setAllowSensitiveEdits(e.target.checked)} />
+            {SENSITIVE_EDITS_LABEL}
+          </label>
+          <label className="chain-check">
+            <input
+              type="checkbox"
+              checked={verifyEnabled}
+              onChange={(e) => setVerifyEnabled(e.target.checked)}
+            />
+            Run verification command before advancing
+          </label>
+          {verifyEnabled && (
+            <div className="chain-verify-fields" style={{ marginLeft: 24, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="input-control"
+                style={{ flex: '1 1 220px', fontSize: 12 }}
+                aria-label="Verification command"
+                placeholder="e.g. pnpm typecheck && pnpm test"
+                value={verifyCommand}
+                onChange={(e) => {
+                  verifyEditedRef.current = true;
+                  setVerifyCommand(e.target.value);
+                }}
+              />
+              <select
+                className="select-control"
+                style={{ width: 'auto', fontSize: 12 }}
+                aria-label="Maximum verification retries"
+                value={maxVerifyRetries}
+                onChange={(e) => setMaxVerifyRetries(Number(e.target.value))}
+              >
+                {[0, 1, 2].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? 'no retries' : `up to ${n} retr${n === 1 ? 'y' : 'ies'}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <DeliveryFields value={delivery} onChange={setDelivery} />
           <label className="chain-check">
             <input
               type="checkbox"
@@ -641,6 +738,7 @@ export const JobChainPanel: React.FC<{
 }> = ({ chain, chains, sessions, localModels, alwaysPush, onClose, onOpenChat, onChanged }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const titles = useMemo(() => new Map(sessions.map((s) => [s.id, s.title])), [sessions]);
   const progress = chainProgress(chain);
   const finished = chain.status === 'done' || chain.status === 'cancelled';
@@ -654,6 +752,16 @@ export const JobChainPanel: React.FC<{
       setError(errorText(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const audit = async (fn: () => Promise<void>) => {
+    setError(null);
+    setCopied(false);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(err));
     }
   };
 
@@ -673,10 +781,19 @@ export const JobChainPanel: React.FC<{
         </div>
         <div className="modal-content scroll">
           {error && <div className="toast-banner error">{error}</div>}
+          <ChainPrStatus chain={chain} />
           {chain.status === 'paused' && (
             <div className="chain-warning">
-              <AlertTriangle size={13} /> Paused: {chain.pauseReason ? reasonLabel(chain.pauseReason) : 'paused'}
-              {chain.pauseMessage ? ` — ${chain.pauseMessage}` : ''}
+              <AlertTriangle size={13} />
+              <span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                Paused: {chain.pauseReason ? reasonLabel(chain.pauseReason) : 'paused'}
+                {chain.pauseMessage ? (
+                  <>
+                    {' — '}
+                    <LinkedText text={chain.pauseMessage} />
+                  </>
+                ) : null}
+              </span>
             </div>
           )}
           {chain.status === 'queued' && (
@@ -711,6 +828,11 @@ export const JobChainPanel: React.FC<{
               The usage limit resets at <strong>{formatTime(chain.resumeAt)}</strong>.
             </p>
           )}
+          {chain.verifyCommand && (
+            <p className="field-help">
+              Verify gate: <code>{chain.verifyCommand}</code> (up to {chain.maxVerifyRetries ?? 2} retr{(chain.maxVerifyRetries ?? 2) === 1 ? 'y' : 'ies'}).
+            </p>
+          )}
           {!finished && (
             <>
               {chain.allowParallel && !alwaysPush && <p className="field-help">{ONE_AT_A_TIME_HINT}</p>}
@@ -738,6 +860,15 @@ export const JobChainPanel: React.FC<{
                     ))}
                   </select>
                 )}
+              </label>
+              <label className="chain-check" title={SENSITIVE_EDITS_HINT}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(chain.allowSensitiveEdits)}
+                  disabled={busy}
+                  onChange={(e) => void run(() => api.updateJobChain(chain.id, { allowSensitiveEdits: e.target.checked }))}
+                />
+                {SENSITIVE_EDITS_LABEL}
               </label>
               <label className="chain-check">
                 <input
@@ -842,7 +973,29 @@ export const JobChainPanel: React.FC<{
             ))}
           </div>
         </div>
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            title="Download this chain's audit log as JSON with a SHA-256 manifest"
+            onClick={() => void audit(() => downloadAuditBundle({ chainId: chain.id }))}
+          >
+            <Download size={12} /> Export audit bundle
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ marginRight: 'auto' }}
+            title="Copy a Markdown audit summary for a pull request or CI"
+            onClick={() =>
+              void audit(async () => {
+                await copyAuditSummary({ chainId: chain.id });
+                setCopied(true);
+              })
+            }
+          >
+            <Copy size={12} /> {copied ? 'Summary copied' : 'Copy audit summary'}
+          </button>
           {!finished && (
             <button
               type="button"
@@ -949,6 +1102,7 @@ export const ChainNoteCard: React.FC<{
           {message.content}
         </ReactMarkdown>
       </div>
+      {chain && <ChainPrStatus chain={chain} />}
       {chain && movedOn && (
         <div className="chain-note-moved">
           The chain has changed since this snapshot. Now: {chainProgress(chain).title}.

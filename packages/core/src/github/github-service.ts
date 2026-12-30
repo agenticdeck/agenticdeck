@@ -1,8 +1,13 @@
+import { parseGitHubRemote, runGit } from '../git/git-service.js';
+import { readGhToken } from './gh-setup.js';
 import { RefreshTokenRejectedError, type GitHubRenewal, type RenewedGitHubToken } from './github-login.js';
+import { mapCheckRun, mapCommitStatus, summarizeChecks } from './pr-checks.js';
 import type {
   CreatePullRequestInput,
   GitHubDeviceCode,
   GitHubUser,
+  PrCheck,
+  PrChecksStatus,
   PullRequestComment,
   PullRequestInfo,
 } from '../types/index.js';
@@ -10,6 +15,8 @@ import type {
 export interface GitHubServiceOptions {
   oauthBaseUrl?: string;
   apiBaseUrl?: string;
+  /** Token used when a call gets none (default: gh's sign-in). */
+  fallbackToken?: () => Promise<string | null>;
 }
 
 export interface CreatedPullRequest {
@@ -32,11 +39,13 @@ export type DevicePollStatus =
 export class GitHubService {
   private readonly oauthBaseUrl: string;
   private readonly apiBaseUrl: string;
+  private readonly fallbackToken: () => Promise<string | null>;
   private readonly prListeners = new Set<(created: CreatedPullRequest) => void>();
 
   constructor(options: GitHubServiceOptions = {}) {
     this.oauthBaseUrl = (options.oauthBaseUrl ?? 'https://github.com').replace(/\/+$/, '');
     this.apiBaseUrl = (options.apiBaseUrl ?? 'https://api.github.com').replace(/\/+$/, '');
+    this.fallbackToken = options.fallbackToken ?? (() => readGhToken());
   }
 
   async startDeviceFlow(clientId: string, scope = 'repo read:org read:user workflow'): Promise<GitHubDeviceCode> {
@@ -345,6 +354,93 @@ export class GitHubService {
 
     combined.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return combined;
+  }
+
+  /** The open Pull Request from `head` (a branch of the same repo) into `base`, if any. */
+  async findOpenPullRequest(
+    token: string,
+    owner: string,
+    repo: string,
+    head: string,
+    base: string
+  ): Promise<PullRequestInfo | null> {
+    const query = `state=open&head=${encodeURIComponent(`${owner}:${head}`)}&base=${encodeURIComponent(base)}`;
+    const items = await this.getJson<Array<Record<string, unknown>>>(token, owner, repo, `pulls?${query}`);
+    return items[0] ? this.mapPullRequest(items[0]) : null;
+  }
+
+  async updatePullRequest(
+    token: string,
+    owner: string,
+    repo: string,
+    prNumber: number,
+    patch: { title?: string; body?: string }
+  ): Promise<PullRequestInfo> {
+    const res = await fetch(
+      `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
+      { method: 'PATCH', headers: this.apiHeaders(token), body: JSON.stringify(patch), signal: AbortSignal.timeout(30_000) }
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Failed to update pull request #${prNumber} (${res.status}): ${txt}`);
+    }
+    return this.mapPullRequest((await res.json()) as Record<string, unknown>);
+  }
+
+  /**
+   * CI state of a Pull Request (number) or of a branch or commit (string) of the repo in `repoDir`:
+   * check runs and legacy commit statuses together. `token`: omitted uses gh's sign-in; null means
+   * signed out.
+   */
+  async getPrChecksStatus(
+    repoDir: string,
+    prNumberOrBranch: number | string,
+    options: { token?: string | null } = {}
+  ): Promise<PrChecksStatus> {
+    const token = options.token === undefined ? await this.fallbackToken() : options.token;
+    if (!token) throw new Error('Not connected to GitHub.');
+    const { stdout } = await runGit(['remote', 'get-url', 'origin'], { cwd: repoDir });
+    const remote = parseGitHubRemote(stdout.trim());
+    if (!remote) throw new Error('No GitHub origin remote configured.');
+    const { owner, repo } = remote;
+
+    let ref = String(prNumberOrBranch);
+    if (typeof prNumberOrBranch === 'number') {
+      const pr = await this.getJson<{ head?: { sha?: string } }>(token, owner, repo, `pulls/${prNumberOrBranch}`);
+      if (!pr.head?.sha) throw new Error(`Pull request #${prNumberOrBranch} has no head commit.`);
+      ref = pr.head.sha;
+    }
+
+    const commit = `commits/${encodeURIComponent(ref)}`;
+    const checks: PrCheck[] = [];
+    // Both lists are paged; 5 pages is 500 entries each
+    for (let page = 1; page <= 5; page++) {
+      const data = await this.getJson<{ total_count?: number; check_runs?: Array<Record<string, unknown>> }>(
+        token, owner, repo, `${commit}/check-runs?per_page=100&page=${page}`
+      );
+      checks.push(...(data.check_runs ?? []).map(mapCheckRun));
+      if ((data.check_runs?.length ?? 0) < 100) break;
+    }
+    for (let page = 1; page <= 5; page++) {
+      const data = await this.getJson<{ statuses?: Array<Record<string, unknown>> }>(
+        token, owner, repo, `${commit}/status?per_page=100&page=${page}`
+      );
+      checks.push(...(data.statuses ?? []).map(mapCommitStatus));
+      if ((data.statuses?.length ?? 0) < 100) break;
+    }
+    return summarizeChecks(checks);
+  }
+
+  private async getJson<T>(token: string, owner: string, repo: string, rest: string): Promise<T> {
+    const res = await fetch(
+      `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${rest}`,
+      { headers: this.apiHeaders(token), signal: AbortSignal.timeout(30_000) }
+    );
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`GitHub request failed (${res.status}) for ${owner}/${repo}/${rest.split('?')[0]}: ${txt.slice(0, 300)}`);
+    }
+    return (await res.json()) as T;
   }
 
   private mapPullRequest(pr: Record<string, unknown>): PullRequestInfo {

@@ -98,6 +98,7 @@ async function setup(llmUrl: string, backend: 'lmstudio' | 'claude-code' = 'lmst
   const { workspace } = (await (
     await fetch(`${base}/api/workspaces`, { method: 'POST', headers: json, body: JSON.stringify({ path: work }) })
   ).json()) as { workspace: { id: string } };
+  daemon!.db.updateWorkspaceSecurity(workspace.id, { trusted: true, allowAutonomousAutoAll: true });
   const { session } = (await (
     await fetch(`${base}/api/sessions`, {
       method: 'POST',

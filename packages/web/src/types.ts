@@ -69,6 +69,45 @@ export interface TurnUsageRecord extends TurnUsage {
   createdAt: number;
 }
 
+/** Types of events recorded in the append-only local audit log. */
+export type AuditEventType =
+  | 'turn_start'
+  | 'tool_call'
+  | 'verify_gate'
+  | 'git_commit'
+  | 'chain_pause'
+  | 'chain_done'
+  | 'turn_end';
+
+/** One row in the append-only local audit log (`audit_events`). */
+export interface AuditEvent {
+  id: number;
+  ts: number;
+  workspaceId: string | null;
+  sessionId: string | null;
+  chainId: string | null;
+  turnId: string | null;
+  eventType: AuditEventType;
+  actor: string;
+  details: Record<string, unknown>;
+}
+
+/** Integrity manifest embedded in an exported JSON audit bundle. */
+export interface AuditBundleManifest {
+  version: number;
+  generatedAt: string;
+  sha256: string;
+  scope: { sessionId?: string; chainId?: string };
+  eventCount: number;
+}
+
+/** Exportable audit bundle containing integrity manifest, raw events, and PR-ready Markdown summary. */
+export interface AuditBundle {
+  manifest: AuditBundleManifest;
+  events: AuditEvent[];
+  summaryMarkdown: string;
+}
+
 /** A chat on the activity board: running now, or waiting for an approval. */
 export interface ActivityEntry {
   sessionId: string;
@@ -132,6 +171,15 @@ export interface CheckpointInfo {
   createdAt: number;
 }
 
+export interface WorkspaceSecuritySettings {
+  trusted: boolean;
+  allowAutonomousAutoAll: boolean;
+  baselineSafetyEnabled: boolean;
+  sandboxMode: SandboxMode;
+  sandboxAllowNetwork: boolean;
+  sandboxContainerImage: string | null;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -144,6 +192,12 @@ export interface Workspace {
   displayName?: string | null;
   /** Sidebar position, lowest on top. */
   sortOrder?: number;
+  trusted?: boolean;
+  allowAutonomousAutoAll?: boolean;
+  baselineSafetyEnabled?: boolean;
+  sandboxMode?: SandboxMode;
+  sandboxAllowNetwork?: boolean;
+  sandboxContainerImage?: string | null;
   createdAt: number;
   lastOpenedAt: number;
 }
@@ -247,6 +301,7 @@ export interface McpServerConfig {
   url?: string;
   headers?: Record<string, string>;
   enabled: boolean;
+  repoWorkspaceId?: string;
 }
 
 export interface McpToolInfo {
@@ -264,6 +319,12 @@ export interface McpServerStatus {
   connecting?: boolean;
   tools: McpToolInfo[];
   error?: string;
+  /** Deterministic SHA-256 hash of the connected server's normalized `tools/list`. */
+  schemaHash?: string;
+  /** Last user-accepted (or first-connect) schema hash for this server. */
+  acceptedSchemaHash?: string;
+  /** True when the server reconnected with tool definitions differing from `acceptedSchemaHash`. */
+  schemaChanged?: boolean;
 }
 
 export type CliAuthProvider = 'claude-code' | 'antigravity' | 'codex';
@@ -383,6 +444,32 @@ export interface PermissionRule {
   createdAt: number;
 }
 
+export type EnvHygieneProfile = 'shell' | 'claude' | 'codex' | 'antigravity' | 'generic';
+
+export interface EnvHygieneOptions {
+  enabled?: boolean;
+  profile?: EnvHygieneProfile;
+  allowlist?: string[];
+  extraStrip?: string[];
+}
+
+export type SandboxMode = 'off' | 'bwrap' | 'container';
+
+export type ContainerRuntime = 'docker' | 'podman';
+
+export interface SandboxConfig {
+  mode: SandboxMode;
+  allowNetwork?: boolean;
+  containerImage?: string;
+  extraReadOnlyPaths?: string[];
+  containerRuntime?: ContainerRuntime;
+}
+
+export interface SandboxAvailability {
+  bwrap: { available: boolean; path?: string; reason?: string };
+  container: { available: boolean; runtime?: ContainerRuntime; path?: string; reason?: string };
+}
+
 export interface ApprovalDecision {
   approved: boolean;
   feedback?: string;
@@ -424,6 +511,16 @@ export interface TurnFailureDetails {
   signal?: string;
   /** The end of what the agent printed to stderr. */
   stderr?: string;
+}
+
+/** A Codex turn that ran with `codex exec`: no approval cards, no permission rules, only Codex's sandbox. */
+export interface CodexExecTurn {
+  turnId: string;
+  readOnly: boolean;
+  /** `unsupported`: the installed Codex has no usable app-server. `schedule`: a scheduled run. */
+  reason: 'unsupported' | 'schedule';
+  /** What the app-server said. */
+  detail?: string;
 }
 
 /** A failed turn as stored by the daemon, shown under its prompt. */
@@ -539,6 +636,7 @@ export type AgentEvent =
   | { type: 'compaction'; sessionId: string; turnId: string; summary: string; droppedCount: number }
   | { type: 'turn_complete'; sessionId: string; turnId: string; status: 'completed' | 'aborted' | 'max_steps' }
   | { type: 'turn_error'; sessionId: string; turnId: string; error: string; details?: TurnFailureDetails }
+  | { type: 'codex_exec_turn'; sessionId: string; turnId: string; execTurn: CodexExecTurn }
   /** A chat started or stopped running. Sent after the daemon updates its run list, to every client (drives the sidebar spinner & notifications). */
   | {
       type: 'session_status';
@@ -590,6 +688,8 @@ export type AgentEvent =
   | { type: 'turn_live_state'; sessionId: string; turnId: string; live: TurnLiveState };
 
 export interface AppSettings {
+  /** `exec` runs Codex chats with `codex exec` (no approval cards, no permission rules); `auto` prefers `codex app-server`. */
+  codexTransport?: 'auto' | 'exec';
   lmStudioUrl: string;
   apiKey: string;
   defaultModelId: string;
@@ -614,7 +714,11 @@ export interface AppSettings {
   nativeModelSpeculation: Record<string, SpeculationMode>;
   nativeGpuLayers: number;
   nativeFlashAttention: 'auto' | 'on' | 'off';
+  kvCacheQuant?: 'auto' | 'f16' | 'q8_0';
   nativeMoeOffload: 'auto' | 'on' | 'off';
+  /** Small second model for commit messages, side questions and read-only subagents */
+  nativeHelperEnabled?: boolean;
+  nativeHelperModelId?: string | null;
   nativeUseMmproj: boolean;
   nativeExtraArgs: string;
   /** Token budget of the repo map given to local models (0 = off). */
@@ -630,6 +734,8 @@ export interface AppSettings {
   cliUpdateChecks: boolean;
   /** Check GitHub releases for new AgenticDeck desktop versions automatically. */
   appUpdateChecks: boolean;
+  /** Automatically extract durable repo notes into `.localcode/memory.md` before local-model compaction. */
+  memoryAutoCapture?: boolean;
 }
 
 // ---- Desktop app self-update (duplicated in core/src/types/index.ts and web/src/types.ts) ----
@@ -735,6 +841,42 @@ export interface CliInstallState {
   canInstallHere?: boolean;
 }
 
+/** Apache-2.0 `rtk-oss` binary and Cloud CLI hook status (mirrors core `rtk-setup`). */
+export type RtkHookProvider = 'claude' | 'codex' | 'antigravity';
+
+export interface RtkHookStatus {
+  supported: boolean;
+  enabled: boolean;
+  detail: string;
+}
+
+export interface RtkStatus {
+  installed: boolean;
+  source: 'managed' | 'path' | null;
+  binaryPath: string | null;
+  version: string | null;
+  license: 'Apache-2.0';
+  hooks: Record<RtkHookProvider, RtkHookStatus>;
+  /** False for the phone remote, which may view status but not install or modify hooks. */
+  canInstallHere?: boolean;
+}
+
+export interface RtkInstallResult {
+  binaryPath: string;
+  version: string;
+  assetName: string;
+}
+
+export interface RtkInstallResponse {
+  install: RtkInstallResult;
+  status: RtkStatus;
+}
+
+export interface RtkHookResponse {
+  hook: RtkHookStatus;
+  status: RtkStatus;
+}
+
 /** Reusable prompt from `.localcode/prompts` or `.claude/commands` (mirrors core `SavedPrompt`). */
 /** A skill or custom command the chat's CLI agent runs itself (core `AgentCommand`). */
 export interface AgentCommand {
@@ -811,7 +953,57 @@ export interface NativeStatus {
   modelDirs: string[];
 }
 
+export interface NativeHelperStatus {
+  enabled: boolean;
+  modelId: string | null;
+  state: 'idle' | 'loading' | 'loaded';
+  busy: boolean;
+  memoryBytes: number;
+  /** Why it could not be used right now */
+  reason: string | null;
+  /** Neither the main model nor embedding models; smallest first */
+  candidates: Array<{ id: string; name: string; sizeBytes: number }>;
+}
+
 export type ModelFit = 'gpu' | 'moe-ram' | 'dense-ram' | 'disk';
+
+export interface StarterModelEntry {
+  id: string;
+  label: string;
+  repo: string;
+  filename: string;
+  approxBytes: number;
+  minVramOrRamBytes: number;
+  summary: string;
+  moe?: boolean;
+}
+
+export interface StarterModelRecommendation {
+  model: StarterModelEntry;
+  fit: ModelFit;
+  reason: string;
+}
+
+export interface OnboardingStatus {
+  native: {
+    engines: NativeInstalledEngine[];
+    memory: { gpuBytes?: number; totalBytes: number };
+    gpu: NativeStatus['gpu'];
+    recommendedVariant: NativeEngineVariant;
+    selectedVariant: NativeEngineVariant;
+    localModelCount: number;
+    server: NativeServerState;
+    jobs: NativeJob[];
+  };
+  recommendation: StarterModelRecommendation;
+  providers: {
+    claude: ClaudeCliStatus;
+    antigravity: AntigravityCliStatus;
+    codex: CodexCliStatus;
+  };
+  workspaceCount: number;
+  sessionCount: number;
+}
 
 export type SpeculationMode = 'off' | 'ngram' | 'mtp';
 
@@ -1188,6 +1380,9 @@ export type ChainPauseReason =
   | 'step_limit'
   | 'push_conflict'
   | 'merge_conflict'
+  | 'verify_failed'
+  | 'sensitive_changes'
+  | 'ci_failed'
   | 'usage_limit'
   | 'missing_marker'
   | 'user';
@@ -1223,6 +1418,10 @@ export interface ChainJob extends ChainJobSettings {
   mergeConflict?: ChainMergeConflict | null;
   /** Automatic conflict-resolution turns used since the last Resume. */
   mergeAttempts?: number;
+  /** Automatic verification-gate retry turns used since the last Resume. */
+  verifyAttempts?: number;
+  /** Sensitive files modified by this job when paused with `sensitive_changes`. */
+  sensitiveFiles?: string[];
 }
 
 export interface ChainMergeConflict {
@@ -1254,6 +1453,21 @@ export interface JobChain {
   allowParallel?: boolean;
   /** Maximum concurrent jobs when `allowParallel` is true. */
   maxParallel?: number;
+  /** Optional shell command run in the job's working directory before merging/advancing. */
+  verifyCommand?: string | null;
+  /** Max retry turns after a failed verification command (0..2). */
+  maxVerifyRetries?: number;
+  /** Allow edits to sensitive files (workflows, hooks, package.json scripts) without pausing. */
+  allowSensitiveEdits?: boolean;
+  /** `pr`: once every job is done, the work goes into a Pull Request. */
+  deliveryMode?: 'branch' | 'pr';
+  prBaseBranch?: string;
+  prDraft?: boolean;
+  /** The chain is `done` only once the Pull Request's CI checks pass. */
+  waitForCiChecks?: boolean;
+  prUrl?: string;
+  prNumber?: number;
+  ciStatus?: 'pending' | 'passed' | 'failed';
   pauseRequested: boolean;
   /** The next job waits until another chat stops working in the folder. */
   waitingForChat?: boolean;
@@ -1357,6 +1571,121 @@ export interface HooksStatus {
   trusted: boolean;
   hooks: Array<{ event: 'PreToolUse' | 'PostToolUse' | 'Stop'; matcher: string; command: string }>;
   error: string | null;
+}
+
+/** `.localcode/worktree.json` status and whether this version of it is trusted. */
+export interface WorktreeSetupTrustStatus {
+  exists: boolean;
+  commands: string[];
+  timeoutSeconds: number;
+  hash: string | null;
+  trusted: boolean;
+  error: string | null;
+}
+
+export interface WorktreeSetupRunResult {
+  ran: boolean;
+  ok: boolean;
+  skippedReason?: 'missing' | 'invalid' | 'no_commands' | 'untrusted' | 'aborted';
+  output?: string;
+  error?: string;
+}
+
+/** Per-workspace `.localcode/memory.md` state (Phase 14c). */
+export interface ProjectMemoryStatus {
+  content: string;
+  chars: number;
+  lines: number;
+  truncated: boolean;
+  exists: boolean;
+  maxChars: number;
+  maxLines: number;
+}
+
+/** Curated MIT-licensed starter skill from `obra/superpowers` (Phase 14d). */
+export interface StarterSkillStatus {
+  id: string;
+  name: string;
+  description: string;
+  sourceRepo: string;
+  license: 'MIT';
+  sourceUrl: string;
+  skillPath: string;
+  installed: boolean;
+}
+
+export interface InstallStarterSkillResponse {
+  ok: boolean;
+  skill?: Omit<StarterSkillStatus, 'installed'>;
+  skillFile?: string;
+  licenseFile?: string;
+  error?: string;
+  skills: StarterSkillStatus[];
+}
+
+export type Context7McpSetupResponse = BlenderMcpSetupResponse;
+
+/** Opt-in Phone Remote push notifications (Phase 14b). */
+export interface PushNotificationsConfig {
+  enabled: boolean;
+  ntfyUrl: string;
+  ntfyToken?: string;
+  webPushEnabled: boolean;
+  onApproval: boolean;
+  onChainPause: boolean;
+  onTurnError: boolean;
+}
+
+export interface PushDispatchResult {
+  channel: 'ntfy' | 'web_push';
+  ok: boolean;
+  status?: number;
+  error?: string;
+  expired?: boolean;
+  endpoint?: string;
+  subscriptionId?: string;
+}
+
+export interface PushConfigResponse {
+  config: PushNotificationsConfig;
+  subscriptionCount: number;
+  vapidPublicKey: string;
+}
+
+export interface PushTestResponse {
+  ok: boolean;
+  results: PushDispatchResult[];
+}
+
+export interface VapidPublicKeyResponse {
+  publicKey: string;
+  enabled: boolean;
+}
+
+export interface WebPushSubscriptionInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  userAgent?: string;
+}
+
+export interface WebPushSubscriptionRecord {
+  id: string;
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  userAgent?: string;
+  createdAt: number;
+}
+
+export interface WebPushSubscribeResponse {
+  ok: boolean;
+  subscription: WebPushSubscriptionRecord;
+  subscriptionCount: number;
+}
+
+export interface WebPushUnsubscribeResponse {
+  ok: boolean;
+  removed: boolean;
+  subscriptionCount: number;
 }
 
 // ---- Code review (mirrors core `review/code-review.ts` and the daemon's review service) ----

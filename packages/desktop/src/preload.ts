@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('localCodeDesktop', {
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
   showItemInFolder: (filePath: string): Promise<boolean> =>
     ipcRenderer.invoke('shell:showItemInFolder', filePath),
+  getLocalAuthToken: (): Promise<string | null> => ipcRenderer.invoke('auth:localToken'),
   getAppInfo: (): Promise<{
     executablePath: string;
     version: string;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getLocalCodeHome } from './paths.js';
 
 /**
  * Desktop GUI launchers (like Dolphin on Steam Deck Desktop Mode or Windows
@@ -19,10 +20,12 @@ export function getAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Proce
   const parts = currentPath.split(sep).filter(Boolean);
 
   const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const managedRtkDir = path.join(getLocalCodeHome(), 'tools', 'rtk');
 
   const extraDirs =
     process.platform === 'win32'
       ? [
+          managedRtkDir,
           path.join(home, '.local', 'bin'),
           path.join(localAppData, 'agy', 'bin'),
           path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'),
@@ -32,6 +35,7 @@ export function getAugmentedEnv(extraEnv?: Record<string, string>): NodeJS.Proce
           path.join(localAppData, 'Programs', 'Python', 'Scripts'),
         ]
       : [
+          managedRtkDir,
           path.join(home, '.local', 'bin'),
           path.join(home, '.cargo', 'bin'),
           path.join(home, '.npm-global', 'bin'),

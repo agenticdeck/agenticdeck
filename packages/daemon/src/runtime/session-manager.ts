@@ -1,31 +1,43 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import type { PrChecksStatus } from '@local-code/core';
 import {
   askCliSideQuestion,
   CheckpointManager,
+  cleanupAllScopes,
+  cleanupScopesForPath,
   compactHistory,
   CliAuthManager,
   CredentialStore,
   detectAntigravityCli,
+  detectAvailableSandboxes,
   detectClaudeCli,
+  SandboxUnavailableError,
+  type EnvHygieneOptions,
+  type SandboxAvailability,
+  type SandboxConfig,
   getLocalCodeHome,
   GitHubService,
   GitService,
   LMStudioClient,
+  lspSymbolTools,
   McpManager,
   ProcessManager,
+  readProjectMemory,
   runAgentTurn,
+  runWorktreeSetup,
+  type WorktreeSetupRunResult,
   searchCodeTool,
   LspManager,
   runAntigravityTurn,
-  runCodexTurn,
   codexEffort,
   detectCodexCli,
   getAntigravityUsage,
   getCodexUsage,
   peekAntigravityUsage,
   resolveSystemPrompt,
+  estimateMessagesTokens,
   sideQuestionPrompt,
   sanitizeTurnFailure,
   TurnFailedError,
@@ -37,10 +49,12 @@ import {
   type AgentEvent,
   type TurnLiveState,
   type ToolCall,
+  type LLMMessage,
   type SubagentRun,
   type ApprovalDecision,
   type ActivityEntry,
   type ApprovalRequest,
+  type CodexExecTurn,
   type MessageAttachment,
   type MessageImage,
   type StoredMessage,
@@ -79,7 +93,9 @@ import {
 } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
 import { CodeSearchService } from './code-search-service.js';
+import { NativeHelperService } from './native-helper-service.js';
 import { NativeModelService } from './native-service.js';
+import { SmallJobModels } from './small-job-model.js';
 import { VoiceService } from './voice-service.js';
 import { DraftStore } from './draft-store.js';
 import { TurnQueue, mergeQueuedBatch, queuedBatch, type QueuedTurn } from './turn-queue.js';
@@ -87,9 +103,19 @@ import { repoWorkspaceIds } from './repo-group.js';
 import { RunSampleRecorder, type UsageSnapshot } from './run-samples.js';
 import { buildForecast, type ForecastRun } from './forecast.js';
 import { CHAIN_WORKTREE_PREFIX, JobChainRunner, type TurnSettled } from './job-chains.js';
+import {
+  ChainDeliveryError,
+  pushChainBranch,
+  upsertChainPr,
+  type ChainPrInput,
+  type ChainPrResult,
+} from './job-chain-delivery.js';
 import { branchAlreadyMerged, mergeWorktreeBranch, type JobMergeResult } from './job-worktree-merge.js';
 import { ScheduleRunner } from './schedules.js';
+import { runCodexChatTurn } from './codex-turn.js';
+import { PendingApprovals } from './pending-approvals.js';
 import { TerminalHandoffError, TerminalHandoffs } from './terminal-handoff.js';
+import { AuditRecorder } from './audit-recorder.js';
 import { CodeReviewService } from './code-review-service.js';
 import { ChatSyncService } from './chat-sync.js';
 import { buildWorkspaceState } from './git-state.js';
@@ -120,6 +146,8 @@ function isLikelyTextFile(name: string, mimeType: string, buf: Buffer): boolean 
 }
 
 const CLI_HISTORY_MAX_CHARS = 24_000;
+/** Longest `/btw` answer of a local model. */
+const SIDE_ANSWER_TOKENS = 1500;
 
 export const BACKEND_LABELS: Record<SessionBackend, string> = {
   lmstudio: 'Local model',
@@ -230,11 +258,6 @@ interface LiveRunState {
 /** Longest a chat turn waits for the built-in engine to load its model (the engine itself gives up after 15 min). */
 const MODEL_LOAD_TIMEOUT_MS = 16 * 60_000;
 
-interface PendingApproval {
-  request: ApprovalRequest;
-  resolve: (decision: ApprovalDecision) => void;
-}
-
 /** A chat turn in progress, whatever agent runs it. */
 export interface RunningTurn {
   sessionId: string;
@@ -246,13 +269,22 @@ export interface RunningTurn {
 
 export type EventListener = (event: AgentEvent) => void;
 
+export class WorkspaceTrustError extends Error {
+  readonly status = 403 as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceTrustError';
+  }
+}
+
 export class SessionManager {
   private readonly activeRuns = new Map<string, ActiveRun>();
   /** How long a turn waits for a model load before it fails with turn_error (tests lower it). */
   modelLoadTimeoutMs = MODEL_LOAD_TIMEOUT_MS;
   /** How long a stopped turn waits for its agent to wind down before it ends without it (tests lower it). */
   abortGraceMs = 15_000;
-  private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly pendingApprovals = new PendingApprovals();
   private readonly listeners = new Set<EventListener>();
   /** Approvals each running chat is waiting on (approvalId → tool name), from the approval events. */
   private readonly waitingApprovals = new Map<string, Map<string, string>>();
@@ -264,7 +296,7 @@ export class SessionManager {
   /** Language servers for the local loop's code diagnostics. */
   readonly lsp = new LspManager();
   readonly codeSearch: CodeSearchService;
-  readonly mcp = new McpManager();
+  readonly mcp: McpManager;
   readonly cliAuth = new CliAuthManager();
   /** Update checks for the agent CLIs (started by the daemon). */
   readonly cliUpdates = new CliUpdateService({
@@ -279,6 +311,10 @@ export class SessionManager {
   readonly github: GitHubService;
   readonly credentials: CredentialStore;
   readonly native: NativeModelService;
+  /** Optional small model next to the main one */
+  readonly helper: NativeHelperService;
+  /** Picks the helper or the main model for small jobs */
+  readonly smallJobs: SmallJobModels;
   readonly voice: VoiceService;
   /** Composer drafts shared by every window and paired phone */
   readonly drafts: DraftStore;
@@ -297,7 +333,11 @@ export class SessionManager {
   readonly reviews: CodeReviewService;
   /** Chat sync between computers through the repo's localcode-chats branch */
   readonly chatSync: ChatSyncService;
+  /** Detects available OS sandbox runtimes (bwrap, docker/podman). Replaceable in tests. */
+  detectSandboxes: () => Promise<SandboxAvailability> = () => detectAvailableSandboxes();
   private readonly settleListeners = new Set<(s: TurnSettled) => void>();
+
+  private readonly audit: AuditRecorder;
 
   constructor(
     private readonly db: LocalCodeDatabase,
@@ -310,12 +350,15 @@ export class SessionManager {
     this.github = options?.github ?? new GitHubService();
     this.credentials = options?.credentials ?? new CredentialStore();
     this.native = new NativeModelService(this.db);
+    this.helper = new NativeHelperService(this.db, this.native);
+    this.smallJobs = new SmallJobModels(this.db, this.helper, this);
     this.voice = new VoiceService(this.db, this.native);
     this.codeSearch = new CodeSearchService(this.db, this.native);
     this.drafts = new DraftStore(this.db);
     this.queue = new TurnQueue(this.db);
     this.runSamples = new RunSampleRecorder(this.db, (backend) => this.readPlanUsage(backend));
     this.chains = new JobChainRunner(this.db, this);
+    this.audit = new AuditRecorder(this.db, (sessionId) => this.chains.chainIdForSession(sessionId));
     // A finished chain frees queued messages; a sent or cancelled message frees queued chains
     this.chains.subscribe(() => this.scheduleQueueDrain());
     this.queue.subscribe(() => this.chains.schedule());
@@ -333,6 +376,13 @@ export class SessionManager {
       if (this.queue.list().length > 0) this.scheduleQueueDrain();
     });
     this.chatSync = new ChatSyncService(this.db, this);
+    this.mcp = new McpManager({
+      schemaHashStore: {
+        get: (id) => this.db.getMcpSchemaHash(id),
+        set: (id, hash) => this.db.setMcpSchemaHash(id, hash),
+        delete: (id) => this.db.deleteMcpSchemaHash(id),
+      },
+    });
     this.mcp.loadConfigs(this.db.getSettings().mcpServers ?? []);
   }
 
@@ -464,6 +514,7 @@ export class SessionManager {
   /** Chat sync deleted a chat here (deleted on another computer): same cleanup as deleting it by hand. */
   async onSyncDeletedChat(session: Session): Promise<void> {
     if (session.worktreePath) {
+      await cleanupScopesForPath(session.worktreePath).catch(() => {});
       for (const proc of this.processes.list(session.worktreePath)) this.processes.stop(proc.id);
       this.lsp.stopWorkspace(session.worktreePath);
       await this.codeSearch.drop(session.worktreePath);
@@ -472,6 +523,40 @@ export class SessionManager {
     }
     this.drafts.remove(session.id);
     this.queue.removeSession(session.id);
+  }
+
+  /** Runs trusted `.localcode/worktree.json` setup commands in a newly created worktree. */
+  async runWorktreeSetupForWorkspace(
+    workspaceId: string,
+    repoRoot: string,
+    worktreePath: string
+  ): Promise<WorktreeSetupRunResult> {
+    const trustedHash = this.db.getWorktreeSetupTrustHash(workspaceId);
+    return runWorktreeSetup({ repoRoot, worktreePath, trustedHash });
+  }
+
+  /** `ChainHost.openChainPullRequest`: pushes the chain's commits and creates or updates its PR. */
+  async openChainPullRequest(workspaceId: string, input: ChainPrInput): Promise<ChainPrResult> {
+    const workspace = this.db.getWorkspace(workspaceId);
+    if (!workspace) throw new ChainDeliveryError('Workspace not found.');
+    const token = await this.credentials.getGitHubToken().catch(() => null);
+    if (!token) throw new ChainDeliveryError('Not connected to GitHub. Sign in under Settings, then Resume.');
+    const remote = await this.git.getRemoteRepo(workspace.path);
+    if (!remote) throw new ChainDeliveryError('No GitHub origin remote configured.');
+    // Only the push needs the folder: a slow API call must not hold up the next turn
+    const pushed = await this.withGitLock(workspace.path, () =>
+      pushChainBranch(this.git, workspace.path, { chainId: input.chainId, base: input.base, token })
+    );
+    const pr = await upsertChainPr(this.github, token, remote, pushed, input);
+    return { ...pr, headSha: pushed.headSha };
+  }
+
+  /** `ChainHost.getPrChecksStatus`. */
+  async getPrChecksStatus(workspaceId: string, ref: string): Promise<PrChecksStatus> {
+    const workspace = this.db.getWorkspace(workspaceId);
+    if (!workspace) throw new ChainDeliveryError('Workspace not found.');
+    const token = await this.credentials.getGitHubToken().catch(() => null);
+    return this.github.getPrChecksStatus(workspace.path, ref, { token });
   }
 
   /** Creates an isolated git worktree for a parallel job chain task. Returns null when not a git repo with commits. */
@@ -488,7 +573,12 @@ export class SessionManager {
       .catch(() => false);
     if (!hasHead) return null;
     const wtDir = path.join(getLocalCodeHome(), 'worktrees', workspace.id, sessionId);
-    return this.withGitLock(workspace.path, () => this.git.createWorktree(workspace.path, branchName, wtDir));
+    const created = await this.withGitLock(workspace.path, () => this.git.createWorktree(workspace.path, branchName, wtDir));
+    const setup = await this.runWorktreeSetupForWorkspace(workspace.id, workspace.path, created.path);
+    if (setup.ran && !setup.ok) {
+      console.warn(`[worktree-setup] Setup failed in ${created.path}: ${setup.error ?? 'unknown error'}`);
+    }
+    return created;
   }
 
   /** Merges a finished parallel job's worktree branch into the main checkout and removes the worktree. */
@@ -503,6 +593,7 @@ export class SessionManager {
     if (!workspace) return { ok: false, conflict: false, message: 'Workspace not found.' };
 
     const cleanupWorktree = async () => {
+      await cleanupScopesForPath(worktreePath).catch(() => {});
       for (const proc of this.processes.list(worktreePath)) this.processes.stop(proc.id);
       this.lsp.stopWorkspace(worktreePath);
       await this.codeSearch.drop(worktreePath).catch(() => {});
@@ -511,6 +602,9 @@ export class SessionManager {
     };
 
     return this.withGitLock(workspace.path, async () => {
+      const headBefore = await runGit(['rev-parse', 'HEAD'], { cwd: workspace.path })
+        .then((r) => r.stdout.trim())
+        .catch(() => '');
       const merged = await mergeWorktreeBranch(this.git, workspace.path, worktreePath, branchName, jobTitle, options.conflictFiles ?? []);
       if (!merged.ok) return merged;
       if (!merged.merged) {
@@ -521,6 +615,11 @@ export class SessionManager {
       let commitSha = await runGit(['rev-parse', 'HEAD'], { cwd: workspace.path })
         .then((r) => r.stdout.trim() || null)
         .catch(() => null);
+      const changedFiles = headBefore && commitSha
+        ? await runGit(['diff', '--name-only', headBefore, commitSha], { cwd: workspace.path })
+            .then((r) => r.stdout.split('\n').filter(Boolean))
+            .catch(() => [])
+        : [];
       await cleanupWorktree();
 
       if (workspace.autoPush && workspace.workBranch) {
@@ -539,12 +638,13 @@ export class SessionManager {
             message: res.message,
             worktreeRemoved: true,
             commitSha,
+            changedFiles,
           };
         }
         commitSha = res.commitSha ?? commitSha;
       }
 
-      return { ok: true as const, commitSha };
+      return { ok: true as const, commitSha, changedFiles };
     });
   }
 
@@ -557,6 +657,7 @@ export class SessionManager {
 
   /** Removes a parallel job's worktree and temporary branch without merging. */
   async removeJobWorktree(workspaceId: string, worktreePath: string, branchName?: string | null): Promise<void> {
+    await cleanupScopesForPath(worktreePath).catch(() => {});
     for (const proc of this.processes.list(worktreePath)) this.processes.stop(proc.id);
     this.lsp.stopWorkspace(worktreePath);
     await this.codeSearch.drop(worktreePath).catch(() => {});
@@ -680,7 +781,9 @@ export class SessionManager {
         }
       });
       if (result.status !== 'nothing') {
-        report({ type: 'git_sync', sessionId, turnId, phase: 'push', ...result });
+        const sync = { type: 'git_sync' as const, sessionId, turnId, phase: 'push' as const, ...result };
+        await this.audit.gitCommit(cwd, sync);
+        report(sync);
       }
     } catch (err) {
       report({
@@ -982,6 +1085,7 @@ export class SessionManager {
     }));
     if (result.status === 'nothing') return { gitSync: null };
     const event = { type: 'git_sync' as const, sessionId: session.id, turnId: checkpoint.turnId, phase: 'push' as const, ...result };
+    await this.audit.gitCommit(cwd, event);
     this.emit(event);
     return { gitSync: event };
   }
@@ -1049,9 +1153,7 @@ export class SessionManager {
         }
       } finally {
         this.endRun(sessionId, turnId);
-        for (const [id, pending] of this.pendingApprovals) {
-          if (pending.request.sessionId === sessionId) this.pendingApprovals.delete(id);
-        }
+        this.pendingApprovals.clear(sessionId);
         if (run.skipSync) {
           this.endTracking(turnId);
           this.unfinishedTurns.delete(turnId);
@@ -1227,6 +1329,7 @@ export class SessionManager {
     const event =
       incoming.type === 'turn_complete' || incoming.type === 'turn_error' ? this.closeTurn(incoming) : incoming;
     if (!event) return;
+    this.audit.observe(event);
     this.trackLive(event);
     if (this.activeRuns.has(event.sessionId)) {
       if (event.type === 'turn_complete') {
@@ -1359,6 +1462,7 @@ export class SessionManager {
     while ((this.activeRuns.size > 0 || this.syncsRunning > 0) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
     }
+    await cleanupAllScopes({ graceMs: 1000 }).catch(() => {});
     // A slow usage reading must not hold up shutting down
     await Promise.race([this.runSamples.idle(), new Promise((r) => setTimeout(r, 2000).unref())]);
     this.lsp.dispose();
@@ -1366,9 +1470,7 @@ export class SessionManager {
   }
 
   getPendingApprovals(sessionId: string): ApprovalRequest[] {
-    return Array.from(this.pendingApprovals.values())
-      .filter((p) => p.request.sessionId === sessionId)
-      .map((p) => p.request);
+    return this.pendingApprovals.forSession(sessionId);
   }
 
   async createLLMClient(): Promise<LMStudioClient> {
@@ -1633,19 +1735,76 @@ export class SessionManager {
     if (this.db.setPlanFirst(sessionId, planFirst)) this.emitPlanFirst(sessionId);
   }
 
-  /** Turns Plan first off and starts a normal turn that implements the proposed plan. */
-  async approvePlan(sessionId: string, modelId?: string): Promise<{ turnId: string; userMessage: StoredMessage }> {
+  /** Turns Plan first off and starts a normal turn that implements the proposed plan, optionally handing over to another agent/model/effort. */
+  async approvePlan(
+    sessionId: string,
+    modelIdOrOptions?: string | { backend?: SessionBackend; modelId?: string | null; effort?: ThinkingMode }
+  ): Promise<{ turnId: string; userMessage: StoredMessage; session: Session }> {
     const session = this.db.getSession(sessionId);
     if (!session) throw new PlanApprovalError('Session not found.', 404);
     if (this.activeRuns.has(sessionId)) throw new PlanApprovalError('Wait for the reply to finish, then approve the plan.', 409);
     if (!session.planFirst || !session.planProposed) {
       throw new PlanApprovalError('There is no plan to approve in this chat yet.', 409);
     }
+
+    const opts =
+      typeof modelIdOrOptions === 'string' || modelIdOrOptions === undefined
+        ? { modelId: modelIdOrOptions }
+        : modelIdOrOptions;
+    const validBackends: SessionBackend[] = ['lmstudio', 'claude-code', 'antigravity', 'codex'];
+    const validEfforts: ThinkingMode[] = ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max'];
+    if (opts.backend !== undefined && !validBackends.includes(opts.backend)) {
+      throw new PlanApprovalError(`Unsupported backend: ${String(opts.backend)}`, 400);
+    }
+    if (opts.effort !== undefined && !validEfforts.includes(opts.effort)) {
+      throw new PlanApprovalError(`Unsupported effort: ${String(opts.effort)}`, 400);
+    }
+
+    const targetBackend = opts.backend ?? session.backend;
+    const patch: Partial<{
+      backend: SessionBackend;
+      modelId: string | null;
+      claudeModel: string | null;
+      antigravityModel: string | null;
+      codexModel: string | null;
+      thinkingMode: ThinkingMode;
+    }> = {};
+    if (opts.backend !== undefined && opts.backend !== session.backend) {
+      patch.backend = opts.backend;
+    }
+    if (opts.modelId !== undefined) {
+      const normalized = opts.modelId || null;
+      if (targetBackend === 'lmstudio' && normalized !== session.modelId) patch.modelId = normalized;
+      else if (targetBackend === 'claude-code' && normalized !== (session.claudeModel ?? null)) patch.claudeModel = normalized;
+      else if (targetBackend === 'antigravity' && normalized !== (session.antigravityModel ?? null)) patch.antigravityModel = normalized;
+      else if (targetBackend === 'codex' && normalized !== (session.codexModel ?? null)) patch.codexModel = normalized;
+    }
+    if (opts.effort !== undefined && opts.effort !== (session.thinkingMode ?? 'default')) {
+      patch.thinkingMode = opts.effort;
+    }
+
+    const hasPatch = Object.keys(patch).length > 0;
+    const prevSnapshot = hasPatch
+      ? {
+          backend: session.backend,
+          modelId: session.modelId,
+          claudeModel: session.claudeModel ?? null,
+          antigravityModel: session.antigravityModel ?? null,
+          codexModel: session.codexModel ?? null,
+          thinkingMode: session.thinkingMode ?? 'default',
+        }
+      : null;
+
+    if (hasPatch) this.db.updateSession(sessionId, patch);
     this.setPlanFirst(sessionId, false);
+    const localOverrideModelId =
+      targetBackend === 'lmstudio' && opts.modelId ? opts.modelId : undefined;
     try {
-      return await this.startTurn(sessionId, APPROVE_PLAN_PROMPT, modelId);
+      const result = await this.startTurn(sessionId, APPROVE_PLAN_PROMPT, localOverrideModelId);
+      return { ...result, session: this.db.getSession(sessionId)! };
     } catch (err) {
-      // Nothing started: the plan is still waiting for approval
+      // Nothing started: restore the previous agent/model/effort and keep the plan waiting for approval
+      if (prevSnapshot) this.db.updateSession(sessionId, prevSnapshot);
       if (this.db.setPlanFirst(sessionId, true, true)) this.emitPlanFirst(sessionId);
       throw err;
     }
@@ -1771,6 +1930,8 @@ export class SessionManager {
       readOnly?: boolean;
       /** Folder to run in instead of the chat's own (a review of a worktree chat's work). */
       cwd?: string;
+      /** Codex chats: run this turn with `codex exec`, which never waits for an approval (schedules). */
+      codexExec?: boolean;
     } = {}
   ): Promise<{ turnId: string; userMessage: StoredMessage }> {
     if (this.activeRuns.has(sessionId)) {
@@ -1794,6 +1955,16 @@ export class SessionManager {
 
     const planTurn = options.readOnly === undefined && session.planFirst === true;
     const readOnly = options.readOnly === true || planTurn;
+
+    if (!readOnly && !workspace.trusted && session.approvalMode === 'auto-all') {
+      throw new WorkspaceTrustError(
+        'This workspace is untrusted. Trust this workspace in Chat Settings → Security & Sandbox (or click "Trust this workspace" in the banner) before running in Auto-All mode.'
+      );
+    }
+
+    const runtimeSafety = this.workspaceRuntimeSafety(workspace);
+    await this.assertSandboxReady(runtimeSafety.sandbox);
+
     if (!readOnly) await this.prepareAutoSync(session, workspace);
 
     const effectiveWorkspacePath = options.cwd || session.worktreePath || workspace.path;
@@ -1826,12 +1997,16 @@ export class SessionManager {
     const mentions = options.readOnly
       ? []
       : await resolveMentions(effectivePrompt, this.mentionContext(effectiveWorkspacePath));
-    const notes = [options.modelNote?.trim(), planTurn ? PLAN_FIRST_NOTE : ''].filter(Boolean);
+    const commandNote = await agentCommandNote(effectivePrompt, session.backend, effectiveWorkspacePath);
+    if (session.backend === 'lmstudio') storedAttachments.push(...mentionAttachments(mentions));
+    const manualChainFooter =
+      !readOnly && !options.modelNote
+        ? await this.chains.resumeJobForManualTurn(session, effectiveWorkspacePath)
+        : null;
+    const notes = [options.modelNote?.trim(), manualChainFooter?.trim(), planTurn ? PLAN_FIRST_NOTE : ''].filter(Boolean);
     const modelNote = notes.length > 0 ? `\n\n${notes.join('\n\n')}` : '';
     const cliPrompt =
       (mentions.length > 0 ? `${effectivePrompt}\n\n${mentionCliNote(mentions)}` : effectivePrompt) + modelNote;
-    const commandNote = await agentCommandNote(effectivePrompt, session.backend, effectiveWorkspacePath);
-    if (session.backend === 'lmstudio') storedAttachments.push(...mentionAttachments(mentions));
 
     // ---- Claude Code CLI Backend ----
     if (session.backend === 'claude-code') {
@@ -1895,24 +2070,11 @@ export class SessionManager {
           this.db.updateSession(sessionId, { approvalMode: mode });
         },
         getPermissionRules: () => this.db.getPermissionRules(session.workspaceId),
-        requestApproval: (request) => {
-          return new Promise<ApprovalDecision>((resolve) => {
-            const onAbort = () => {
-              this.pendingApprovals.delete(request.approvalId);
-              resolve({ approved: false, feedback: 'Turn aborted by user.' });
-            };
-            controller.signal.addEventListener('abort', onAbort, { once: true });
-
-            this.pendingApprovals.set(request.approvalId, {
-              request,
-              resolve: (decision) => {
-                controller.signal.removeEventListener('abort', onAbort);
-                this.pendingApprovals.delete(request.approvalId);
-                resolve(decision);
-              },
-            });
-          });
-        },
+        baselineSafety: runtimeSafety.baselineSafety,
+        envHygiene: runtimeSafety.envHygiene,
+        sandbox: runtimeSafety.sandbox,
+        disableRepoMcp: !workspace.trusted,
+        requestApproval: this.pendingApprovals.asker(controller.signal),
       }));
 
       return { turnId, userMessage };
@@ -1982,13 +2144,15 @@ export class SessionManager {
           onCheckpointPersist: (cp) => {
             this.db.insertCheckpoint(cp);
           },
+          envHygiene: runtimeSafety.envHygiene,
+          sandbox: runtimeSafety.sandbox,
         });
       });
 
       return { turnId, userMessage };
     }
 
-    // ---- OpenAI Codex CLI Backend (`codex exec`) ----
+    // ---- OpenAI Codex CLI Backend (`codex app-server`, or `codex exec`) ----
     if (session.backend === 'codex') {
       if (existingMessages.length === 0 && session.title === 'New Chat') {
         const autoTitle = effectivePrompt.replace(/\s+/g, ' ').slice(0, 56);
@@ -2013,27 +2177,50 @@ export class SessionManager {
       this.emit({ type: 'turn_start', sessionId, turnId, userMessage });
 
       const codexThreadId = handoffFrom ? null : session.codexThreadId;
-      this.superviseTurn({ sessionId, turnId, prompt: effectivePrompt, label: 'Codex' }, () => runCodexTurn({
-        readOnly,
-        prompt: withCliHistory(cliHistory, codexThreadId, cliPrompt, turnNote),
-        attachments: fullAttachments,
-        workspacePath: effectiveWorkspacePath,
-        sessionId,
-        turnId,
-        approvalMode: readOnly ? 'ask' : session.approvalMode,
-        codexThreadId,
-        model: session.codexModel,
-        effort: session.thinkingMode,
-        checkpoints: this.checkpoints,
-        signal: controller.signal,
-        onEvent: (event) => this.emit(event),
-        onMessagePersist: (msg) => this.db.insertMessage(msg),
-        onPlanPersist: (plan) => this.db.updateSession(sessionId, { plan }),
-        onThreadId: (id) => {
-          if (id !== session.codexThreadId) this.db.updateSession(sessionId, { codexThreadId: id });
-        },
-        onCheckpointPersist: (cp) => {
-          this.db.insertCheckpoint(cp);
+      const noteExecTurn = (why: Pick<CodexExecTurn, 'reason' | 'detail'>) => {
+        const detail = why.detail && sanitizeTurnFailure(why.detail).error;
+        const execTurn: CodexExecTurn = { turnId, readOnly, reason: why.reason, ...(detail ? { detail } : {}) };
+        this.db.saveCodexExecTurn(sessionId, execTurn);
+        this.emit({ type: 'codex_exec_turn', sessionId, turnId, execTurn });
+      };
+      // Code reviews stay on `codex exec`, like the runs of a schedule
+      const exec =
+        options.codexExec === true || options.readOnly === true || this.db.getSettings().codexTransport === 'exec';
+      if (options.codexExec) noteExecTurn({ reason: 'schedule' });
+      this.superviseTurn({ sessionId, turnId, prompt: effectivePrompt, label: 'Codex' }, () => runCodexChatTurn({
+        exec,
+        onFallback: noteExecTurn,
+        promptWithRecap: withCliHistory(existingMessages, null, cliPrompt, turnNote),
+        options: {
+          readOnly,
+          prompt: withCliHistory(cliHistory, codexThreadId, cliPrompt, turnNote),
+          attachments: fullAttachments,
+          workspacePath: effectiveWorkspacePath,
+          sessionId,
+          turnId,
+          approvalMode: readOnly ? 'ask' : session.approvalMode,
+          codexThreadId,
+          model: session.codexModel,
+          effort: session.thinkingMode,
+          checkpoints: this.checkpoints,
+          signal: controller.signal,
+          onEvent: (event) => this.emit(event),
+          onMessagePersist: (msg) => this.db.insertMessage(msg),
+          onPlanPersist: (plan) => this.db.updateSession(sessionId, { plan }),
+          onThreadId: (id) => {
+            if (id !== session.codexThreadId) this.db.updateSession(sessionId, { codexThreadId: id });
+          },
+          onCheckpointPersist: (cp) => {
+            this.db.insertCheckpoint(cp);
+          },
+          onApprovalModeChange: (mode) => {
+            this.db.updateSession(sessionId, { approvalMode: mode });
+          },
+          getPermissionRules: () => this.db.getPermissionRules(session.workspaceId),
+          baselineSafety: runtimeSafety.baselineSafety,
+          envHygiene: runtimeSafety.envHygiene,
+          sandbox: runtimeSafety.sandbox,
+          requestApproval: this.pendingApprovals.asker(controller.signal),
         },
       }));
 
@@ -2076,6 +2263,8 @@ export class SessionManager {
       this.runLocalTurn({
         run,
         session,
+        workspace,
+        runtimeSafety,
         sessionId,
         turnId,
         overrideModelId,
@@ -2093,6 +2282,8 @@ export class SessionManager {
   private async runLocalTurn(args: {
     run: ActiveRun;
     session: Session;
+    workspace: Workspace;
+    runtimeSafety: { baselineSafety: boolean; envHygiene: EnvHygieneOptions | boolean; sandbox?: SandboxConfig };
     sessionId: string;
     turnId: string;
     overrideModelId?: string;
@@ -2101,7 +2292,7 @@ export class SessionManager {
     controller: AbortController;
     readOnly: boolean;
   }): Promise<void> {
-    const { run, session, sessionId, turnId, effectiveWorkspacePath, history, controller } = args;
+    const { run, session, workspace, runtimeSafety, sessionId, turnId, effectiveWorkspacePath, history, controller } = args;
     // Until the agent starts nothing can have changed in the folder, however the turn ends
     run.skipSync = true;
     let loaded = false;
@@ -2129,23 +2320,41 @@ export class SessionManager {
     if (loaded) this.emit({ type: 'model_ready', sessionId, turnId, modelId, contextLength: maxContextTokens });
     if (session.modelId !== modelId) this.db.updateSession(sessionId, { modelId });
 
-    // Attach enabled MCP server tools (e.g. Blender MCP) cleanly into a session-scoped registry
+    // Build enabled MCP server tools; runAgentTurn registers them directly when <=8 or defers behind `search_tools`.
+    // In an untrusted workspace, block auto-starting repo-configured MCP servers.
     const registry = new ToolRegistry();
-    const enabledMcpIds = args.readOnly ? [] : (session.enabledMcpServers ?? []);
-    if (enabledMcpIds.length > 0) {
-      const mcpTools = await this.mcp.buildAgentToolsForServers(enabledMcpIds);
-      for (const t of mcpTools) {
-        registry.register(t);
-      }
-    }
+    const rawEnabledMcpIds = args.readOnly ? [] : (session.enabledMcpServers ?? []);
+    const enabledMcpIds = workspace.trusted
+      ? rawEnabledMcpIds
+      : await this.filterUntrustedRepoMcpIds(rawEnabledMcpIds, workspace, effectiveWorkspacePath);
+    const mcpTools =
+      enabledMcpIds.length > 0 ? await this.mcp.buildAgentToolsForServers(enabledMcpIds) : [];
 
     // Search by meaning: offered only once this folder's index is ready
     const searchCode = await this.codeSearch.forTurn(session.workspaceId, effectiveWorkspacePath).catch(() => null);
     if (searchCode) registry.register(searchCodeTool);
 
+    // Native LSP symbol navigation: offered only when at least one language server is available for this workspace
+    if (await this.lsp.hasAvailableServer(effectiveWorkspacePath).catch(() => false)) {
+      for (const t of lspSymbolTools) {
+        registry.register(t);
+      }
+    }
+
+    const settings = this.db.getSettings();
+    const isNative = settings.localProvider === 'native';
+    const projectMemoryResult = await readProjectMemory(effectiveWorkspacePath).catch(() => null);
     const llm = await this.createLLMClient();
+    if (isNative) {
+      if (args.readOnly) {
+        this.native.markSlotDirty();
+      } else {
+        await this.native.prepareSlotForSession(sessionId);
+      }
+    }
     run.skipSync = false;
-    await runAgentTurn({
+    try {
+      await runAgentTurn({
       llm,
       model: modelId,
       maxContextTokens,
@@ -2157,11 +2366,15 @@ export class SessionManager {
       plan: session.plan,
       approvalMode: args.readOnly ? 'ask' : session.approvalMode,
       readOnly: args.readOnly,
-      systemPrompt: resolveSystemPrompt(this.db.getSettings(), session),
+      systemPrompt: resolveSystemPrompt(settings, session),
       includeProjectInstructions: session.includeProjectInstructions !== false,
-      repoMapTokens: this.db.getSettings().repoMapTokens,
+      projectMemory: projectMemoryResult?.content || undefined,
+      captureMemoryBeforeCompact: !args.readOnly && Boolean(settings.memoryAutoCapture),
+      repoMapTokens: settings.repoMapTokens,
+      acquireSubagentHelper: (request) => this.smallJobs.acquireHelper(request),
       reasoningEffort: cappedEffort(session.thinkingMode),
       tools: registry,
+      mcpTools,
       git: this.git,
       checkpoints: this.checkpoints,
       github: this.github,
@@ -2184,34 +2397,26 @@ export class SessionManager {
         this.db.insertCheckpoint(cp);
       },
       getPermissionRules: () => this.db.getPermissionRules(session.workspaceId),
-      trustedHooksHash: this.db.getTrustedHooksHash(session.workspaceId),
+      baselineSafety: runtimeSafety.baselineSafety,
+      envHygiene: runtimeSafety.envHygiene,
+      sandbox: runtimeSafety.sandbox,
+      trustedHooksHash: workspace.trusted ? this.db.getTrustedHooksHash(session.workspaceId) : null,
       diagnostics: this.lsp,
       searchCode: searchCode ?? undefined,
       getCheckCommand: () => this.db.getCheckCommand(session.workspaceId),
-      requestApproval: (request) => {
-        return new Promise<ApprovalDecision>((resolve) => {
-          const onAbort = () => {
-            this.pendingApprovals.delete(request.approvalId);
-            resolve({ approved: false, feedback: 'Turn aborted by user.' });
-          };
-          controller.signal.addEventListener('abort', onAbort, { once: true });
-
-          this.pendingApprovals.set(request.approvalId, {
-            request,
-            resolve: (decision) => {
-              controller.signal.removeEventListener('abort', onAbort);
-              this.pendingApprovals.delete(request.approvalId);
-              resolve(decision);
-            },
-          });
-        });
-      },
+      requestApproval: this.pendingApprovals.asker(controller.signal),
     });
+    } finally {
+      if (isNative && !args.readOnly) {
+        await this.native.saveActiveSlot(sessionId);
+      }
+    }
   }
 
   /**
    * `/btw`: answers a side question without storing anything in the chat or its CLI session.
-   * Works while a turn runs, except on the built-in engine, which serves one request at a time.
+   * Works while a turn runs, except on the built-in engine without a helper model: its main model
+   * serves one request at a time.
    */
   async askSideQuestion(
     sessionId: string,
@@ -2275,28 +2480,40 @@ export class SessionManager {
       return { answer, via: 'transcript' };
     }
 
-    const settings = this.db.getSettings();
-    if (settings.localProvider === 'native') {
-      const busy = [...this.activeRuns.keys()].some((id) => this.db.getSession(id)?.backend === 'lmstudio');
-      if (busy) {
-        throw new Error(
-          'The built-in engine is busy with a turn (it runs one model at a time). Ask again when the turn finishes.'
-        );
+    const messages: LLMMessage[] = [
+      { role: 'system', content: 'You answer short side questions about an ongoing coding conversation.' },
+      { role: 'user', content: withCliHistory(history, null, framed) },
+    ];
+    const isNative = this.db.getSettings().localProvider === 'native';
+    const answer = await this.smallJobs.run(
+      {
+        mainModelId: session.modelId,
+        promptTokens: estimateMessagesTokens(messages),
+        replyTokens: SIDE_ANSWER_TOKENS,
+        signal,
+      },
+      async ({ llm, modelId, isHelper }) => {
+        if (isNative && !isHelper) this.native.markSlotDirty();
+        const result = await llm.streamChat({
+          model: modelId,
+          messages,
+          maxTokens: SIDE_ANSWER_TOKENS,
+          reasoningEffort: cappedEffort(session.thinkingMode),
+          signal,
+        });
+        const text = stripThinkingBlocks(result.content).trim();
+        if (!text) throw new Error('The model returned an empty answer.');
+        return text;
+      },
+      () => {
+        const busy = isNative && [...this.activeRuns.keys()].some((id) => this.db.getSession(id)?.backend === 'lmstudio');
+        if (busy) {
+          throw new Error(
+            'The built-in engine is busy with a turn (it runs one model at a time). Ask again when the turn finishes.'
+          );
+        }
       }
-    }
-    const { modelId } = await this.resolveModelAndContext(session.modelId);
-    const result = await (await this.createLLMClient()).streamChat({
-      model: modelId,
-      messages: [
-        { role: 'system', content: 'You answer short side questions about an ongoing coding conversation.' },
-        { role: 'user', content: withCliHistory(history, null, framed) },
-      ],
-      maxTokens: 1500,
-      reasoningEffort: cappedEffort(session.thinkingMode),
-      signal,
-    });
-    const answer = stripThinkingBlocks(result.content).trim();
-    if (!answer) throw new Error('The model returned an empty answer.');
+    );
     return { answer, via: 'transcript' };
   }
 
@@ -2340,13 +2557,108 @@ export class SessionManager {
   resolveApproval(approvalId: string, decision: ApprovalDecision): boolean {
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending) return false;
+    let effectiveDecision = decision;
+    if (decision.upgradeMode === 'auto-all') {
+      const session = this.db.getSession(pending.request.sessionId);
+      const workspace = session ? this.db.getWorkspace(session.workspaceId) : null;
+      if (workspace && !workspace.trusted) {
+        effectiveDecision = { ...decision, upgradeMode: undefined };
+      }
+    }
     // "Always allow this" (not the Auto-All button, which changes the mode instead)
     const suggested = pending.request.suggestedRule;
-    if (decision.approved && decision.rememberPermission && !decision.upgradeMode && suggested) {
+    if (effectiveDecision.approved && effectiveDecision.rememberPermission && !decision.upgradeMode && suggested) {
       this.addPermissionRule(pending.request.sessionId, { ...suggested, action: 'allow' });
     }
-    pending.resolve(decision);
+    pending.resolve(effectiveDecision);
     return true;
+  }
+
+  private workspaceRuntimeSafety(workspace: Workspace): {
+    baselineSafety: boolean;
+    envHygiene: EnvHygieneOptions | boolean;
+    sandbox?: SandboxConfig;
+  } {
+    const baselineSafety = workspace.baselineSafetyEnabled !== false;
+    const mode = workspace.sandboxMode ?? 'off';
+    const sandbox: SandboxConfig | undefined =
+      mode !== 'off'
+        ? {
+            mode,
+            allowNetwork: Boolean(workspace.sandboxAllowNetwork),
+            ...(workspace.sandboxContainerImage ? { containerImage: workspace.sandboxContainerImage } : {}),
+          }
+        : undefined;
+    return { baselineSafety, envHygiene: true, sandbox };
+  }
+
+  private async assertSandboxReady(sandbox?: SandboxConfig): Promise<void> {
+    if (!sandbox || sandbox.mode === 'off') return;
+    const availability = await this.detectSandboxes();
+    if (sandbox.mode === 'bwrap' && !availability.bwrap.available) {
+      throw new SandboxUnavailableError(
+        'bwrap',
+        availability.bwrap.reason ||
+          'Bubblewrap (bwrap) sandbox is configured for this workspace, but bwrap is unavailable on this machine.'
+      );
+    }
+    if (sandbox.mode === 'container' && !availability.container.available) {
+      throw new SandboxUnavailableError(
+        'container',
+        availability.container.reason ||
+          'Container sandbox is configured for this workspace, but neither Docker nor Podman is available.'
+      );
+    }
+  }
+
+  /**
+   * Filters out repo-configured MCP servers when running inside an untrusted workspace:
+   * - servers imported from this workspace's repo config (`repoWorkspaceId === workspace.id`)
+   * - servers matching names declared in `<workspace>/.mcp.json`
+   * - stdio servers whose command path resolves inside the untrusted workspace folder
+   */
+  private async filterUntrustedRepoMcpIds(
+    serverIds: string[],
+    workspace: Workspace,
+    effectiveWorkspacePath: string
+  ): Promise<string[]> {
+    if (serverIds.length === 0) return [];
+    const repoServerNames = new Set<string>();
+    for (const dir of new Set([workspace.path, effectiveWorkspacePath])) {
+      try {
+        const raw = await fs.readFile(path.join(dir, '.mcp.json'), 'utf8');
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const entries = (parsed.mcpServers ?? parsed) as Record<string, unknown>;
+        if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+          for (const name of Object.keys(entries)) repoServerNames.add(name);
+        }
+      } catch {
+        // No readable .mcp.json in this folder
+      }
+    }
+    const normRoot = (p: string) => {
+      const r = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
+    const roots = [normRoot(workspace.path), normRoot(effectiveWorkspacePath)];
+    const isInsideUntrustedRepo = (cmd: string): boolean => {
+      if (!cmd) return false;
+      if (cmd.startsWith('./') || cmd.startsWith('.\\') || cmd.startsWith('../') || cmd.startsWith('..\\')) {
+        return true;
+      }
+      if (!path.isAbsolute(cmd)) return false;
+      const n = normRoot(cmd);
+      return roots.some((root) => n === root || n.startsWith(`${root}/`));
+    };
+
+    return serverIds.filter((id) => {
+      const cfg = this.mcp.getServerStatus(id)?.config;
+      if (!cfg) return false;
+      if (cfg.repoWorkspaceId === workspace.id) return false;
+      if (repoServerNames.has(cfg.name)) return false;
+      if (cfg.transport === 'stdio' && cfg.command && isInsideUntrustedRepo(cfg.command)) return false;
+      return true;
+    });
   }
 
   /** Adds an allow / deny rule to the chat's workspace (skips an identical one). */

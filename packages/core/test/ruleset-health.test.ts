@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  applyGlossaryIndex,
   applyRulesetSync,
   computeRepoRulesetHealth,
   DEFAULT_CLAUDE_SETTINGS,
@@ -52,25 +53,31 @@ describe('ruleset-health', () => {
     expect(report.instructionChars).toBe(4000);
   });
 
-  it('passes all file/git checks on a freshly synced managed repo with work branch and remote', async () => {
+  it('passes all file/git checks on a freshly synced managed repo with indexed glossary', async () => {
     const dir = await makeTempRepo();
     const initialPlan = await planRulesetSync(dir);
     const applyRes = await applyRulesetSync(initialPlan);
     expect(applyRes.ok).toBe(true);
+
+    const glossaryPath = path.join(dir, 'GLOSSARY.md');
+    const glossaryRaw = await fs.readFile(glossaryPath, 'utf8');
+    await fs.writeFile(glossaryPath, applyGlossaryIndex(glossaryRaw), 'utf8');
 
     const syncedPlan = await planRulesetSync(dir);
     const report = await computeRepoRulesetHealth(syncedPlan, {
       isGitRepo: true,
       hasWorkBranch: true,
       hasRemote: true,
+      currentBranch: 'work',
     });
 
     expect(report.status).toBe('pass');
-    expect(report.counts).toEqual({ pass: 6, warn: 0, fail: 0 });
+    expect(report.counts).toEqual({ pass: 7, warn: 0, fail: 0 });
     expect(findCheck(report, 'managed-blocks')).toMatchObject({ status: 'pass', fixable: false });
     expect(findCheck(report, 'claude-import')).toMatchObject({ status: 'pass', fixable: false });
     expect(findCheck(report, 'claude-settings')).toMatchObject({ status: 'pass', fixable: false });
     expect(findCheck(report, 'glossary')).toMatchObject({ status: 'pass', fixable: false });
+    expect(findCheck(report, 'glossary-hygiene')).toMatchObject({ status: 'pass', fixable: false });
     expect(findCheck(report, 'git-branch-remote')).toMatchObject({ status: 'pass', fixable: false });
     expect(findCheck(report, 'instruction-budget')).toMatchObject({ status: 'pass', fixable: false });
     expect(report.checks.every((c) => !c.fixable)).toBe(true);
@@ -274,5 +281,81 @@ describe('ruleset-health', () => {
     ]);
     expect(withDefaultActive.hasDuplicates).toBe(true);
     expect(withDefaultActive.headings).toEqual(['Testing']);
+  });
+
+  it('reports glossary-hygiene warn/fail and glossary-notes based on branch', async () => {
+    const dir = await makeTempRepo();
+    await applyRulesetSync(await planRulesetSync(dir));
+    const plan = await planRulesetSync(dir);
+
+    const missingIndex = evaluateRepoRulesetHealth({
+      plan,
+      claudeMdRaw: '@AGENTS.md\n',
+      claudeSettingsRaw: JSON.stringify(DEFAULT_CLAUDE_SETTINGS),
+      glossaryExists: true,
+      glossaryRaw: '# Glossary\n\n## Features\n\n### One\n- **Depends on:**\n  - Alpha\n',
+      instructionChars: 1000,
+      git: { isGitRepo: true, hasWorkBranch: true, hasRemote: true },
+    });
+    expect(findCheck(missingIndex, 'glossary-hygiene')).toMatchObject({
+      status: 'warn',
+      fixable: false,
+    });
+
+    const badList = evaluateRepoRulesetHealth({
+      plan,
+      claudeMdRaw: '@AGENTS.md\n',
+      claudeSettingsRaw: JSON.stringify(DEFAULT_CLAUDE_SETTINGS),
+      glossaryExists: true,
+      glossaryRaw: '# Glossary\n\n## Features\n\n### One\n- **Depends on:** Zeta, Alpha\n',
+      instructionChars: 1000,
+      git: { isGitRepo: true, hasWorkBranch: true, hasRemote: true },
+    });
+    expect(findCheck(badList, 'glossary-hygiene')).toMatchObject({
+      status: 'fail',
+      fixable: false,
+    });
+
+    const notesOnWork = evaluateRepoRulesetHealth({
+      plan,
+      claudeMdRaw: '@AGENTS.md\n',
+      claudeSettingsRaw: JSON.stringify(DEFAULT_CLAUDE_SETTINGS),
+      glossaryExists: true,
+      glossaryNotes: ['foo.md'],
+      currentBranch: 'work',
+      instructionChars: 1000,
+      git: { isGitRepo: true, hasWorkBranch: true, hasRemote: true },
+    });
+    expect(findCheck(notesOnWork, 'glossary-notes')).toMatchObject({
+      status: 'fail',
+      fixable: false,
+    });
+
+    const notesOnOther = evaluateRepoRulesetHealth({
+      plan,
+      claudeMdRaw: '@AGENTS.md\n',
+      claudeSettingsRaw: JSON.stringify(DEFAULT_CLAUDE_SETTINGS),
+      glossaryExists: true,
+      glossaryNotes: ['foo.md'],
+      currentBranch: 'feature/x',
+      instructionChars: 1000,
+      git: { isGitRepo: true, hasWorkBranch: true, hasRemote: true },
+    });
+    expect(findCheck(notesOnOther, 'glossary-notes')).toMatchObject({
+      status: 'warn',
+      fixable: false,
+    });
+
+    const notesOnChain = evaluateRepoRulesetHealth({
+      plan,
+      claudeMdRaw: '@AGENTS.md\n',
+      claudeSettingsRaw: JSON.stringify(DEFAULT_CLAUDE_SETTINGS),
+      glossaryExists: true,
+      glossaryNotes: ['foo.md'],
+      currentBranch: 'agenticdeck-chain/abc-123',
+      instructionChars: 1000,
+      git: { isGitRepo: true, hasWorkBranch: true, hasRemote: true },
+    });
+    expect(notesOnChain.checks.find((c) => c.id === 'glossary-notes')).toBeUndefined();
   });
 });

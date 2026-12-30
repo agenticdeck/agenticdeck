@@ -5,6 +5,10 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  findLeftoverGlossaryNotes,
+  validateGlossaryHygiene,
+} from './glossary-hygiene.js';
 import type { RulesetSyncPlan } from './ruleset-engine.js';
 import { DEFAULT_CLAUDE_SETTINGS } from './ruleset-sections.js';
 import {
@@ -19,6 +23,8 @@ export type RulesetHealthCheckId =
   | 'claude-import'
   | 'claude-settings'
   | 'glossary'
+  | 'glossary-hygiene'
+  | 'glossary-notes'
   | 'git-branch-remote'
   | 'instruction-budget';
 
@@ -47,6 +53,7 @@ export interface RulesetHealthGitInfo {
   isGitRepo: boolean;
   hasWorkBranch: boolean;
   hasRemote: boolean;
+  currentBranch?: string | null;
 }
 
 export interface RulesetHealthInput {
@@ -54,6 +61,9 @@ export interface RulesetHealthInput {
   claudeMdRaw: string | null;
   claudeSettingsRaw: string | null;
   glossaryExists: boolean;
+  glossaryRaw?: string | null;
+  glossaryNotes?: string[];
+  currentBranch?: string | null;
   instructionChars: number;
   instructionLimit?: number;
   git: RulesetHealthGitInfo;
@@ -355,17 +365,80 @@ function checkInstructionBudget(instructionChars: number, instructionLimit: numb
   };
 }
 
+function checkGlossaryHygiene(glossaryRaw: string): RulesetHealthCheck {
+  const issues = validateGlossaryHygiene(glossaryRaw);
+  const errors = issues.filter((i) => i.severity === 'error');
+  const warnings = issues.filter((i) => i.severity === 'warn');
+
+  if (errors.length > 0) {
+    return {
+      id: 'glossary-hygiene',
+      label: 'GLOSSARY.md hygiene',
+      status: 'fail',
+      detail: `${errors.length} error${errors.length === 1 ? '' : 's'}${warnings.length > 0 ? `, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}` : ''}: ${errors[0].message} (L${errors[0].line}).`,
+      fixable: false,
+    };
+  }
+  if (warnings.length > 0) {
+    return {
+      id: 'glossary-hygiene',
+      label: 'GLOSSARY.md hygiene',
+      status: 'warn',
+      detail: `${warnings.length} warning${warnings.length === 1 ? '' : 's'}: ${warnings[0].message}`,
+      fixable: false,
+    };
+  }
+  return {
+    id: 'glossary-hygiene',
+    label: 'GLOSSARY.md hygiene',
+    status: 'pass',
+    detail: 'GLOSSARY.md index and dependency lists are clean.',
+    fixable: false,
+  };
+}
+
+function checkGlossaryNotes(
+  glossaryNotes: string[],
+  currentBranch: string | null | undefined,
+  workBranch: string
+): RulesetHealthCheck | null {
+  if (glossaryNotes.length === 0) return null;
+  if (currentBranch && currentBranch.startsWith('agenticdeck-chain/')) return null;
+
+  const isWorkBranch = Boolean(currentBranch && currentBranch === workBranch);
+  return {
+    id: 'glossary-notes',
+    label: 'Leftover glossary notes',
+    status: isWorkBranch ? 'fail' : 'warn',
+    detail: `${glossaryNotes.length} leftover note${glossaryNotes.length === 1 ? '' : 's'} in docs/glossary-notes/: ${glossaryNotes.join(', ')}.`,
+    fixable: false,
+  };
+}
+
 /** Pure evaluator producing a repo ruleset health report from already-read inputs. */
 export function evaluateRepoRulesetHealth(input: RulesetHealthInput): RulesetHealthReport {
   const instructionLimit = input.instructionLimit ?? DEFAULT_MAX_PROJECT_INSTRUCTION_CHARS;
+  const workBranch = input.plan.config.branches.work;
   const checks: RulesetHealthCheck[] = [
     checkManagedBlocks(input.plan),
     checkClaudeImport(input.claudeMdRaw),
     checkClaudeSettings(input.claudeSettingsRaw, input.plan.config.claudeDenyPaths),
     checkGlossary(input.glossaryExists),
-    checkGitBranchAndRemote(input.git, input.plan.config.branches.work),
+    checkGitBranchAndRemote(input.git, workBranch),
     checkInstructionBudget(input.instructionChars, instructionLimit),
   ];
+
+  if (typeof input.glossaryRaw === 'string') {
+    checks.push(checkGlossaryHygiene(input.glossaryRaw));
+  }
+  if (input.glossaryNotes && input.glossaryNotes.length > 0) {
+    const notesCheck = checkGlossaryNotes(
+      input.glossaryNotes,
+      input.currentBranch ?? input.git.currentBranch,
+      workBranch
+    );
+    if (notesCheck) checks.push(notesCheck);
+  }
 
   const counts = { pass: 0, warn: 0, fail: 0 };
   for (const c of checks) counts[c.status]++;
@@ -385,15 +458,6 @@ async function readTextIfExists(cwd: string, relPosixPath: string): Promise<stri
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
     throw err;
-  }
-}
-
-async function exists(cwd: string, relPosixPath: string): Promise<boolean> {
-  try {
-    await fs.access(path.join(cwd, ...relPosixPath.split('/')));
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -417,18 +481,23 @@ export async function computeRepoRulesetHealth(
   plan: RulesetSyncPlan,
   git: RulesetHealthGitInfo
 ): Promise<RulesetHealthReport> {
-  const [claudeMdRaw, claudeSettingsRaw, glossaryExists, instructionChars] = await Promise.all([
-    readTextIfExists(plan.cwd, 'CLAUDE.md'),
-    readTextIfExists(plan.cwd, '.claude/settings.json'),
-    exists(plan.cwd, 'GLOSSARY.md'),
-    countProjectInstructionChars(plan.cwd),
-  ]);
+  const [claudeMdRaw, claudeSettingsRaw, glossaryRaw, glossaryNotes, instructionChars] =
+    await Promise.all([
+      readTextIfExists(plan.cwd, 'CLAUDE.md'),
+      readTextIfExists(plan.cwd, '.claude/settings.json'),
+      readTextIfExists(plan.cwd, 'GLOSSARY.md'),
+      findLeftoverGlossaryNotes(plan.cwd),
+      countProjectInstructionChars(plan.cwd),
+    ]);
 
   return evaluateRepoRulesetHealth({
     plan,
     claudeMdRaw,
     claudeSettingsRaw,
-    glossaryExists,
+    glossaryExists: glossaryRaw !== null,
+    glossaryRaw,
+    glossaryNotes,
+    currentBranch: git.currentBranch ?? null,
     instructionChars,
     git,
   });

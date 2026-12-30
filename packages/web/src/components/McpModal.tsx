@@ -43,6 +43,9 @@ export const McpModal: React.FC<McpModalProps> = ({
   const [stepsTitle, setStepsTitle] = useState('Blender MCP Setup Steps');
   const [installingGodot, setInstallingGodot] = useState(false);
   const [installingPlaywright, setInstallingPlaywright] = useState(false);
+  const [installingContext7, setInstallingContext7] = useState(false);
+  const [showContext7Setup, setShowContext7Setup] = useState(false);
+  const [context7ApiKey, setContext7ApiKey] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [expandedToolsId, setExpandedToolsId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -183,6 +186,42 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
+  const handleQuickAddContext7 = async () => {
+    setInstallingContext7(true);
+    setNotice(null);
+    setBlenderSteps(null);
+    setStepsTitle('Context7 Docs MCP Setup Steps');
+    try {
+      const apiKey = context7ApiKey.trim();
+      const res = await api.setupContext7Mcp(apiKey ? { apiKey } : undefined);
+      setBlenderSteps(res.steps);
+      onServersChanged(res.servers);
+      if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
+        await onToggleSessionServer(res.server.config.id, true);
+      }
+      if (!res.connectError && res.server?.connected) {
+        setNotice({
+          kind: 'success',
+          text: `Context7 Docs MCP configured across AgenticDeck / Claude / Antigravity / Codex and connected (${res.server.tools.length} tools ready)!`,
+        });
+      } else if (res.ok) {
+        setNotice({
+          kind: 'success',
+          text: 'Context7 Docs MCP configured! Check the setup steps below for connection details.',
+        });
+      } else {
+        setNotice({
+          kind: 'error',
+          text: 'Context7 Docs MCP setup finished with warnings — check the steps below.',
+        });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInstallingContext7(false);
+    }
+  };
+
   const handleQuickAddBlender = async () => {
     setStepsTitle('Blender MCP Setup Steps');
     setInstallingBlender(true);
@@ -269,14 +308,39 @@ export const McpModal: React.FC<McpModalProps> = ({
         await api.disconnectMcpServer(id);
       } else {
         const res = await api.connectMcpServer(id);
-        setNotice({
-          kind: 'success',
-          text: `Connected ${res.server.config.name} (${res.server.tools.length} tools ready).`,
-        });
+        setNotice(
+          res.server.schemaChanged
+            ? {
+                kind: 'error',
+                text: `Connected ${res.server.config.name}, but its tool definitions changed since last accepted. Review and accept the updated tools below.`,
+              }
+            : {
+                kind: 'success',
+                text: `Connected ${res.server.config.name} (${res.server.tools.length} tools ready).`,
+              }
+        );
       }
       await refreshList();
     } catch (err) {
       await refreshList().catch(() => undefined);
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAcceptSchema = async (server: McpServerStatus) => {
+    const id = server.config.id;
+    setBusyId(id);
+    setNotice(null);
+    try {
+      await api.acceptMcpServerSchema(id);
+      await refreshList();
+      setNotice({
+        kind: 'success',
+        text: `Accepted updated tool schema for ${server.config.name}.`,
+      });
+    } catch (err) {
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyId(null);
@@ -326,6 +390,11 @@ export const McpModal: React.FC<McpModalProps> = ({
 
   const hasGodotAlready = servers.some((s) => s.config.name.toLowerCase() === 'godot');
   const hasPlaywrightAlready = servers.some((s) => s.config.name.toLowerCase() === 'playwright');
+  const hasContext7Already = servers.some(
+    (s) =>
+      s.config.name.toLowerCase() === 'context7' ||
+      (s.config.url ?? '').includes('mcp.context7.com')
+  );
   const hasBlenderAlready = servers.some(
     (s) =>
       s.config.name.toLowerCase().includes('blender') ||
@@ -440,7 +509,7 @@ export const McpModal: React.FC<McpModalProps> = ({
               type="button"
               id="btn-add-playwright-mcp"
               className="btn btn-primary"
-              disabled={installingPlaywright || installingGodot || installingBlender || importing}
+              disabled={installingPlaywright || installingGodot || installingBlender || installingContext7 || importing}
               onClick={() => void handleQuickAddPlaywright()}
               title="Installs the official Playwright MCP server for browser testing (uses Edge, Chrome or Chromium if installed, else downloads its own) and registers it in AgenticDeck, Claude Code, Antigravity, Codex and Gemini"
             >
@@ -450,6 +519,22 @@ export const McpModal: React.FC<McpModalProps> = ({
                 : hasPlaywrightAlready
                   ? 'Re-run Browser Testing Setup'
                   : 'Quick Setup Browser Testing (Playwright)'}
+            </button>
+
+            <button
+              type="button"
+              id="btn-add-context7-mcp"
+              className="btn btn-primary"
+              disabled={installingContext7 || installingPlaywright || installingGodot || installingBlender || importing}
+              onClick={() => setShowContext7Setup((v) => !v)}
+              title="Connects the remote Context7 Docs MCP (https://mcp.context7.com/mcp) for up-to-date library docs without an account"
+            >
+              {installingContext7 ? <Loader2 size={13} className="streaming-pulse" /> : <Globe size={13} />}
+              {installingContext7
+                ? 'Connecting Context7...'
+                : hasContext7Already
+                  ? 'Re-run Context7 Docs MCP'
+                  : 'Quick Setup Context7 Docs MCP'}
             </button>
 
             <button
@@ -474,6 +559,58 @@ export const McpModal: React.FC<McpModalProps> = ({
               Custom Server
             </button>
           </div>
+
+          {showContext7Setup && (
+            <div className="panel-block">
+              <div className="panel-block-title">
+                <span>Context7 Docs MCP</span>
+                <button
+                  type="button"
+                  className="btn-icon btn-icon-xs"
+                  onClick={() => setShowContext7Setup(false)}
+                  title="Close Context7 setup"
+                  aria-label="Close Context7 setup"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <p className="field-help">
+                Fetches up-to-date library documentation online from{' '}
+                <code>https://mcp.context7.com/mcp</code>. Works without an account; add an optional API key
+                below for higher rate limits.
+              </p>
+              <div className="field-group">
+                <label htmlFor="context7-api-key">API key (optional)</label>
+                <input
+                  id="context7-api-key"
+                  type="password"
+                  className="input-control"
+                  placeholder="Optional Context7 API key for higher rate limits"
+                  value={context7ApiKey}
+                  onChange={(e) => setContext7ApiKey(e.target.value)}
+                />
+              </div>
+              <div className="row-end-8">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowContext7Setup(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  id="btn-connect-context7-mcp"
+                  className="btn btn-primary btn-sm"
+                  disabled={installingContext7}
+                  onClick={() => void handleQuickAddContext7()}
+                >
+                  {installingContext7 ? <Loader2 size={12} className="streaming-pulse" /> : <Globe size={12} />}
+                  {installingContext7 ? 'Connecting…' : hasContext7Already ? 'Update & Connect' : 'Connect Context7'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {installingBlender && (
             <div className="panel-block">
@@ -650,10 +787,32 @@ export const McpModal: React.FC<McpModalProps> = ({
                           {srv.connected && (
                             <span className="badge emerald">{srv.tools.length} tools</span>
                           )}
+                          {srv.schemaChanged && (
+                            <span
+                              className="badge"
+                              title="This server's tool definitions changed since they were last accepted."
+                            >
+                              Schema changed
+                            </span>
+                          )}
                         </div>
                         <div className="mcp-server-cmd" title={endpointLabel}>
                           {endpointLabel}
                         </div>
+                        {srv.schemaChanged && (
+                          <div className="mcp-server-error">
+                            Tool definitions changed since last accepted. Review the discovered tools before
+                            continuing.{' '}
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={isBusy}
+                              onClick={() => void handleAcceptSchema(srv)}
+                            >
+                              Accept updated tools
+                            </button>
+                          </div>
+                        )}
                         {srv.error && <div className="mcp-server-error">{srv.error}</div>}
                       </div>
 

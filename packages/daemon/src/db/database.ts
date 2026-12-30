@@ -13,8 +13,11 @@ import {
   normalizeRulesetSettings,
   type ThinkingMode,
   type ApprovalMode,
+  type AuditEvent,
+  type AuditEventType,
   type CliAuthProvider,
   type AppSettings,
+  type CodexExecTurn,
   type CheckpointInfo,
   type MessageAttachment,
   type MessageImage,
@@ -28,11 +31,28 @@ import {
   type TurnFailureDetails,
   type TurnUsage,
   type TurnUsageRecord,
+  type SandboxMode,
   type Workspace,
+  type WorkspaceSecuritySettings,
 } from '@local-code/core';
 import { MAX_RUN_SAMPLES, runSamplesFromChains, type RunSample } from '../runtime/run-samples.js';
+import {
+  generateVapidKeys,
+  normalizePushConfig,
+  type PushNotificationsConfig,
+  type VapidKeys,
+  type WebPushSubscriptionKeys,
+  type WebPushSubscriptionRecord,
+} from '../runtime/push-notifications.js';
 
 const THINKING_MODES: ThinkingMode[] = ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const SANDBOX_MODES: SandboxMode[] = ['off', 'bwrap', 'container'];
+const WORKSPACE_SELECT_COLS =
+  'id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order, trusted, allow_autonomous_auto_all, baseline_safety_enabled, sandbox_mode, sandbox_allow_network, sandbox_container_image';
+
+function sanitizeSandboxMode(value: unknown): SandboxMode {
+  return SANDBOX_MODES.includes(value as SandboxMode) ? (value as SandboxMode) : 'off';
+}
 
 function loadNodeSqlite(): typeof import('node:sqlite') {
   if (typeof require === 'function') {
@@ -198,6 +218,31 @@ export class LocalCodeDatabase {
         schedule_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+
+      -- Append-only local audit log (no FK cascade so events survive chat/chain deletion)
+      CREATE TABLE IF NOT EXISTS audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        workspace_id TEXT,
+        session_id TEXT,
+        chain_id TEXT,
+        turn_id TEXT,
+        event_type TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        details_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audit_events_session
+        ON audit_events(session_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_audit_events_chain
+        ON audit_events(chain_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_audit_events_ts
+        ON audit_events(ts);
+
+      CREATE TRIGGER IF NOT EXISTS audit_events_no_update BEFORE UPDATE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS audit_events_no_delete BEFORE DELETE ON audit_events
+        BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
     `);
 
     // Idempotent column migrations for existing databases
@@ -369,6 +414,26 @@ export class LocalCodeDatabase {
         .all() as Array<{ id: string }>;
       this.reorderWorkspaces(rows.map((r) => r.id));
     }
+    if (!wsCols.has('trusted')) {
+      // Existing workspaces default to trusted=1 on migration for backward compatibility;
+      // newly created/opened workspaces explicitly insert trusted=0.
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN trusted INTEGER NOT NULL DEFAULT 1;');
+    }
+    if (!wsCols.has('allow_autonomous_auto_all')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN allow_autonomous_auto_all INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!wsCols.has('baseline_safety_enabled')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN baseline_safety_enabled INTEGER NOT NULL DEFAULT 1;');
+    }
+    if (!wsCols.has('sandbox_mode')) {
+      this.db.exec("ALTER TABLE workspaces ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'off';");
+    }
+    if (!wsCols.has('sandbox_allow_network')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN sandbox_allow_network INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!wsCols.has('sandbox_container_image')) {
+      this.db.exec('ALTER TABLE workspaces ADD COLUMN sandbox_container_image TEXT;');
+    }
 
     const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
     const msgColNames = new Set(msgCols.map((c) => c.name));
@@ -415,6 +480,9 @@ export class LocalCodeDatabase {
     const voiceDevice = result.voiceDevice;
     result.voiceLanguage = normalizeVoiceLanguage(result.voiceLanguage);
     result.voiceDevice = voiceDevice === 'gpu' || voiceDevice === 'cpu' ? voiceDevice : 'auto';
+    result.kvCacheQuant =
+      result.kvCacheQuant === 'f16' || result.kvCacheQuant === 'q8_0' ? result.kvCacheQuant : 'auto';
+    result.memoryAutoCapture = Boolean(result.memoryAutoCapture);
     return normalizeRulesetSettings(normalizePromptSettings(result));
   }
 
@@ -441,6 +509,107 @@ export class LocalCodeDatabase {
 
   deleteMeta(key: string): void {
     this.db.prepare('DELETE FROM settings WHERE key = ?').run(`meta:${key}`);
+  }
+
+  getMcpSchemaHash(serverId: string): string | null {
+    return this.getMeta<string>(`mcpSchemaHash:${serverId}`);
+  }
+
+  setMcpSchemaHash(serverId: string, hash: string): void {
+    this.setMeta(`mcpSchemaHash:${serverId}`, hash);
+  }
+
+  deleteMcpSchemaHash(serverId: string): void {
+    this.deleteMeta(`mcpSchemaHash:${serverId}`);
+  }
+
+  // ---- Worktree setup trust (per workspace id, survives folder moves) ----
+
+  getWorktreeSetupTrustHash(workspaceId: string): string | null {
+    return this.getMeta<string>(`worktreeSetupTrust:${workspaceId}`);
+  }
+
+  setWorktreeSetupTrustHash(workspaceId: string, hash: string | null): void {
+    if (hash) {
+      this.setMeta(`worktreeSetupTrust:${workspaceId}`, hash);
+    } else {
+      this.deleteMeta(`worktreeSetupTrust:${workspaceId}`);
+    }
+  }
+
+  // ---- Phone remote push notifications (opt-in ntfy + local VAPID Web Push) ----
+
+  getPushNotificationsConfig(): PushNotificationsConfig {
+    return normalizePushConfig(this.getMeta('pushNotificationsConfig'));
+  }
+
+  setPushNotificationsConfig(patch: Partial<PushNotificationsConfig>): PushNotificationsConfig {
+    const prev = this.getPushNotificationsConfig();
+    const merged: Record<string, unknown> = { ...prev, ...patch };
+    if (patch.ntfyToken === '' || (patch.ntfyToken as unknown) === null) {
+      delete merged.ntfyToken;
+    }
+    const normalized = normalizePushConfig(merged);
+    this.setMeta('pushNotificationsConfig', normalized);
+    return normalized;
+  }
+
+  getVapidKeys(): VapidKeys {
+    const existing = this.getMeta<VapidKeys>('vapidKeys');
+    if (
+      existing &&
+      typeof existing.publicKey === 'string' &&
+      existing.publicKey.length > 0 &&
+      typeof existing.privateKey === 'string' &&
+      existing.privateKey.length > 0
+    ) {
+      return existing;
+    }
+    const generated = generateVapidKeys();
+    this.setMeta('vapidKeys', generated);
+    return generated;
+  }
+
+  listWebPushSubscriptions(): WebPushSubscriptionRecord[] {
+    const raw = this.getMeta<WebPushSubscriptionRecord[]>('webPushSubscriptions');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (s) =>
+        s &&
+        typeof s.id === 'string' &&
+        typeof s.endpoint === 'string' &&
+        s.keys &&
+        typeof s.keys.p256dh === 'string' &&
+        typeof s.keys.auth === 'string'
+    );
+  }
+
+  upsertWebPushSubscription(input: {
+    endpoint: string;
+    keys: WebPushSubscriptionKeys;
+    userAgent?: string;
+  }): WebPushSubscriptionRecord {
+    const list = this.listWebPushSubscriptions();
+    const existing = list.find((s) => s.endpoint === input.endpoint);
+    const record: WebPushSubscriptionRecord = {
+      id: existing?.id ?? `wps_${crypto.randomUUID().slice(0, 10)}`,
+      endpoint: input.endpoint,
+      keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
+      ...(input.userAgent ? { userAgent: input.userAgent.slice(0, 200) } : {}),
+      createdAt: existing?.createdAt ?? Date.now(),
+    };
+    const next = [...list.filter((s) => s.endpoint !== input.endpoint), record].slice(-50);
+    this.setMeta('webPushSubscriptions', next);
+    return record;
+  }
+
+  removeWebPushSubscription(idOrEndpoint: string): boolean {
+    if (!idOrEndpoint) return false;
+    const list = this.listWebPushSubscriptions();
+    const next = list.filter((s) => s.id !== idOrEndpoint && s.endpoint !== idOrEndpoint);
+    if (next.length === list.length) return false;
+    this.setMeta('webPushSubscriptions', next);
+    return true;
   }
 
   /** Every stored value whose key starts with `prefix`. */
@@ -474,16 +643,14 @@ export class LocalCodeDatabase {
 
   listWorkspaces(): Workspace[] {
     const rows = this.db
-      .prepare(
-        'SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces ORDER BY last_opened_at DESC'
-      )
+      .prepare(`SELECT ${WORKSPACE_SELECT_COLS} FROM workspaces ORDER BY last_opened_at DESC`)
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapWorkspace(r));
   }
 
   getWorkspace(id: string): Workspace | null {
     const row = this.db
-      .prepare('SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces WHERE id = ?')
+      .prepare(`SELECT ${WORKSPACE_SELECT_COLS} FROM workspaces WHERE id = ?`)
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapWorkspace(row) : null;
   }
@@ -492,7 +659,7 @@ export class LocalCodeDatabase {
     const absPath = path.resolve(workspacePath);
     const now = Date.now();
     const existing = this.db
-      .prepare('SELECT id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order FROM workspaces WHERE path = ?')
+      .prepare(`SELECT ${WORKSPACE_SELECT_COLS} FROM workspaces WHERE path = ?`)
       .get(absPath) as Record<string, unknown> | undefined;
 
     if (existing) {
@@ -504,13 +671,77 @@ export class LocalCodeDatabase {
     const name = (customName && customName.trim()) || path.basename(absPath) || absPath;
     this.db
       .prepare(
-        // New groups go to the top of the sidebar
-        `INSERT INTO workspaces (id, name, path, created_at, last_opened_at, sort_order)
-         VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM workspaces))`
+        // New groups go to the top of the sidebar and start untrusted (trusted = 0) until explicitly trusted
+        `INSERT INTO workspaces (id, name, path, created_at, last_opened_at, sort_order, trusted)
+         VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM workspaces), 0)`
       )
       .run(id, name, absPath, now, now);
 
     return this.getWorkspace(id)!;
+  }
+
+  getWorkspaceSecurity(workspaceId: string): WorkspaceSecuritySettings | null {
+    const ws = this.getWorkspace(workspaceId);
+    if (!ws) return null;
+    return {
+      trusted: ws.trusted === true,
+      allowAutonomousAutoAll: ws.allowAutonomousAutoAll === true,
+      baselineSafetyEnabled: ws.baselineSafetyEnabled !== false,
+      sandboxMode: ws.sandboxMode ?? 'off',
+      sandboxAllowNetwork: ws.sandboxAllowNetwork === true,
+      sandboxContainerImage: ws.sandboxContainerImage ?? null,
+    };
+  }
+
+  updateWorkspaceSecurity(id: string, patch: Partial<WorkspaceSecuritySettings>): Workspace | null {
+    const current = this.getWorkspace(id);
+    if (!current) return null;
+    const trusted = patch.trusted !== undefined ? Boolean(patch.trusted) : Boolean(current.trusted);
+    const allowAutonomousAutoAll =
+      patch.allowAutonomousAutoAll !== undefined
+        ? Boolean(patch.allowAutonomousAutoAll)
+        : Boolean(current.allowAutonomousAutoAll);
+    const baselineSafetyEnabled =
+      patch.baselineSafetyEnabled !== undefined
+        ? Boolean(patch.baselineSafetyEnabled)
+        : current.baselineSafetyEnabled !== false;
+    const sandboxMode =
+      patch.sandboxMode !== undefined ? sanitizeSandboxMode(patch.sandboxMode) : (current.sandboxMode ?? 'off');
+    const sandboxAllowNetwork =
+      patch.sandboxAllowNetwork !== undefined
+        ? Boolean(patch.sandboxAllowNetwork)
+        : Boolean(current.sandboxAllowNetwork);
+    const sandboxContainerImage =
+      patch.sandboxContainerImage !== undefined
+        ? patch.sandboxContainerImage?.trim() || null
+        : (current.sandboxContainerImage ?? null);
+
+    this.db
+      .prepare(
+        `UPDATE workspaces
+         SET trusted = ?, allow_autonomous_auto_all = ?, baseline_safety_enabled = ?,
+             sandbox_mode = ?, sandbox_allow_network = ?, sandbox_container_image = ?
+         WHERE id = ?`
+      )
+      .run(
+        trusted ? 1 : 0,
+        allowAutonomousAutoAll ? 1 : 0,
+        baselineSafetyEnabled ? 1 : 0,
+        sandboxMode,
+        sandboxAllowNetwork ? 1 : 0,
+        sandboxContainerImage,
+        id
+      );
+
+    return {
+      ...current,
+      trusted,
+      allowAutonomousAutoAll,
+      baselineSafetyEnabled,
+      sandboxMode,
+      sandboxAllowNetwork,
+      sandboxContainerImage,
+    };
   }
 
   /** Workspace allow / deny permission rules (see core `permissions/permission-rules.ts`). */
@@ -721,6 +952,7 @@ export class LocalCodeDatabase {
   deleteWorkspace(id: string): boolean {
     // Removing a group is not deleting its chats on other computers: drop its pending deletions
     this.db.prepare('DELETE FROM chat_sync_deletions WHERE workspace_id = ?').run(id);
+    this.deleteMeta(`worktreeSetupTrust:${id}`);
     const res = this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
     return Number(res.changes) > 0;
   }
@@ -746,6 +978,12 @@ export class LocalCodeDatabase {
       workBranch: r.work_branch ? String(r.work_branch) : null,
       displayName: r.display_name ? String(r.display_name) : null,
       sortOrder: Number(r.sort_order ?? 0),
+      trusted: Number(r.trusted ?? 1) === 1,
+      allowAutonomousAutoAll: Number(r.allow_autonomous_auto_all ?? 0) === 1,
+      baselineSafetyEnabled: Number(r.baseline_safety_enabled ?? 1) === 1,
+      sandboxMode: sanitizeSandboxMode(r.sandbox_mode),
+      sandboxAllowNetwork: Number(r.sandbox_allow_network ?? 0) === 1,
+      sandboxContainerImage: r.sandbox_container_image ? String(r.sandbox_container_image) : null,
       createdAt: Number(r.created_at),
       lastOpenedAt: Number(r.last_opened_at),
     };
@@ -1026,6 +1264,7 @@ export class LocalCodeDatabase {
   deleteSession(id: string, options: { recordSyncDeletion?: boolean } = {}): boolean {
     const loopId = this.getMeta<{ loopId?: string }>(`review:${id}`)?.loopId;
     this.deleteMeta(`review:${id}`);
+    this.deleteMeta(`codexExecTurns:${id}`);
     // A "Fix and re-review" loop goes with the last of its review chats
     if (loopId) {
       const loop = this.getMeta<{ reviewSessionIds: string[] }>(`reviewLoop:${loopId}`);
@@ -1389,6 +1628,15 @@ export class LocalCodeDatabase {
     return Number(res.changes);
   }
 
+  /** Remembers that a Codex turn ran with `codex exec` though the chat would use the app-server. */
+  saveCodexExecTurn(sessionId: string, turn: CodexExecTurn): void {
+    this.setMeta(`codexExecTurns:${sessionId}`, [...this.listCodexExecTurns(sessionId), turn].slice(-200));
+  }
+
+  listCodexExecTurns(sessionId: string): CodexExecTurn[] {
+    return this.getMeta<CodexExecTurn[]>(`codexExecTurns:${sessionId}`) ?? [];
+  }
+
   /** Forgets failures whose whole turn was deleted from the chat. */
   pruneTurnFailures(sessionId: string): void {
     this.db
@@ -1639,5 +1887,83 @@ export class LocalCodeDatabase {
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
       .run(cp.id, cp.sessionId, cp.turnId, cp.ref, cp.commitSha, cp.summary, cp.createdAt);
+  }
+
+  // ---- Append-only audit log ----
+
+  appendAuditEvent(event: Omit<AuditEvent, 'id'>): AuditEvent {
+    const res = this.db
+      .prepare(
+        `INSERT INTO audit_events
+          (ts, workspace_id, session_id, chain_id, turn_id, event_type, actor, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        event.ts,
+        event.workspaceId,
+        event.sessionId,
+        event.chainId,
+        event.turnId,
+        event.eventType,
+        event.actor,
+        JSON.stringify(event.details)
+      );
+    return { id: Number(res.lastInsertRowid), ...event };
+  }
+
+  listAuditEvents(filter: { sessionId?: string; chainId?: string; limit?: number; order?: 'asc' | 'desc' } = {}): AuditEvent[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.sessionId) {
+      clauses.push('session_id = ?');
+      params.push(filter.sessionId);
+    }
+    if (filter.chainId) {
+      clauses.push('chain_id = ?');
+      params.push(filter.chainId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const order = filter.order === 'asc' ? 'ASC' : 'DESC';
+    const hasLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) && filter.limit > 0;
+    const limitSql = hasLimit ? 'LIMIT ?' : '';
+    if (hasLimit) params.push(Math.floor(filter.limit!));
+    const rows = this.db
+      .prepare(
+        `SELECT id, ts, workspace_id, session_id, chain_id, turn_id, event_type, actor, details_json
+         FROM audit_events ${where} ORDER BY ts ${order}, id ${order} ${limitSql}`
+      )
+      .all(...params) as Array<{
+      id: number;
+      ts: number;
+      workspace_id: string | null;
+      session_id: string | null;
+      chain_id: string | null;
+      turn_id: string | null;
+      event_type: string;
+      actor: string;
+      details_json: string;
+    }>;
+    return rows.map((r) => {
+      let details: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(r.details_json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          details = parsed as Record<string, unknown>;
+        }
+      } catch {
+        details = {};
+      }
+      return {
+        id: r.id,
+        ts: r.ts,
+        workspaceId: r.workspace_id,
+        sessionId: r.session_id,
+        chainId: r.chain_id,
+        turnId: r.turn_id,
+        eventType: r.event_type as AuditEventType,
+        actor: r.actor,
+        details,
+      };
+    });
   }
 }

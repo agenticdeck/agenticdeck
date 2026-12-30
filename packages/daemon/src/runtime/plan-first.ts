@@ -19,7 +19,7 @@ export const APPROVE_PLAN_PROMPT =
 export class PlanApprovalError extends Error {
   constructor(
     message: string,
-    readonly status: 404 | 409
+    readonly status: 400 | 404 | 409
   ) {
     super(message);
     this.name = 'PlanApprovalError';

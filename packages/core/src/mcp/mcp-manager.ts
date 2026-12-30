@@ -1,12 +1,72 @@
+import crypto from 'node:crypto';
 import type { McpServerConfig, McpServerStatus, McpToolInfo } from '../types/index.js';
 import type { AgentTool } from '../tools/types.js';
 import { truncateToolOutput } from '../context/context-manager.js';
 import { McpServerConnection } from './mcp-client.js';
 
+export interface McpSchemaHashStore {
+  get(serverId: string): string | null;
+  set(serverId: string, hash: string): void;
+  delete(serverId: string): void;
+}
+
+export interface McpManagerOptions {
+  /** Persists last-accepted tool-schema SHA-256 hashes across restarts. Defaults to an in-memory map. */
+  schemaHashStore?: McpSchemaHashStore;
+}
+
+function canonicalizeJson(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(canonicalizeJson);
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(value as Record<string, unknown>).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of keys) {
+    const v = (value as Record<string, unknown>)[key];
+    if (v !== undefined) out[key] = canonicalizeJson(v);
+  }
+  return out;
+}
+
+/**
+ * Computes a deterministic SHA-256 hex digest of an MCP server's normalized `tools/list`
+ * (tool names, descriptions, and canonicalized input schemas) to detect unexpected changes.
+ */
+export function computeMcpSchemaHash(
+  tools: ReadonlyArray<Pick<McpToolInfo, 'name' | 'description' | 'inputSchema'>>
+): string {
+  const normalized = [...tools]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((t) => ({
+      name: t.name,
+      description: t.description ?? '',
+      inputSchema: canonicalizeJson(t.inputSchema ?? {}),
+    }));
+  return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+}
+
+function createMemoryHashStore(): McpSchemaHashStore {
+  const map = new Map<string, string>();
+  return {
+    get: (id) => map.get(id) ?? null,
+    set: (id, hash) => {
+      map.set(id, hash);
+    },
+    delete: (id) => {
+      map.delete(id);
+    },
+  };
+}
+
 export class McpManager {
   private readonly configs = new Map<string, McpServerConfig>();
   private readonly connections = new Map<string, McpServerConnection>();
   private readonly lastErrors = new Map<string, string>();
+  private readonly currentSchemaHashes = new Map<string, string>();
+  private readonly schemaHashStore: McpSchemaHashStore;
+
+  constructor(options: McpManagerOptions = {}) {
+    this.schemaHashStore = options.schemaHashStore ?? createMemoryHashStore();
+  }
 
   loadConfigs(servers: McpServerConfig[]): void {
     const incomingIds = new Set(servers.map((s) => s.id));
@@ -26,6 +86,7 @@ export class McpManager {
       existing.disconnect();
       this.connections.delete(config.id);
     }
+    this.currentSchemaHashes.delete(config.id);
     this.lastErrors.delete(config.id);
     this.configs.set(config.id, config);
   }
@@ -34,9 +95,13 @@ export class McpManager {
     this.disconnectServer(id);
     this.configs.delete(id);
     this.lastErrors.delete(id);
+    this.schemaHashStore.delete(id);
   }
 
-  async connectServer(id: string): Promise<McpServerStatus> {
+  async connectServer(
+    id: string,
+    options?: { acceptSchemaChange?: boolean }
+  ): Promise<McpServerStatus> {
     const cfg = this.configs.get(id);
     if (!cfg) {
       throw new Error(`MCP server not found: ${id}`);
@@ -44,6 +109,9 @@ export class McpManager {
 
     const existing = this.connections.get(id);
     if (existing?.connected) {
+      if (options?.acceptSchemaChange) {
+        return this.acceptServerSchema(id) ?? this.getServerStatus(id)!;
+      }
       return this.getServerStatus(id)!;
     }
 
@@ -57,9 +125,35 @@ export class McpManager {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastErrors.set(id, msg);
       this.connections.delete(id);
+      this.currentSchemaHashes.delete(id);
       throw err;
     }
+
+    const schemaHash = computeMcpSchemaHash(conn.tools);
+    this.currentSchemaHashes.set(id, schemaHash);
+
+    const acceptedHash = this.schemaHashStore.get(id);
+    if (acceptedHash === null || options?.acceptSchemaChange) {
+      this.schemaHashStore.set(id, schemaHash);
+    } else if (acceptedHash !== schemaHash) {
+      console.warn(
+        `[MCP] Schema changed for server "${cfg.name}" (${id}): ` +
+          `expected ${acceptedHash.slice(0, 12)}..., got ${schemaHash.slice(0, 12)}...`
+      );
+    }
+
     return this.getServerStatus(id)!;
+  }
+
+  /** Accepts the currently connected server's tool schema hash so the warning clears. */
+  acceptServerSchema(id: string): McpServerStatus | null {
+    if (!this.configs.has(id)) return null;
+    const currentHash = this.currentSchemaHashes.get(id);
+    const conn = this.connections.get(id);
+    if (conn?.connected && currentHash) {
+      this.schemaHashStore.set(id, currentHash);
+    }
+    return this.getServerStatus(id);
   }
 
   disconnectServer(id: string): void {
@@ -68,6 +162,7 @@ export class McpManager {
       conn.disconnect();
       this.connections.delete(id);
     }
+    this.currentSchemaHashes.delete(id);
   }
 
   disconnectAll(): void {
@@ -80,11 +175,20 @@ export class McpManager {
     const config = this.configs.get(id);
     if (!config) return null;
     const conn = this.connections.get(id);
+    const connected = Boolean(conn?.connected);
+    const schemaHash = connected ? this.currentSchemaHashes.get(id) : undefined;
+    const acceptedSchemaHash = this.schemaHashStore.get(id) ?? undefined;
+    const schemaChanged = Boolean(
+      connected && schemaHash && acceptedSchemaHash && schemaHash !== acceptedSchemaHash
+    );
     return {
       config,
-      connected: Boolean(conn?.connected),
-      tools: conn?.connected ? conn.tools : [],
+      connected,
+      tools: connected ? conn!.tools : [],
       error: this.lastErrors.get(id),
+      ...(schemaHash ? { schemaHash } : {}),
+      ...(acceptedSchemaHash ? { acceptedSchemaHash } : {}),
+      schemaChanged,
     };
   }
 

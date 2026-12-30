@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Shield } from 'lucide-react';
 import type { ApprovalMode, SessionBackend } from '../types';
+import type { CodexTransport } from '../utils/codex-transport';
 import { activeApprovalModeOption, getApprovalModeOptions } from '../utils/approval-mode';
 import { moveIndex } from '../utils/sidebar-menu';
 
 export interface ApprovalModePickerProps {
   value: ApprovalMode;
   backend: SessionBackend;
+  codexTransport: CodexTransport;
   disabled?: boolean;
   onChange: (mode: ApprovalMode) => void | Promise<void>;
 }
@@ -18,6 +20,7 @@ export interface ApprovalModePickerProps {
 export const ApprovalModePicker: React.FC<ApprovalModePickerProps> = ({
   value,
   backend,
+  codexTransport,
   disabled = false,
   onChange,
 }) => {
@@ -26,8 +29,8 @@ export const ApprovalModePicker: React.FC<ApprovalModePickerProps> = ({
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const options = useMemo(() => getApprovalModeOptions(backend), [backend]);
-  const current = useMemo(() => activeApprovalModeOption(backend, value), [backend, value]);
+  const options = useMemo(() => getApprovalModeOptions(backend, codexTransport), [backend, codexTransport]);
+  const current = useMemo(() => activeApprovalModeOption(backend, value, codexTransport), [backend, value, codexTransport]);
 
   const menuItems = () =>
     Array.from(

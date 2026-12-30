@@ -1,16 +1,25 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import {
+  controlsCacheReuse,
+  controlsSlotSave,
+  controlsSpeculation,
+  DEFAULT_CACHE_REUSE_MIN,
   detectGpu,
   detectNvidia,
   downloadHfGguf,
   downloadToFile,
   EMBEDDING_MODEL,
-  controlsSpeculation,
   engineFlags,
+  engineSupportsCacheReuse,
+  engineSupportsKvCache,
+  engineSupportsSlots,
+  engineSupportsSlotSave,
   getDefaultModelDirs,
   getInstalledEngine,
+  getKvSlotsDir,
   installEngine,
   isMoeModel,
   listHfGgufFiles,
@@ -22,21 +31,30 @@ import {
   freeMemory,
   loadBytes,
   planLoad,
+  pruneSlotCache,
   readAvailableRam,
   NativeModelServer,
   recommendedVariant,
   removeEngine,
+  removeSessionSlots,
+  restoreSlot,
+  saveSlot,
   scanNativeModels,
+  slotCacheMaxBytes,
+  slotFilenameFor,
   SPEC_TYPE_FLAG,
   SPEED_TEST_PROMPT,
   speculationModes,
   nativeContextFor,
   splitArgs,
   supportedVariants,
+  touchSlotFile,
+  wantsKvCacheQuant,
   wantsMoeOffload,
   type EngineInstallProgress,
   type FreeMemory,
   type GpuInfo,
+  type KvCacheQuant,
   type LoadPlan,
   type InstalledEngine,
   type MemoryBudget,
@@ -98,6 +116,15 @@ export interface NativeJob {
   finishedAt?: number;
 }
 
+const UNLOAD_SLOT_SAVE_TIMEOUT_MS = 5_000;
+
+/** The helper model (`native-helper-service.ts`), which gives way to the main one. Neither method throws. */
+export interface NativeHelperHook {
+  /** Frees the helper's memory and keeps it unloaded until the returned function is called. */
+  beforeMainLoad(): Promise<() => void>;
+  close(): Promise<void>;
+}
+
 /**
  * AgenticDeck's built-in "lightweight LM Studio": installs llama.cpp, finds GGUF
  * models, downloads more from Hugging Face and runs one model at a time.
@@ -112,10 +139,17 @@ export class NativeModelService {
   private lastLoadNote: string | undefined;
   /** Speculation the saved settings asked for when the current model loaded: a change reloads it. */
   private loadedSpeculation: SpeculationMode = 'off';
+  private activeSlotKey: string | null = null;
+  private activeSlotFilename: string | null = null;
+  private slotsEndpointDisabled = false;
+  private slotQueue: Promise<unknown> = Promise.resolve();
   private comparison: AbortController | null = null;
   private closing = false;
   /** Free RAM right now; tests replace it. */
   readAvailableRam: () => Promise<number | undefined> = readAvailableRam;
+
+  /** Set by the helper service, if there is one. */
+  helper: NativeHelperHook | null = null;
 
   constructor(private db: LocalCodeDatabase) {}
 
@@ -166,14 +200,28 @@ export class NativeModelService {
     const state = this.server.getState();
     const loaded = state.status === 'loaded' ? models.find((m) => m.id === state.modelId) : undefined;
     if (!free?.shared || !loaded) return free;
-    return { ...free, bytes: free.bytes + loadBytes(loaded, state.contextLength ?? 0) };
+    const loadedKvQuant: 'f16' | 'q8_0' = state.options?.kvCacheQuant === 'q8_0' ? 'q8_0' : 'f16';
+    return { ...free, bytes: free.bytes + loadBytes(loaded, state.contextLength ?? 0, loadedKvQuant) };
+  }
+
+  /** Whether saved settings + installed engine will use q8_0 KV cache (for memory estimates). */
+  private async savedKvQuant(): Promise<'f16' | 'q8_0'> {
+    const s = this.db.getSettings();
+    const engine = await this.activeEngine();
+    if (!engine) return 'f16';
+    const wanted = wantsKvCacheQuant({
+      setting: s.kvCacheQuant ?? 'auto',
+      flashAttention: s.nativeFlashAttention ?? 'auto',
+      extraArgs: splitArgs(s.nativeExtraArgs ?? ''),
+    });
+    return wanted && engineSupportsKvCache(await engineFlags(engine)) ? 'q8_0' : 'f16';
   }
 
   /** The context this model would load with by itself, and whether memory is too short for it. */
-  private savedPlan(model: NativeModelFile, free: FreeMemory | undefined): LoadPlan {
+  private savedPlan(model: NativeModelFile, free: FreeMemory | undefined, kvQuant: 'f16' | 'q8_0' = 'f16'): LoadPlan {
     const s = this.db.getSettings();
     const wanted = nativeContextFor(model, s.nativeModelContext, s.nativeContextLength ?? 16384);
-    return planLoad(model, wanted, Boolean(s.nativeModelContext?.[model.id]), free);
+    return planLoad(model, wanted, Boolean(s.nativeModelContext?.[model.id]), free, kvQuant);
   }
 
   /** Library plus hints about where each model would run and with what context (Settings → Local models). */
@@ -181,12 +229,17 @@ export class NativeModelService {
     const budget = await this.memory();
     const models = await this.listModels();
     const free = await this.freeForNextLoad(models);
+    const kvQuant = await this.savedKvQuant();
     const fallback = this.db.getSettings().nativeContextLength ?? 16384;
     return models.map((m) => {
-      const plan = planLoad(m, nativeContextFor(m, undefined, fallback), false, free);
+      const plan = planLoad(m, nativeContextFor(m, undefined, fallback), false, free, kvQuant);
       return {
         ...m,
-        fit: modelFit(m.sizeBytes, isMoeModel(m), budget),
+        fit: modelFit(m.sizeBytes, isMoeModel(m), budget, {
+          contextLength: plan.contextLength,
+          contextBytesPerToken: m.contextBytesPerToken,
+          kvCacheQuant: kvQuant,
+        }),
         defaultContextLength: plan.contextLength,
         memoryShort: plan.short,
       };
@@ -199,6 +252,7 @@ export class NativeModelService {
     const state = this.server.getState();
     const files = await this.listModels();
     const free = await this.freeForNextLoad(files);
+    const kvQuant = await this.savedKvQuant();
     const models = files.map<ModelInfo>((m) => {
       const loaded = state.status === 'loaded' && state.modelId === m.id;
       return {
@@ -209,7 +263,7 @@ export class NativeModelService {
         contextLength:
           loaded && state.contextLength
             ? state.contextLength
-            : this.savedPlan(m, free).contextLength,
+            : this.savedPlan(m, free, kvQuant).contextLength,
         maxContextLength: m.maxContextLength,
         quantization: m.quantization,
         architecture: m.architecture,
@@ -268,9 +322,24 @@ export class NativeModelService {
       contextLength,
       gpuLayers: overrides.gpuLayers ?? s.nativeGpuLayers ?? -1,
       flashAttention: overrides.flashAttention ?? s.nativeFlashAttention ?? 'auto',
+      kvCacheQuant: overrides.kvCacheQuant ?? s.kvCacheQuant ?? 'auto',
       useMmproj: overrides.useMmproj ?? s.nativeUseMmproj ?? true,
       extraArgs: overrides.extraArgs ?? splitArgs(s.nativeExtraArgs ?? ''),
     };
+  }
+
+  /** Whether to pass `-ctk q8_0 -ctv q8_0`: wanted for this load and known to the installed engine. */
+  private async useKvCacheQ8(
+    engine: InstalledEngine,
+    opts: NativeLoadOptions,
+    setting: KvCacheQuant | undefined
+  ): Promise<boolean> {
+    const wanted = wantsKvCacheQuant({
+      setting: setting ?? this.db.getSettings().kvCacheQuant ?? 'auto',
+      flashAttention: opts.flashAttention,
+      extraArgs: opts.extraArgs,
+    });
+    return wanted && engineSupportsKvCache(await engineFlags(engine));
   }
 
   /** Whether to pass `--moe-cache-fit`: wanted for this model and known to the installed engine. */
@@ -294,6 +363,145 @@ export class NativeModelService {
     const run = this.loadLock.then(fn, fn);
     this.loadLock = run.catch(() => {});
     return run;
+  }
+
+  /** Runs a main-model load with the helper model out of memory. */
+  private async withoutHelper<T>(fn: () => Promise<T>): Promise<T> {
+    const release = await this.helper?.beforeMainLoad();
+    try {
+      return await fn();
+    } finally {
+      release?.();
+    }
+  }
+
+  private withSlotLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.slotQueue.then(fn, fn);
+    this.slotQueue = run.catch(() => {});
+    return run;
+  }
+
+  private resetSlotState(): void {
+    this.activeSlotKey = null;
+    this.activeSlotFilename = null;
+    this.slotsEndpointDisabled = false;
+  }
+
+  private activeSlotContext(sessionId: string): {
+    baseUrl: string;
+    dir: string;
+    filename: string;
+    key: string;
+  } | null {
+    if (this.slotsEndpointDisabled) return null;
+    const state = this.server.getState();
+    if (state.status !== 'loaded' || !state.baseUrl || !state.modelId) return null;
+    const dir = state.options?.slotSavePath;
+    if (!dir) return null;
+    const kvQuant: 'f16' | 'q8_0' = state.options?.kvCacheQuant === 'q8_0' ? 'q8_0' : 'f16';
+    const contextLength = state.contextLength ?? state.options?.contextLength ?? 0;
+    const engineTag = state.engineTag ?? 'unknown';
+    const filename = slotFilenameFor({
+      sessionId,
+      modelId: state.modelId,
+      kvQuant,
+      contextLength,
+      engineTag,
+    });
+    const key = `${sessionId}\0${state.modelId}\0${kvQuant}\0${contextLength}\0${engineTag}`;
+    return { baseUrl: state.baseUrl, dir, filename, key };
+  }
+
+  private async saveSlotBestEffort(
+    baseUrl: string,
+    dir: string,
+    filename: string,
+    timeoutMs?: number
+  ): Promise<void> {
+    try {
+      const res = await saveSlot(baseUrl, filename, timeoutMs ? { timeoutMs } : undefined);
+      if (res.unsupported) {
+        this.slotsEndpointDisabled = true;
+        return;
+      }
+      if (res.ok) {
+        await touchSlotFile(dir, filename);
+        await pruneSlotCache(dir, slotCacheMaxBytes(), filename);
+      }
+    } catch {
+      // Best-effort KV slot persistence; never fail a turn or shutdown.
+    }
+  }
+
+  private async saveCurrentSlotBeforeStop(): Promise<void> {
+    await this.withSlotLock(async () => {
+      if (this.slotsEndpointDisabled || !this.activeSlotFilename) return;
+      const state = this.server.getState();
+      const dir = state.options?.slotSavePath;
+      if (state.status !== 'loaded' || !state.baseUrl || !dir) return;
+      await this.saveSlotBestEffort(state.baseUrl, dir, this.activeSlotFilename, UNLOAD_SLOT_SAVE_TIMEOUT_MS);
+    });
+  }
+
+  /**
+   * Ensures slot 0 holds `sessionId`'s KV cache if slot caching is active on the running server.
+   * No-op when already active, saves the previous session's slot before restoring the new one.
+   */
+  async prepareSlotForSession(sessionId: string): Promise<void> {
+    await this.withSlotLock(async () => {
+      const ctx = this.activeSlotContext(sessionId);
+      if (!ctx) return;
+      if (this.activeSlotFilename === ctx.filename) return;
+      if (this.activeSlotFilename) {
+        await this.saveSlotBestEffort(ctx.baseUrl, ctx.dir, this.activeSlotFilename);
+      }
+      const exists = await fs
+        .stat(path.join(ctx.dir, ctx.filename))
+        .then((s) => s.isFile())
+        .catch(() => false);
+      if (exists) {
+        const res = await restoreSlot(ctx.baseUrl, ctx.filename);
+        if (res.unsupported) {
+          this.slotsEndpointDisabled = true;
+          return;
+        }
+        if (res.ok) {
+          await touchSlotFile(ctx.dir, ctx.filename);
+        }
+      }
+      this.activeSlotKey = ctx.key;
+      this.activeSlotFilename = ctx.filename;
+    });
+  }
+
+  /** Best-effort save of `sessionId`'s active slot and LRU cache pruning. Never throws. */
+  async saveActiveSlot(sessionId: string): Promise<void> {
+    await this.withSlotLock(async () => {
+      const ctx = this.activeSlotContext(sessionId);
+      if (!ctx) return;
+      await this.saveSlotBestEffort(ctx.baseUrl, ctx.dir, ctx.filename);
+    });
+  }
+
+  /** Clears in-memory slot tracking (used for `readOnly` reviews, `/btw`, and `compareSpeed`). */
+  markSlotDirty(): void {
+    this.activeSlotKey = null;
+    this.activeSlotFilename = null;
+  }
+
+  /** Removes persisted KV-cache slot files belonging to `sessionId` (best-effort). */
+  async deleteSessionSlots(sessionId: string): Promise<void> {
+    await this.withSlotLock(async () => {
+      if (this.activeSlotKey?.startsWith(`${sessionId}\0`)) {
+        this.activeSlotKey = null;
+        this.activeSlotFilename = null;
+      }
+      try {
+        await removeSessionSlots(getKvSlotsDir(), sessionId);
+      } catch {
+        // Best-effort cleanup; never block session deletion.
+      }
+    });
   }
 
   private async speculationSupported(): Promise<boolean> {
@@ -334,15 +542,24 @@ export class NativeModelService {
    * Lowers `opts.contextLength` to what the free memory allows and returns the context to compare the
    * result with (a lowered default needs no note). Throws rather than exhaust memory shared with the GPU.
    */
-  private async fitToMemory(model: NativeModelFile, opts: NativeLoadOptions, overrides: NativeLoadOverrides): Promise<number> {
+  private async fitToMemory(
+    model: NativeModelFile,
+    opts: NativeLoadOptions,
+    overrides: NativeLoadOverrides,
+    kvQuant: 'f16' | 'q8_0' = 'f16'
+  ): Promise<number> {
     // The model being replaced gives its memory back first, so the reading is right
-    if ((await this.free())?.shared) await this.server.unload();
+    if ((await this.free())?.shared) {
+      await this.saveCurrentSlotBeforeStop();
+      this.resetSlotState();
+      await this.server.unload();
+    }
     const free = await this.free();
     const chosen = Boolean(overrides.contextLength || this.db.getSettings().nativeModelContext?.[model.id]);
     const projector =
       opts.useMmproj && model.mmprojPath ? await fs.stat(model.mmprojPath).then((s) => s.size, () => 0) : 0;
     const wanted = opts.contextLength;
-    const plan = planLoad({ ...model, sizeBytes: model.sizeBytes + projector }, wanted, chosen, free);
+    const plan = planLoad({ ...model, sizeBytes: model.sizeBytes + projector }, wanted, chosen, free, kvQuant);
     if (plan.short && !overrides.allowLowMemory) {
       const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
       throw new Error(
@@ -354,9 +571,17 @@ export class NativeModelService {
     return chosen ? wanted : plan.contextLength;
   }
 
-  private async loadUnlocked(
+  private loadUnlocked(
     modelId: string,
     overrides: NativeLoadOverrides = {},
+    signal?: AbortSignal
+  ): Promise<NativeServerState> {
+    return this.withoutHelper(() => this.loadWithRetries(modelId, overrides, signal));
+  }
+
+  private async loadWithRetries(
+    modelId: string,
+    overrides: NativeLoadOverrides,
     signal?: AbortSignal
   ): Promise<NativeServerState> {
     const engine = await this.activeEngine();
@@ -366,7 +591,8 @@ export class NativeModelService {
     const model = (await this.listModels()).find((m) => m.id === modelId);
     if (!model) throw new Error(`Model "${modelId}" was not found in the native model folders.`);
     const opts = this.loadOptions(model, overrides);
-    const requestedContext = await this.fitToMemory(model, opts, overrides);
+    const wantedKvQ8 = await this.useKvCacheQ8(engine, opts, overrides.kvCacheQuant);
+    const requestedContext = await this.fitToMemory(model, opts, overrides, wantedKvQ8 ? 'q8_0' : 'f16');
     const saved = await this.savedSpeculation(engine, model);
     // Checked against this load's own extra arguments, which a manual load may override
     const speculation = await this.usableSpeculation(
@@ -376,23 +602,48 @@ export class NativeModelService {
       overrides.speculation ?? this.db.getSettings().nativeModelSpeculation?.[model.id] ?? 'off'
     );
     const wantedMoe = await this.useMoeCacheFit(engine, model, opts, overrides.moeOffload);
+    const flags = await engineFlags(engine);
+    const wantedSlotSave = engineSupportsSlotSave(flags) && !controlsSlotSave(opts.extraArgs);
+    const wantedSlotsEndpoint = wantedSlotSave && engineSupportsSlots(flags);
+    const wantedCacheReuse = engineSupportsCacheReuse(flags) && !controlsCacheReuse(opts.extraArgs);
     let useMoe = wantedMoe;
+    let useKvQ8 = wantedKvQ8;
     let useSpeculation = speculation !== 'off';
+    let useCacheReuse = wantedCacheReuse;
+    let useSlotSave = wantedSlotSave;
     let moeError = '';
+    let kvError = '';
     let speculationError = '';
-    // Failed loads drop the optional speed-ups first (MoE offloading, then speculation),
-    // then, when memory is short, halve the context (down to 8K)
+    let cacheReuseError = '';
+    let slotSaveError = '';
+    await this.saveCurrentSlotBeforeStop();
+    // Failed loads drop optional flags first (--cache-reuse, --slot-save-path, MoE offloading, q8_0 KV cache,
+    // then speculation), then, when memory is short, halve the context (down to 8K)
     for (;;) {
       opts.moeCacheFit = useMoe;
+      opts.kvCacheQuant = useKvQ8 ? 'q8_0' : 'f16';
       opts.speculation = useSpeculation && speculation !== 'off' ? speculation : undefined;
+      opts.slotSavePath = useSlotSave ? getKvSlotsDir() : undefined;
+      opts.enableSlotsEndpoint = useSlotSave && wantedSlotsEndpoint;
+      opts.cacheReuse = useCacheReuse ? DEFAULT_CACHE_REUSE_MIN : undefined;
       signal?.throwIfAborted();
       try {
         const state = await this.server.load(engine, model, { ...opts });
+        this.resetSlotState();
         this.loadedSpeculation = saved;
         this.lastLoadNote =
           [
+            wantedCacheReuse && !useCacheReuse
+              ? `Loading with KV-cache reuse (--cache-reuse) failed (${cacheReuseError}), so ${model.name} was loaded without it.`
+              : undefined,
+            wantedSlotSave && !useSlotSave
+              ? `Loading with KV-cache disk slots (--slot-save-path) failed (${slotSaveError}), so ${model.name} was loaded without them.`
+              : undefined,
             wantedMoe && !useMoe
               ? `Loading with automatic MoE offloading failed (${moeError}), so ${model.name} was loaded without it.`
+              : undefined,
+            wantedKvQ8 && !useKvQ8
+              ? `Loading with q8_0 KV-cache quantization failed (${kvError}), so ${model.name} was loaded with full-precision (f16) KV cache instead.`
               : undefined,
             speculation !== 'off' && !useSpeculation
               ? `Loading with speculative decoding failed (${speculationError}), so ${model.name} was loaded without it.`
@@ -406,9 +657,24 @@ export class NativeModelService {
         return { ...state, note: this.lastLoadNote };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (useCacheReuse) {
+          useCacheReuse = false;
+          cacheReuseError = msg.slice(0, 200);
+          continue;
+        }
+        if (useSlotSave) {
+          useSlotSave = false;
+          slotSaveError = msg.slice(0, 200);
+          continue;
+        }
         if (useMoe) {
           useMoe = false;
           moeError = msg.slice(0, 200);
+          continue;
+        }
+        if (useKvQ8) {
+          useKvQ8 = false;
+          kvError = msg.slice(0, 200);
           continue;
         }
         const memory = isMemoryError(msg + ' ' + this.server.getLogs().slice(-40).join(' '));
@@ -461,7 +727,11 @@ export class NativeModelService {
 
   async unload(): Promise<void> {
     this.cancelComparison('Stopped because the model was unloaded.');
-    await this.withLock(() => this.server.unload());
+    await this.withLock(async () => {
+      await this.saveCurrentSlotBeforeStop();
+      this.resetSlotState();
+      await this.server.unload();
+    });
   }
 
   private cancelComparison(reason: string): void {
@@ -496,7 +766,7 @@ export class NativeModelService {
       'compare',
       `Speed comparison: ${model.name}`,
       (j, signal) =>
-        this.withLock(() => this.runComparison(j, engine, model, signal)).finally(() => {
+        this.withLock(() => this.withoutHelper(() => this.runComparison(j, engine, model, signal))).finally(() => {
           if (this.comparison === controller) this.comparison = null;
         }),
       controller
@@ -515,6 +785,7 @@ export class NativeModelService {
     const before = this.server.getState();
     const beforeNote = this.lastLoadNote;
     const beforeSpeculation = this.loadedSpeculation;
+    this.markSlotDirty();
     // Unloading is what interrupts a load in progress
     const interrupt = () => void this.server.unload();
     signal.addEventListener('abort', interrupt);
@@ -546,10 +817,12 @@ export class NativeModelService {
           : undefined;
       if (previous && before.options) {
         await this.server.load(engine, previous, before.options);
+        this.resetSlotState();
         this.lastLoadNote = beforeNote;
         this.loadedSpeculation = beforeSpeculation;
       } else {
         await this.server.unload();
+        this.resetSlotState();
         this.lastLoadNote = undefined;
       }
     }
@@ -689,6 +962,9 @@ export class NativeModelService {
   async close(): Promise<void> {
     this.closing = true;
     for (const c of this.controllers.values()) c.abort();
+    await this.helper?.close();
+    await this.saveCurrentSlotBeforeStop();
+    this.resetSlotState();
     await this.server.unload();
   }
 }

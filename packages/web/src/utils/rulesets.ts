@@ -36,6 +36,8 @@ export const SHIPPED_BUILTIN_HASHES: readonly string[] = [
   '940cd55e',
   'fe5eae36',
   '58a6d656',
+  '05153338',
+  '10fe90da',
 ];
 
 /** True for a stored built-in whose text the user really changed. */
