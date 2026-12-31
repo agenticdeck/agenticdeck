@@ -117,7 +117,7 @@
           <span>4. Tests</span>
         </div>
       </div>
-      <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. You can also queue a chain to start after other chains finish, or run prompts and chains on a schedule. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a chain or schedule runs.</p>
+      <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. You can also queue a chain to start after other chains finish, or run prompts and chains on a schedule. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a desktop chain or schedule runs—or run chains headlessly in CI and Docker with <code>local_code run-chain</code>.</p>
     </section>
 
     <section id="forecast" class="section wrap">
@@ -215,6 +215,7 @@
         </div>
         <figcaption>Illustration of a handover. Pick an agent to see it take over.</figcaption>
       </figure>
+      <p class="after"><strong>Two-model Approve Plan:</strong> draft an implementation plan with a strong cloud model, then approve it straight into a faster or local model to execute—keeping quality high without burning frontier quota on boilerplate.</p>
     </section>
 
     <section id="local" class="section wrap">
@@ -245,21 +246,26 @@
         <ol class="steps">
           <li><h3>Drop the AppImage anywhere</h3><p>No installer, no root, no Flatpak sandbox fights. All data lives beside the file.</p></li>
           <li><h3>Hold the mic and talk</h3><p>Dictate tasks locally with whisper.cpp—no cloud audio. Review the transcript, tweak if needed and hit Send.</p></li>
-          <li><h3>Connect your tools in one click</h3><p>Auto-detects Godot 4 (including Steam installs), Blender and Playwright so agents can build, run and read errors.</p></li>
+          <li><h3>Connect your tools in one click</h3><p>Auto-detects Godot 4 (including Steam installs), Blender and Playwright so agents can build, run, read errors and capture Godot frame sequences to catch flicker, lighting or animation bugs.</p></li>
           <li><h3>Ship, test, or undo a turn</h3><p>Accept changes hunk by hunk, preview dev servers in-app, or roll back any turn via its git checkpoint.</p></li>
         </ol>
       </div>
       <p class="after">Voice input uses whisper.cpp on your device, so recordings never leave your machine. On the Steam Deck it runs on the CPU, so start with a small voice model.</p>
-      <h3 class="after"><strong>Steam Deck real-world notes</strong></h3>
-      <p class="after">Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.</p>
-      <dl class="facts">
-        <div><dt>App memory, idle</dt><dd>326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.</dd></div>
-        <div><dt>Voice input</dt><dd>The Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.</dd></div>
-        <div><dt>1280×800</dt><dd>The start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.</dd></div>
-        <div><dt>Chat model</dt><dd>Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.</dd></div>
-        <div><dt>Gaming Mode (as a Non-Steam Game)</dt><dd>Works from 0.13.5 on, including the on-screen keyboard (STEAM + X), local models, and your GitHub and Antigravity logins. If you gave your KDE wallet a password, those two logins stay locked there: use them in Desktop Mode. The speeds above were measured in Desktop Mode.</dd></div>
-      </dl>
-      <figure class="media">
+      <p class="after"><strong>Measured on a Steam Deck:</strong> ~330 MiB idle, Qwen3.5 4B at 18–20 tok/s on Vulkan in ~4.8 GiB total RAM, and Gaming Mode supported from 0.13.5.</p>
+      <details class="disclosure">
+        <summary>See real-world Steam Deck benchmarks &amp; version notes (27 December 2026)</summary>
+        <div class="disclosure-body">
+          <p class="after">Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.</p>
+          <dl class="facts">
+            <div><dt>App memory, idle</dt><dd>326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.</dd></div>
+            <div><dt>Voice input</dt><dd>The Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.</dd></div>
+            <div><dt>1280×800</dt><dd>The start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.</dd></div>
+            <div><dt>Chat model</dt><dd>Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.</dd></div>
+            <div><dt>Gaming Mode (as a Non-Steam Game)</dt><dd>Works from 0.13.5 on, including the on-screen keyboard (STEAM + X), local models, and your GitHub and Antigravity logins. If you gave your KDE wallet a password, those two logins stay locked there: use them in Desktop Mode. The speeds above were measured in Desktop Mode.</dd></div>
+          </dl>
+        </div>
+      </details>
+      <figure class="media media-after">
         <img src="assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="1280" height="800" loading="lazy">
         <figcaption>AgenticDeck 0.12.2 on a Steam Deck in Desktop Mode, in a simulated 1280×800 window with an empty data folder.</figcaption>
       </figure>
@@ -345,6 +351,37 @@
       </div>
     </section>
 
+    <section id="gallery" class="section wrap">
+      <h2>A look inside</h2>
+      <p class="fine">Recorded with demo data. Select a screenshot to see it full size.</p>
+      <div class="gallery">
+        <figure class="media" data-slot="job-chain">
+          <video controls muted loop playsinline preload="none" width="1600" height="1000" poster="assets/job-chain-poster.jpg" src="assets/job-chain.mp4" aria-label="Silent video: a reply with three jobs is started as a chain, two jobs run in parallel, and the third runs after both are merged."></video>
+          <figcaption>Two jobs run in parallel, then merge</figcaption>
+        </figure>
+        <figure class="media" data-slot="godot">
+          <a href="assets/godot.png"><img src="assets/godot.png" alt="A chat where the agent rendered a Godot scene: a courier spaceship towing three parcels past a ringed planet, with the changed files in the Git panel." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>An agent building and visually checking a scene in Godot</figcaption>
+        </figure>
+        <figure class="media" data-slot="chat">
+          <a href="assets/chat.png"><img src="assets/chat.png" alt="A finished chat turn: a summary, the list of changed files and a plan with all four steps ticked." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>A finished turn with its plan and changed files</figcaption>
+        </figure>
+        <figure class="media" data-slot="review">
+          <a href="assets/review.png"><img src="assets/review.png" alt="The Review changes window: a diff with Accept and Reject buttons for each file and each change." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>Accepting and rejecting changes piece by piece</figcaption>
+        </figure>
+        <figure class="media" data-slot="activity">
+          <a href="assets/activity.png"><img src="assets/activity.png" alt="The activity board: four running chats with different agents, one of them waiting for approval." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>Every running chat on the activity board</figcaption>
+        </figure>
+        <figure class="media" data-slot="phone">
+          <a href="assets/phone.png"><img src="assets/phone.png" alt="The same finished chat in the phone layout, with the plan above the message box." width="1600" height="1000" loading="lazy"></a>
+          <figcaption>The same chat on a phone</figcaption>
+        </figure>
+      </div>
+    </section>
+
     <section id="privacy" class="section wrap">
       <div class="split">
         <div>
@@ -360,15 +397,7 @@
           <li>The optional LAN phone remote accepts paired devices only; one-time pairing codes expire after 10 minutes.</li>
         </ul>
       </div>
-      <dl class="faq" aria-label="Trust and licensing FAQ">
-        <div>
-          <dt>Is this just a wrapper around Claude Code?</dt>
-          <dd>For a single chat with Claude Code, yes—AgenticDeck runs the official <code>claude</code> CLI (and <code>codex</code> or <code>agy</code> for the others) using your own login and plan. The difference is everything around the chat: queuing ordered or parallel worktree job chains, forecasting quota run-out, handing work over between cloud CLIs and native local models, running an optional test gate before merge, and opening a Pull Request when the chain finishes.</dd>
-        </div>
-        <div>
-          <dt>Is AgenticDeck open source?</dt>
-          <dd>Yes, under <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE">AGPL-3.0-or-later</a>. Anyone can read, change and share the code; modified versions that are distributed or offered over a network must share their source too. Forks use <a href="https://github.com/agenticdeck/agenticdeck/blob/main/TRADEMARKS.md">another name and logo</a>.</dd>
-        </div>
+      <dl class="faq" aria-label="Security and trust FAQ">
         <div>
           <dt>How do I know it isn't phoning home or stealing keys?</dt>
           <dd>There is no telemetry, no analytics and no AgenticDeck account or server. You can read the source and watch the traffic yourself, for example with <code>sudo ss -tunp</code> or OpenSnitch on Linux and Resource Monitor on Windows. The <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#no-telemetry-local-storage">security page</a> lists every connection the app makes on its own, such as loading its fonts from Google Fonts.</dd>
@@ -393,77 +422,14 @@
           <dt>Can I try it offline, without any account?</dt>
           <dd>Yes, with a local model. Download the engine and a model once under <strong>Settings → Local models</strong>, disconnect from the network and start a chat.</dd>
         </div>
-        <div>
-          <dt>Does using it put my code under the AGPL?</dt>
-          <dd>No. The license covers AgenticDeck itself, not the projects you work on with it or what the agents write for you.</dd>
-        </div>
-        <div>
-          <dt>Can the license be taken back later?</dt>
-          <dd>Not for a version that is already published. A future version could come under other terms, but every published one stays AGPL and can be forked.</dd>
-        </div>
-        <div>
-          <dt>Why one commit per release, and no code pull requests?</dt>
-          <dd>Development happens in a private repository, and each release is exported to the public one as a single commit with its full source. A pull request merged there would be overwritten by the next release. Bug reports and ideas are welcome in <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>.</dd>
-        </div>
-        <div>
-          <dt>Am I locked into AgenticDeck if I stop using it?</dt>
-          <dd>No. Your code stays in plain git repositories on disk, cloud-agent chats can jump back into their native CLI anytime via <strong>Continue in terminal</strong>, and local models are standard GGUF files.</dd>
-        </div>
-        <div>
-          <dt>What's the catch—is it actually free?</dt>
-          <dd>The app is free and open source. Local models run on your own hardware at zero cost; cloud agents (Claude Code, Codex, Antigravity) use your own existing CLI install and plan.</dd>
-        </div>
-        <div>
-          <dt>Why an AppImage and not a Flatpak?</dt>
-          <dd>It is one portable file that keeps its data next to itself, and it runs your own git, shell commands, agent CLIs and downloaded engines directly. A sandboxed Flatpak would have to reach outside for all of that. There is no Flatpak build.</dd>
-        </div>
-        <div>
-          <dt>Is there a macOS version?</dt>
-          <dd>No. Releases cover Windows and Linux only. Some of the code handles macOS, but it isn’t built or tested there, and voice input is unavailable on macOS.</dd>
-        </div>
-        <div>
-          <dt>How does it use Claude Code, Codex and Antigravity?</dt>
-          <dd>It runs the official CLI installed on your computer. You sign in through the CLI’s own login with your own account, and the vendor’s terms and limits apply. AgenticDeck doesn’t copy your login or get around those limits: when one is reached, a job chain waits for the reset or continues with another agent you chose. It is not affiliated with Anthropic, OpenAI or Google.</dd>
-        </div>
       </dl>
-    </section>
-
-    <section id="gallery" class="section wrap">
-      <h2>A look inside</h2>
-      <p class="fine">Recorded with demo data. Select a screenshot to see it full size.</p>
-      <div class="gallery">
-        <figure class="media" data-slot="job-chain">
-          <video controls muted loop playsinline preload="none" width="1600" height="1000" poster="assets/job-chain-poster.jpg" src="assets/job-chain.mp4" aria-label="Silent video: a reply with three jobs is started as a chain, two jobs run in parallel, and the third runs after both are merged."></video>
-          <figcaption>Two jobs run in parallel, then merge</figcaption>
-        </figure>
-        <figure class="media" data-slot="godot">
-          <a href="assets/godot.png"><img src="assets/godot.png" alt="A chat where the agent rendered a Godot scene: a courier spaceship towing three parcels past a ringed planet, with the changed files in the Git panel." width="1600" height="1000" loading="lazy"></a>
-          <figcaption>An agent building a scene in Godot</figcaption>
-        </figure>
-        <figure class="media" data-slot="chat">
-          <a href="assets/chat.png"><img src="assets/chat.png" alt="A finished chat turn: a summary, the list of changed files and a plan with all four steps ticked." width="1600" height="1000" loading="lazy"></a>
-          <figcaption>A finished turn with its plan and changed files</figcaption>
-        </figure>
-        <figure class="media" data-slot="review">
-          <a href="assets/review.png"><img src="assets/review.png" alt="The Review changes window: a diff with Accept and Reject buttons for each file and each change." width="1600" height="1000" loading="lazy"></a>
-          <figcaption>Accepting and rejecting changes piece by piece</figcaption>
-        </figure>
-        <figure class="media" data-slot="activity">
-          <a href="assets/activity.png"><img src="assets/activity.png" alt="The activity board: four running chats with different agents, one of them waiting for approval." width="1600" height="1000" loading="lazy"></a>
-          <figcaption>Every running chat on the activity board</figcaption>
-        </figure>
-        <figure class="media" data-slot="phone">
-          <a href="assets/phone.png"><img src="assets/phone.png" alt="The same finished chat in the phone layout, with the plan above the message box." width="1600" height="1000" loading="lazy"></a>
-          <figcaption>The same chat on a phone</figcaption>
-        </figure>
-      </div>
     </section>
 
     <section id="features" class="section-more">
       <div class="wrap more-callout">
         <div class="more-copy">
           <h2>Want the full technical breakdown?</h2>
-          <p>This page covers the highlights. The complete feature list—including hash-anchored editing, observation masking, deferred MCP loading, LSP symbol navigation, path-scoped rules, Tailscale HTTPS phone setup, architecture and build instructions—lives in the GitHub repository.</p>
+          <p>This page covers the highlights. The complete feature list—including hash-anchored editing, observation masking, deferred MCP loading, LSP symbol navigation, path-scoped rules, the headless CLI/Docker runner, Tailscale HTTPS phone setup, architecture and build instructions—lives in the GitHub repository.</p>
           <div class="more-actions">
             <a class="btn" href="https://github.com/agenticdeck/agenticdeck#everything-in-agenticdeck">Read the full feature list on GitHub →</a>
             <a class="btn is-other" href="https://github.com/agenticdeck/agenticdeck/blob/main/CHANGELOG.md">View changelog</a>
@@ -472,8 +438,8 @@
         <ul class="more-highlights">
           <li><b>Agents &amp; review</b><span>Two-model Approve Plan, <code>/btw</code> side questions, hunk-by-hunk diff review and AI PR reviews.</span></li>
           <li><b>Under-the-hood efficiency</b><span>Hash-anchored edits, quiet shell filtering, observation masking and <code>q8_0</code> KV-cache defaults.</span></li>
-          <li><b>Tools &amp; workspaces</b><span>Deferred MCP loading with schema pinning, LSP symbol navigation and worktree <code>.env</code> auto-copy.</span></li>
-          <li><b>Games, web &amp; rules</b><span>One-click Godot, Blender and Playwright setups, path-scoped rulesets and live dev-server previews.</span></li>
+          <li><b>Tools, CI &amp; workspaces</b><span>Deferred MCP loading with schema pinning, LSP symbol navigation, worktree <code>.env</code> auto-copy and headless <code>local_code run-chain</code> in CI/Docker.</span></li>
+          <li><b>Games, web &amp; rules</b><span>One-click Godot, Blender and Playwright setups, Godot frame-sequence visual checks, path-scoped rulesets and live dev-server previews.</span></li>
         </ul>
       </div>
     </section>
@@ -515,6 +481,56 @@ pnpm install
 pnpm pack:desktop:linux</code></pre>
           <p>On Windows, end with <code>pnpm pack:desktop:win</code>. The app is written to <code>releases/</code>.</p>
         </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section wrap">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list" aria-label="General, platform and licensing FAQ">
+        <details class="faq-item">
+          <summary>Who is AgenticDeck for?</summary>
+          <p>One developer running several coding agents or local models on their own Windows or Linux machine, with chats, job chains and code review in one place. It is <strong>not</strong> a team server (no shared accounts, RBAC, SSO or central audit log), a hosted agent platform, or strong OS isolation out of the box—the optional sandbox is off by default. In a team, you can still deliver work as a Pull Request or run chains in CI with the headless runner. <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md">Security details</a>.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Is this just a wrapper around Claude Code?</summary>
+          <p>For a single chat with Claude Code, yes—AgenticDeck runs the official <code>claude</code> CLI (and <code>codex</code> or <code>agy</code> for the others) using your own login and plan. The difference is everything around the chat: queuing ordered or parallel worktree job chains, forecasting quota run-out, handing work over between cloud CLIs and native local models, running an optional test gate before merge, and opening a Pull Request when the chain finishes.</p>
+        </details>
+        <details class="faq-item">
+          <summary>What's the catch—is it actually free?</summary>
+          <p>The app is free and open source. Local models run on your own hardware at zero cost; cloud agents (Claude Code, Codex, Antigravity) use your own existing CLI install and plan.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Is there a macOS version?</summary>
+          <p>No. Releases cover Windows and Linux only. Some of the code handles macOS, but it isn’t built or tested there, and voice input is unavailable on macOS.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Why an AppImage and not a Flatpak?</summary>
+          <p>It is one portable file that keeps its data next to itself, and it runs your own git, shell commands, agent CLIs and downloaded engines directly. A sandboxed Flatpak would have to reach outside for all of that. There is no Flatpak build.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Am I locked into AgenticDeck if I stop using it?</summary>
+          <p>No. Your code stays in plain git repositories on disk, cloud-agent chats can jump back into their native CLI anytime via <strong>Continue in terminal</strong>, and local models are standard GGUF files.</p>
+        </details>
+        <details class="faq-item">
+          <summary>How does it use Claude Code, Codex and Antigravity?</summary>
+          <p>It runs the official CLI installed on your computer. You sign in through the CLI’s own login with your own account, and the vendor’s terms and limits apply. AgenticDeck doesn’t copy your login or get around those limits: when one is reached, a job chain waits for the reset or continues with another agent you chose. It is not affiliated with Anthropic, OpenAI or Google.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Is AgenticDeck open source?</summary>
+          <p>Yes, under <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE">AGPL-3.0-or-later</a>. Anyone can read, change and share the code; modified versions that are distributed or offered over a network must share their source too. Forks use <a href="https://github.com/agenticdeck/agenticdeck/blob/main/TRADEMARKS.md">another name and logo</a>.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Does using it put my code under the AGPL?</summary>
+          <p>No. The license covers AgenticDeck itself, not the projects you work on with it or what the agents write for you.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Can the license be taken back later?</summary>
+          <p>Not for a version that is already published. A future version could come under other terms, but every published one stays AGPL and can be forked.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Why one commit per release, and no code pull requests?</summary>
+          <p>Development happens in a private repository, and each release is exported to the public one as a single commit with its full source. A pull request merged there would be overwritten by the next release. Bug reports and ideas are welcome in <a href="https://github.com/agenticdeck/agenticdeck/issues">Issues</a>.</p>
+        </details>
       </div>
     </section>
   </main>

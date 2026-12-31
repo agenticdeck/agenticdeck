@@ -149,6 +149,7 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 /* Screenshots and videos (see assets/README.md) */
 .media img, .media video { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; }
 .media-section { margin-bottom: 40px; }
+.media-after { margin-top: 28px; }
 .media-wide { margin-top: clamp(36px, 5vw, 60px); }
 .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 24px; margin-top: 32px; }
 
@@ -174,6 +175,26 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .faq div { border-top: 1px solid var(--line); padding: 20px 0 24px; }
 .faq dd { margin-top: 6px; color: var(--text-2); font-size: 0.95rem; }
 .faq strong { color: var(--text); font-weight: 600; }
+
+/* Collapsible benchmark disclosure & general FAQ */
+.disclosure { margin-top: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.disclosure > summary { padding: 14px 20px; cursor: pointer; font-weight: 600; color: var(--cream); list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.disclosure > summary::-webkit-details-marker { display: none; }
+.disclosure > summary::after { content: '+'; font-size: 1.2rem; line-height: 1; color: var(--text-2); flex: none; }
+.disclosure[open] > summary::after { content: '−'; color: var(--cream); }
+.disclosure > summary:hover { color: var(--cream-hover); }
+.disclosure-body { padding: 0 20px 20px; border-top: 1px solid var(--line); }
+.disclosure-body .after { margin-top: 16px; margin-bottom: 18px; max-width: none; }
+
+.faq-list { margin-top: 28px; border-top: 1px solid var(--line); }
+.faq-item { border-bottom: 1px solid var(--line); }
+.faq-item summary { padding: 18px 0; cursor: pointer; font-size: 1.06rem; line-height: 1.35; font-weight: 600; color: var(--text); list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item summary::after { content: '+'; font-size: 1.2rem; line-height: 1; color: var(--text-2); flex: none; }
+.faq-item[open] summary::after { content: '−'; color: var(--cream); }
+.faq-item summary:hover { color: var(--cream); }
+.faq-item p { padding: 0 0 20px; color: var(--text-2); font-size: 0.96rem; max-width: 76ch; }
+.faq-item strong { color: var(--text); font-weight: 600; }
 
 /* Parallel jobs */
 .parallel { display: grid; grid-template-columns: 1fr 1.3fr; gap: 28px 64px; align-items: center; margin-top: 40px; }
