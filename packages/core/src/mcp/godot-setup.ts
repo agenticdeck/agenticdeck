@@ -245,5 +245,6 @@ function godotConfig(command: string, args: string[], env: Record<string, string
     args,
     env,
     enabled: true,
+    runsOutsideSandbox: false,
   };
 }

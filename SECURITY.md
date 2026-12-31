@@ -50,14 +50,28 @@ Built-in deny rules, on by default for each folder. They cover a short list of d
 | Antigravity | Not applied |
 
 ## Secrets in the environment
-Before agent CLIs and local-model shell commands start, AgenticDeck removes environment variables that look like secrets (cloud, git, package registry and AI provider tokens and keys, matched by name). Each CLI keeps its own provider's variables. This is matching by name, so a secret under an unusual name gets through. Hooks, MCP servers, background processes, verification commands and worktree setup commands get your environment unchanged.
+Before agent CLIs, local-model shell commands, and sandboxed hooks, stdio MCP servers, background processes, verification commands, worktree setup commands, and CLI side questions start, AgenticDeck removes environment variables that look like secrets (cloud, git, package registry and AI provider tokens and keys, matched by name). Each CLI keeps its own provider's variables. This is matching by name, so a secret under an unusual name gets through. When the sandbox is off, hooks, MCP servers, background processes, verification commands and worktree setup commands get your environment unchanged (except per-folder env hygiene when enabled).
 
 ## Sandbox
 Optional and **off by default**, set per folder under **Chat settings → Security & Sandbox**:
-- **bubblewrap** (Linux): system folders are read-only, your home folder is hidden, the project (and a worktree's git folder) is writable, and the network is off unless you allow it.
-- **Container** (Docker or Podman): the agent runs in a container that sees the project folder, without network unless you allow it.
+- **bubblewrap** (Linux): system folders are read-only, your home folder is hidden, the project (and a worktree's git folder) is writable, PID namespace is isolated (`--unshare-pid`), and the network is off unless you allow it.
+- **Container** (Docker or Podman): the agent runs in a container that sees the project folder, without network unless you allow it. Containers are named and forcibly removed (`rm -f`) on stop or timeout.
 
-It wraps agent CLI processes and local-model shell commands. It does **not** wrap local models' file tools, background processes, hooks, MCP servers, verification commands, worktree setup commands or side questions. If the selected sandbox isn't available, the turn doesn't start. A CLI needs the network to reach its service, and must be installed and signed in where the sandbox can see it: with the home folder hidden, or in the default container image, it often isn't.
+What is wrapped when a folder has a sandbox on (all fail closed if the sandbox isn't available):
+- **Agent CLI processes** (Claude Code, Codex, Antigravity) and **local-model shell commands**.
+- **Commands the app runs itself:** job-chain verification commands (`runVerifyCommand`), trusted worktree setup commands (`.localcode/worktree.json`), and background processes / dev servers (note that dev servers with network off or unpublished container ports cannot be reached from the host).
+- **Hooks (`.localcode/hooks.json`):** run in the sandbox with sanitized child environments; a `PreToolUse` hook that cannot start because of the sandbox blocks the tool call instead of letting it through.
+- **CLI `/btw` side questions and `claude mcp list`:** run in the sandbox with sanitized child environments and never fall back to running outside.
+- **Stdio MCP servers** started by AgenticDeck: run in the folder's sandbox (isolated per folder and sandbox config, terminating the whole process tree on disconnect) unless you explicitly enable the per-server **Runs outside the sandbox** switch. That switch is off by default, ignored for HTTP servers, never set by `.mcp.json` or imports, and automatically reset when `command` or `args` change. Servers started by an agent CLI remain inside that CLI's sandbox.
+- **Local models' file tools:** file reads/writes, `@` mentions, workspace skills, embeddings search, directory walks, `rg` (`--no-config --no-follow`) and git tools (`file_path`/`files` checks; `core.hooksPath` disabled with a sandbox on) stay inside the workspace view, including against symlink escapes and symlink swaps between check and open (`O_NOFOLLOW` and `/proc/self/fd` verification on Linux).
+- **Read-only tool folders:** per-folder **Read-only tool folders** let bubblewrap or containers mount specific tool directories (for example Node, pnpm or cargo under `$HOME`) read-only. The server rejects relative or missing paths, the filesystem root, the home folder itself, the app data directory, baseline-safety sensitive paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `.git/hooks`), symlinks to them, and any folder containing them, and fails closed if a saved folder later disappears.
+
+What is **not** wrapped:
+- **Language servers** (`lsp/client.ts`): still run outside the OS sandbox (when a sandbox is on, `lsp_definition` and `lsp_references` hide locations outside the workspace and `diagnostics` filters `openFiles`).
+- **Godot visual checks** (`godot/visual-check.ts`): run Godot directly on the host so it can render with your display/GPU and your `user://` data.
+- **HTTP MCP servers** and **stdio MCP servers with "Runs outside the sandbox" enabled** (or started from Settings with no active folder, which are never reused by sandboxed folders).
+
+A CLI needs the network to reach its service, and must be installed and signed in where the sandbox can see it: with the home folder hidden, or in the default container image, it often isn't.
 
 ## Limits worth knowing
 - Codex runs without approval cards when the installed version doesn't support them (the chat says so under the prompt), when you turn them off in the Codex sign-in window, and always in code reviews and scheduled prompts.

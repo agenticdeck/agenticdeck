@@ -221,6 +221,11 @@ export const PreviewDrawer: React.FC<PreviewDrawerProps> = ({
               ))}
             </div>
           )}
+          {selectedProc?.sandboxNote && (
+            <p className="field-help preview-sandbox-note" role="note">
+              {selectedProc.sandboxNote}
+            </p>
+          )}
         </form>
 
         {/* Preview URL & Embedded Iframe */}

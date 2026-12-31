@@ -1,13 +1,16 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
   ContainerRuntime,
+  EnvHygieneOptions,
   SandboxAvailability,
   SandboxConfig,
   SandboxMode,
 } from '../types/index.js';
+import { sanitizeChildEnv } from './env-hygiene.js';
 
 export const DEFAULT_SANDBOX_CONTAINER_IMAGE = 'node:22-slim';
 
@@ -32,6 +35,8 @@ export interface WrappedSandboxCommand {
   envOverrides?: Record<string, string>;
   mode: SandboxMode;
   containerRuntime?: ContainerRuntime;
+  /** Generated container name for `mode: 'container'` so stop/timeout can remove it. */
+  containerName?: string;
 }
 
 export interface DetectSandboxOptions {
@@ -62,6 +67,34 @@ export interface WrapSandboxOptions {
   gid?: number | null;
   /** Optional env vars to forward into a container via `-e KEY=VALUE`. */
   forwardEnv?: Record<string, string | undefined>;
+  /** Override generated container name for `mode: 'container'` (for tests). */
+  containerName?: string;
+}
+
+export interface WrapShellCommandOptions extends Omit<WrapSandboxOptions, 'forwardEnv'> {
+  /** Base host environment (defaults to `process.env`). */
+  baseEnv?: NodeJS.ProcessEnv;
+  /**
+   * Extra safe environment variables needed by the command (e.g. `{ CI: '1', PAGER: 'cat' }`).
+   * Applied to the child env and forwarded into containers via `-e` (host secrets are never forwarded).
+   */
+  extraEnv?: Record<string, string | undefined>;
+  /**
+   * Env-hygiene config. Always applied when sandboxed (default `{ profile: 'shell' }`).
+   * When sandbox is off, applied only if explicitly enabled so unsandboxed behaviour stays unchanged.
+   */
+  envHygiene?: EnvHygieneOptions | boolean;
+}
+
+export interface PreparedShellCommand {
+  command: string;
+  args: string[];
+  cwd: string;
+  shell: boolean;
+  env: NodeJS.ProcessEnv;
+  mode: SandboxMode;
+  containerRuntime?: ContainerRuntime;
+  containerName?: string;
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -256,6 +289,50 @@ function normalizeExtraPaths(extraReadOnlyPaths: string[] | undefined): string[]
   return out;
 }
 
+function isDirectoryOnDisk(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function appendMissingToolDirsToPath(
+  basePath: string | undefined,
+  extraRoPaths: string[],
+  hasDir: (p: string) => boolean,
+  platform: NodeJS.Platform
+): string | null {
+  if (extraRoPaths.length === 0) return null;
+  const delim = platform === 'win32' ? ';' : ':';
+  const parts = (basePath ?? '').split(delim).filter(Boolean);
+  const normalize = (p: string) => {
+    const cleaned = p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+    return platform === 'win32' ? cleaned.toLowerCase() : cleaned;
+  };
+  const seen = new Set(parts.map(normalize));
+  let changed = false;
+
+  for (const roPath of extraRoPaths) {
+    if (seen.has(normalize(roPath))) continue;
+    const binDir = path.join(roPath, 'bin');
+    if (hasDir(binDir)) {
+      const normBin = normalize(binDir);
+      if (!seen.has(normBin)) {
+        parts.push(binDir);
+        seen.add(normBin);
+        changed = true;
+      }
+    } else {
+      parts.push(roPath);
+      seen.add(normalize(roPath));
+      changed = true;
+    }
+  }
+
+  return changed ? parts.join(delim) : null;
+}
+
 /**
  * Wraps a command and argv for the requested sandbox mode.
  * Fails closed with `SandboxUnavailableError` when `mode !== 'off'` and the requested
@@ -282,9 +359,19 @@ export function wrapCommandForSandbox(
   const env = options.env ?? process.env;
   const resolveBin = options.resolveBinary ?? ((bin: string) => findBinaryOnPath(bin, env, platform));
   const pathExists = options.pathExists ?? ((p: string) => fs.existsSync(p));
+  const dirExists = options.pathExists ?? isDirectoryOnDisk;
   const allowNetwork = config.allowNetwork === true;
   const worktreeGitDirs = resolveWorktreeGitDirs(resolvedCwd, platform);
   const extraRoPaths = normalizeExtraPaths(config.extraReadOnlyPaths);
+
+  for (const roPath of extraRoPaths) {
+    if (!dirExists(roPath)) {
+      throw new SandboxUnavailableError(
+        config.mode,
+        `Read-only tool folder "${roPath}" no longer exists or is not a folder. Remove or update it in Security & Sandbox settings.`
+      );
+    }
+  }
 
   if (config.mode === 'bwrap') {
     if (platform !== 'linux') {
@@ -329,17 +416,20 @@ export function wrapCommandForSandbox(
       bwrapArgs.push('--ro-bind', roPath, roPath);
     }
 
-    // 6. Working directory, network isolation, and parent-death enforcement
+    // 6. Working directory, network/PID isolation, and parent-death enforcement
     bwrapArgs.push('--chdir', resolvedCwd);
     if (!allowNetwork) {
       bwrapArgs.push('--unshare-net');
     }
-    bwrapArgs.push('--die-with-parent', '--new-session', '--', cmd, ...args);
+    bwrapArgs.push('--unshare-pid', '--die-with-parent', '--new-session', '--', cmd, ...args);
+
+    const updatedPath = appendMissingToolDirsToPath(env.PATH, extraRoPaths, dirExists, platform);
 
     return {
       command: bwrapBin,
       args: bwrapArgs,
       cwd: resolvedCwd,
+      ...(updatedPath !== null ? { envOverrides: { PATH: updatedPath } } : {}),
       mode: 'bwrap',
     };
   }
@@ -369,10 +459,14 @@ export function wrapCommandForSandbox(
     }
 
     const image = config.containerImage?.trim() || DEFAULT_SANDBOX_CONTAINER_IMAGE;
+    const containerName =
+      options.containerName?.trim() || `agenticdeck-sbx-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const containerArgs: string[] = [
       'run',
       '--rm',
       '-i',
+      '--name',
+      containerName,
       '--cap-drop=ALL',
       '--security-opt',
       'no-new-privileges',
@@ -424,6 +518,7 @@ export function wrapCommandForSandbox(
       cwd: resolvedCwd,
       mode: 'container',
       containerRuntime: chosenRuntime,
+      containerName,
     };
   }
 
@@ -431,4 +526,131 @@ export function wrapCommandForSandbox(
     config.mode,
     `Unsupported sandbox mode "${String(config.mode)}". Supported modes: "off", "bwrap", "container".`
   );
+}
+
+/**
+ * Shared helper for wrapping a shell command string (`sh -c` inside the sandbox).
+ * - With sandbox off: returns `{ shell: true, command, args: [] }` and preserves existing env behaviour.
+ * - With sandbox on: sanitizes the child env with `sanitizeChildEnv`, forwards only sanitized `extraEnv`
+ *   into containers (never host secrets), and wraps `/bin/sh -c <command>` via `wrapCommandForSandbox`.
+ */
+export function wrapShellCommandForSandbox(
+  shellCommand: string,
+  cwd: string,
+  sandbox?: SandboxConfig,
+  options: WrapShellCommandOptions = {}
+): PreparedShellCommand {
+  const resolvedCwd = path.resolve(cwd);
+  const rawEnv: NodeJS.ProcessEnv = { ...(options.baseEnv ?? process.env) };
+  const definedExtraEnv: Record<string, string> = {};
+  if (options.extraEnv) {
+    for (const [key, value] of Object.entries(options.extraEnv)) {
+      if (value === undefined) continue;
+      rawEnv[key] = value;
+      definedExtraEnv[key] = value;
+    }
+  }
+
+  if (!sandbox || sandbox.mode === 'off') {
+    const applyHygiene =
+      options.envHygiene === true ||
+      (typeof options.envHygiene === 'object' && options.envHygiene.enabled !== false);
+    const env = applyHygiene
+      ? sanitizeChildEnv(
+          rawEnv,
+          typeof options.envHygiene === 'object'
+            ? { profile: 'shell', ...options.envHygiene }
+            : { profile: 'shell' }
+        )
+      : rawEnv;
+    return {
+      command: shellCommand,
+      args: [],
+      cwd: resolvedCwd,
+      shell: true,
+      env,
+      mode: 'off',
+    };
+  }
+
+  const hygieneOpts: EnvHygieneOptions =
+    typeof options.envHygiene === 'object'
+      ? { profile: 'shell', ...options.envHygiene, enabled: true }
+      : { profile: 'shell', enabled: true };
+  const sanitizedEnv = sanitizeChildEnv(rawEnv, hygieneOpts);
+
+  let forwardEnv: Record<string, string | undefined> | undefined;
+  if (sandbox.mode === 'container') {
+    const sanitizedExtra = sanitizeChildEnv(definedExtraEnv, hygieneOpts);
+    forwardEnv = {};
+    for (const [key, value] of Object.entries(sanitizedExtra)) {
+      if (value !== undefined) forwardEnv[key] = value;
+    }
+  }
+
+  const wrapped = wrapCommandForSandbox('/bin/sh', ['-c', shellCommand], resolvedCwd, sandbox, {
+    platform: options.platform,
+    homeDir: options.homeDir,
+    env: options.env ?? sanitizedEnv,
+    resolveBinary: options.resolveBinary,
+    pathExists: options.pathExists,
+    uid: options.uid,
+    gid: options.gid,
+    containerName: options.containerName,
+    ...(forwardEnv ? { forwardEnv } : {}),
+  });
+
+  return {
+    command: wrapped.command,
+    args: wrapped.args,
+    cwd: wrapped.cwd,
+    shell: false,
+    env: wrapped.envOverrides ? { ...sanitizedEnv, ...wrapped.envOverrides } : sanitizedEnv,
+    mode: wrapped.mode,
+    ...(wrapped.containerRuntime ? { containerRuntime: wrapped.containerRuntime } : {}),
+    ...(wrapped.containerName ? { containerName: wrapped.containerName } : {}),
+  };
+}
+
+/**
+ * Force-removes a sandbox container by name (`docker`/`podman rm -f <name>`).
+ * Safe to call even if the container has already exited; never throws.
+ */
+export function removeSandboxContainer(
+  runtimeCommand: string,
+  containerName: string,
+  options: { timeoutMs?: number } = {}
+): Promise<void> {
+  if (!runtimeCommand || !containerName) return Promise.resolve();
+  return new Promise((resolve) => {
+    execFile(
+      runtimeCommand,
+      ['rm', '-f', containerName],
+      { timeout: options.timeoutMs ?? 5000, windowsHide: true },
+      () => resolve()
+    );
+  });
+}
+
+/** Removes the container associated with a wrapped sandbox command, if any. */
+export function cleanupSandboxCommand(
+  wrapped: Pick<WrappedSandboxCommand, 'mode' | 'command' | 'containerName'>,
+  options: { timeoutMs?: number } = {}
+): Promise<void> {
+  if (wrapped.mode !== 'container' || !wrapped.containerName) return Promise.resolve();
+  return removeSandboxContainer(wrapped.command, wrapped.containerName, options);
+}
+
+/** Short note explaining when a sandboxed dev server cannot be reached from the host. */
+export function sandboxProcessNetworkNote(sandbox?: SandboxConfig): string | null {
+  if (!sandbox || sandbox.mode === 'off') return null;
+  if (sandbox.mode === 'container') {
+    return sandbox.allowNetwork
+      ? 'Container ports are not published — a dev server started here cannot be reached from the host.'
+      : 'Sandbox network is off and container ports are not published — a dev server started here cannot be reached from the host.';
+  }
+  if (!sandbox.allowNetwork) {
+    return 'Sandbox network is off — a dev server started here cannot be reached from the host.';
+  }
+  return null;
 }

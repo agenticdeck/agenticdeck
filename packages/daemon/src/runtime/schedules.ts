@@ -314,7 +314,7 @@ export class ScheduleRunner {
     }
     if (s.settings.approvalMode === 'auto-all' && !workspace.allowAutonomousAutoAll) {
       throw new ChainError(
-        'Autonomous Auto-All is disabled for this workspace. Enable it in Security & Sandbox or switch the schedule to Auto-Edit.',
+        'Autonomous Auto-All is disabled for this workspace. Open Chat Settings (gear icon to the right of the chat name) → Security & Sandbox, make sure "Trust this workspace" is checked first, then enable "Allow autonomous Auto-All" — or switch the schedule to Auto-Edit.',
         403
       );
     }
@@ -401,7 +401,7 @@ export class ScheduleRunner {
     if (s.settings.approvalMode === 'auto-all' && !workspace.allowAutonomousAutoAll) {
       this.skip(
         s,
-        'Autonomous Auto-All is disabled for this workspace. Enable it in Security & Sandbox or switch the schedule to Auto-Edit.',
+        'Autonomous Auto-All is disabled for this workspace. Open Chat Settings (gear icon to the right of the chat name) → Security & Sandbox, make sure "Trust this workspace" is checked first, then enable "Allow autonomous Auto-All" — or switch the schedule to Auto-Edit.',
         due
       );
       return;

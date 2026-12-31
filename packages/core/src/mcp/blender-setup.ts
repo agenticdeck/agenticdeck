@@ -383,6 +383,7 @@ export async function setupBlenderMcp(
     command: effectiveUvx,
     args: ['blender-mcp'],
     enabled: true,
+    runsOutsideSandbox: false,
   };
 
   return {

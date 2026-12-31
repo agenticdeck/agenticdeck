@@ -69,7 +69,7 @@ export const manageProcessTool: AgentTool = {
       }
       const lines = list.map(
         (p) =>
-          `${p.id} [${p.status}] ${p.name} — cmd: "${p.command}"${p.detectedUrl ? ` — URL: ${p.detectedUrl}` : ''}`
+          `${p.id} [${p.status}] ${p.name} — cmd: "${p.command}"${p.detectedUrl ? ` — URL: ${p.detectedUrl}` : ''}${p.sandboxNote ? ` — Note: ${p.sandboxNote}` : ''}`
       );
       return { toolCallId, name: this.name, content: lines.join('\n') };
     }
@@ -108,12 +108,24 @@ export const manageProcessTool: AgentTool = {
         return { toolCallId, name: this.name, isError: true, content: 'command is required for start.' };
       }
       const { absPath: cwd } = resolveWorkspacePath(ctx.workspacePath, String(args.cwd ?? '.'));
-      const started = ctx.processes.start({
-        workspacePath: ctx.workspacePath,
-        command,
-        name: typeof args.name === 'string' ? args.name : undefined,
-        cwd,
-      });
+      let started;
+      try {
+        started = ctx.processes.start({
+          workspacePath: ctx.workspacePath,
+          command,
+          name: typeof args.name === 'string' ? args.name : undefined,
+          cwd,
+          sandbox: ctx.sandbox,
+          envHygiene: ctx.sandbox && ctx.sandbox.mode !== 'off' ? ctx.envHygiene : undefined,
+        });
+      } catch (err) {
+        return {
+          toolCallId,
+          name: this.name,
+          isError: true,
+          content: err instanceof Error ? err.message : String(err),
+        };
+      }
 
       // Briefly wait up to 1.5s to capture initial startup logs & auto-detected localhost URL
       await new Promise((r) => setTimeout(r, 1500));
@@ -125,6 +137,7 @@ export const manageProcessTool: AgentTool = {
         name: this.name,
         content: [
           `Started process ${latest.id} (${latest.status}).`,
+          latest.sandboxNote ? `Note: ${latest.sandboxNote}` : '',
           latest.detectedUrl ? `Detected URL: ${latest.detectedUrl}` : 'No localhost URL detected yet.',
           initialLogs.length > 0 ? `\nInitial output:\n${initialLogs.join('\n')}` : '',
         ]

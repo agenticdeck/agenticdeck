@@ -69,11 +69,14 @@ export async function startApp(run, scene) {
     await model.close();
     throw err;
   }
+  const authPath = path.join(env.LOCAL_CODE_HOME, 'daemon-auth.json');
+  const { token } = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+  const authHeader = { Authorization: `Bearer ${token}` };
 
   const api = async (method, route, body) => {
     const res = await fetch(`${url}${route}`, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: body === undefined ? authHeader : { ...authHeader, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
@@ -94,7 +97,7 @@ export async function startApp(run, scene) {
 
   // Push results go to every window, so one socket sees the pushes of all chats
   const pushes = new Map();
-  const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`);
+  const socket = new WebSocket(`${url.replace('http', 'ws')}/ws`, { headers: authHeader });
   socket.addEventListener('message', ({ data }) => {
     const event = JSON.parse(data);
     if (event.type === 'git_sync' && event.phase === 'push') pushes.set(event.turnId, event);
@@ -106,6 +109,7 @@ export async function startApp(run, scene) {
 
   const app = {
     url,
+    token,
     env,
     run,
     project,
@@ -116,6 +120,7 @@ export async function startApp(run, scene) {
     /** Opens the project folder in the app; `autoPush` turns on Always push on the `work` branch. */
     async openProject({ autoPush = false } = {}) {
       const { workspace } = await api('POST', '/api/workspaces', { path: project.dir, name: 'star-courier' });
+      await api('PUT', `/api/workspaces/${workspace.id}/security`, { trusted: true, allowAutonomousAutoAll: true });
       if (autoPush) await api('PUT', `/api/workspaces/${workspace.id}/git-sync`, { autoPush: true, workBranch: 'work', writeRules: true });
       return workspace;
     },

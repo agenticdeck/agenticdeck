@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { listWorkspaceFiles } from '../mentions/mentions.js';
+import { readWorkspaceFile } from '../tools/types.js';
 import { extractImports, isImportSource, parsePackageJson, type FileImports, type PackageInfo } from './imports.js';
 import { extractSymbols, isCodeFile } from './symbols.js';
 
@@ -68,7 +69,8 @@ function parseFile(rel: string, content: string): Pick<ScannedFile, 'symbols' | 
 export async function scanWorkspace(workspacePath: string): Promise<{ scan: WorkspaceScan; parsed: number }> {
   const root = path.resolve(workspacePath);
   const rels = (await listWorkspaceFiles(root)).sort();
-  const stats = await mapInBatches(rels, (rel) => fs.stat(path.join(root, rel)).catch(() => null));
+  // Use lstat so tracked/untracked symlinks returned by git ls-files are never followed out of the folder
+  const stats = await mapInBatches(rels, (rel) => fs.lstat(path.join(root, rel)).catch(() => null));
   const prev = cache.get(root);
 
   const files = new Map<string, ScannedFile>();
@@ -76,7 +78,7 @@ export async function scanWorkspace(workspacePath: string): Promise<{ scan: Work
   let changed = false;
   rels.forEach((rel, i) => {
     const st = stats[i];
-    if (!st?.isFile()) return;
+    if (!st?.isFile() || st.isSymbolicLink()) return;
     const old = prev?.files.get(rel);
     if (old && old.mtimeMs === st.mtimeMs && old.size === st.size) {
       files.set(rel, old);
@@ -92,7 +94,7 @@ export async function scanWorkspace(workspacePath: string): Promise<{ scan: Work
   let parsed = 0;
   await mapInBatches(toRead, async (rel) => {
     try {
-      Object.assign(files.get(rel)!, parseFile(rel, await fs.readFile(path.join(root, rel), 'utf8')));
+      Object.assign(files.get(rel)!, parseFile(rel, (await readWorkspaceFile(root, rel, 'utf8')).content));
       parsed++;
     } catch {
       // Unreadable: listed without symbols or imports

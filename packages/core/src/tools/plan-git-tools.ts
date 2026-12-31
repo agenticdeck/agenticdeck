@@ -1,6 +1,6 @@
 import type { PlanItem } from '../types/index.js';
 import { formatCurrentPlanBlock, truncateToolOutput } from '../context/context-manager.js';
-import type { AgentTool } from './types.js';
+import { isSandboxActive, resolveWorkspacePath, type AgentTool } from './types.js';
 
 export const updatePlanTool: AgentTool = {
   name: 'update_plan',
@@ -114,9 +114,14 @@ export const gitStatusDiffTool: AgentTool = {
     ];
 
     if (args.include_diff) {
+      const filePath =
+        typeof args.file_path === 'string' && args.file_path.trim()
+          ? resolveWorkspacePath(ctx.workspacePath, args.file_path).relPath
+          : undefined;
       const diff = await ctx.git.getDiff(ctx.workspacePath, {
         staged: Boolean(args.staged),
-        filePath: typeof args.file_path === 'string' ? args.file_path : undefined,
+        filePath,
+        disableHooks: isSandboxActive(ctx.sandbox),
       });
       const truncatedDiff = await truncateToolOutput(
         diff || '(empty diff)',
@@ -170,20 +175,23 @@ export const gitBranchCommitTool: AgentTool = {
   },
   async execute(args, ctx, toolCallId) {
     const action = String(args.action ?? '');
+    const disableHooks = isSandboxActive(ctx.sandbox);
     if (action === 'create_branch') {
       const branch = String(args.branch ?? '');
-      await ctx.git.createBranch(ctx.workspacePath, branch, true);
+      await ctx.git.createBranch(ctx.workspacePath, branch, true, { disableHooks });
       return { toolCallId, name: this.name, content: `Created and switched to branch "${branch}".` };
     }
     if (action === 'checkout_branch') {
       const branch = String(args.branch ?? '');
-      await ctx.git.checkoutBranch(ctx.workspacePath, branch);
+      await ctx.git.checkoutBranch(ctx.workspacePath, branch, { disableHooks });
       return { toolCallId, name: this.name, content: `Switched to branch "${branch}".` };
     }
     if (action === 'commit') {
       const message = String(args.message ?? '');
-      const files = Array.isArray(args.files) ? args.files.map(String) : undefined;
-      const committed = await ctx.git.stageAndCommit(ctx.workspacePath, message, files);
+      const files = Array.isArray(args.files)
+        ? args.files.map((f) => resolveWorkspacePath(ctx.workspacePath, String(f)).relPath)
+        : undefined;
+      const committed = await ctx.git.stageAndCommit(ctx.workspacePath, message, files, { disableHooks });
       return {
         toolCallId,
         name: this.name,
@@ -309,7 +317,11 @@ export const githubPrTool: AgentTool = {
       if (!title) {
         return { toolCallId, name: this.name, isError: true, content: 'PR title is required.' };
       }
-      await ctx.git.pushBranch(ctx.workspacePath, status.branch, { token, setUpstream: true });
+      await ctx.git.pushBranch(ctx.workspacePath, status.branch, {
+        token,
+        setUpstream: true,
+        disableHooks: isSandboxActive(ctx.sandbox),
+      });
       const pr = await ctx.github.createPullRequest(token, remote.owner, remote.repo, {
         title,
         body: String(args.body ?? ''),

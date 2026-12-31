@@ -44,6 +44,9 @@ export async function openStudio({ app, run, env, terms, sceneName }) {
     }
     const browser = await browserFor(zoom);
     const context = await browser.newContext({ viewport, deviceScaleFactor: zoom, colorScheme: 'dark', locale: 'en-US', timezoneId: 'UTC', ...contextOptions });
+    if (app.token) {
+      await context.addCookies([{ name: 'lc_local_auth', value: app.token, url: app.url, httpOnly: true, sameSite: 'Strict' }]);
+    }
     await context.addInitScript(installPointer);
     const page = await context.newPage();
     page.on('pageerror', (err) => console.error(`  page error: ${err.message}`));

@@ -1,5 +1,5 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import { openWorkspaceFileRead } from '../tools/types.js';
 import { LspClient, type LspTimings, type LspTransport } from './client.js';
 import type { FileDiagnostics, LspLocation, LspRawSymbol } from './format.js';
 import {
@@ -221,11 +221,15 @@ export class LspManager {
 
     let text: string;
     try {
-      const stat = await fs.stat(absPath);
-      if (stat.size > MAX_FILE_BYTES) {
-        return { ok: false, result: { status: 'failed', message: `${relPath} is too large to check.` } };
+      const opened = await openWorkspaceFileRead(workspacePath, absPath);
+      try {
+        if (opened.stat.size > MAX_FILE_BYTES) {
+          return { ok: false, result: { status: 'failed', message: `${relPath} is too large to check.` } };
+        }
+        text = await opened.handle.readFile('utf8');
+      } finally {
+        await opened.handle.close();
       }
-      text = await fs.readFile(absPath, 'utf8');
     } catch {
       this.instances.get(key)?.client.closeDocument(absPath);
       return { ok: false, result: { status: 'failed', message: `${relPath} could not be read.` } };

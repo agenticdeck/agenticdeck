@@ -1,4 +1,5 @@
-import type { AgentTool } from './types.js';
+import { matchBaselinePathDeny } from '../permissions/baseline-safety.js';
+import { isPathInsideWorkspace, type AgentTool } from './types.js';
 
 /** Lines of each result shown to the model; it reads the file for the rest. */
 const SNIPPET_LINES = 15;
@@ -31,7 +32,11 @@ export const searchCodeTool: AgentTool = {
       return { toolCallId, name: this.name, isError: true, content: 'Search by meaning is not available here.' };
     }
     try {
-      const hits = await ctx.searchCode(query, ctx.signal);
+      const hits = (await ctx.searchCode(query, ctx.signal)).filter((h) => {
+        if (!isPathInsideWorkspace(ctx.workspacePath, h.path)) return false;
+        if (ctx.baselineSafety !== false && matchBaselinePathDeny(h.path, ctx.workspacePath)) return false;
+        return true;
+      });
       if (hits.length === 0) return { toolCallId, name: this.name, content: 'No results: the index is empty.' };
       const content = hits
         .map((h) => {

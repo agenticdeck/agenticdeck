@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { listWorkspaceFiles } from '../mentions/mentions.js';
+import { isPathInsideWorkspace, readWorkspaceFile } from '../tools/types.js';
 import { chunkFile, type CodeChunk } from './chunker.js';
 import { EmbeddingError, type Embedder } from './embeddings.js';
 
@@ -126,15 +127,16 @@ export async function updateCodeIndex(options: {
     signal?.throwIfAborted();
     options.onProgress?.(done++, paths.length);
     const abs = path.join(root, rel);
+    if (!isPathInsideWorkspace(root, rel)) continue;
     const stat = await fs.lstat(abs).catch(() => null);
-    if (!stat?.isFile() || stat.size > MAX_INDEX_BYTES) continue;
+    if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_INDEX_BYTES) continue;
     const old = known.get(rel);
     if (old && old.model === model && old.mtimeMs === stat.mtimeMs && old.size === stat.size) {
       seen.add(rel);
       stats.unchanged++;
       continue;
     }
-    const content = await fs.readFile(abs, 'utf8').catch(() => null);
+    const content = await readWorkspaceFile(root, rel, 'utf8').then((r) => r.content).catch(() => null);
     if (content === null || content.includes('\0')) continue;
     seen.add(rel);
     // The path is embedded with the text, so it is part of the identity of the vectors
@@ -196,7 +198,8 @@ export async function searchCodeIndex(options: {
   const [vector] = await options.embed([`${options.queryPrefix ?? ''}${options.query}`], options.signal);
   const hits: SearchHit[] = [];
   for (const hit of rankChunks(vector, options.store.chunks(root, options.model), options.limit)) {
-    const content = await fs.readFile(path.join(root, hit.path), 'utf8').catch(() => null);
+    if (!isPathInsideWorkspace(root, hit.path)) continue;
+    const content = await readWorkspaceFile(root, hit.path, 'utf8').then((r) => r.content).catch(() => null);
     if (content === null) continue;
     const text = content.split(/\r?\n/).slice(hit.startLine - 1, hit.endLine).join('\n');
     hits.push({ ...hit, text });

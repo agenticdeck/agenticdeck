@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import { ChatImage } from './ChatImage';
 import { ChatLink } from './ChatLink';
 import { ChainPrStatus, DEFAULT_DELIVERY, DeliveryFields, LinkedText, deliveryInput } from './ChainDelivery';
+import { ChainPreflightForecast } from './ChainPreflightForecast';
 import { chatMarkdownUrlTransform } from '../utils/chat-link';
 import remarkGfm from 'remark-gfm';
 import {
@@ -704,6 +705,16 @@ export const RunAsChainDialog: React.FC<{
           {allowAgentFallback && (
             <FallbackAgentsPicker value={fallbackAgents} localModels={localModels} onChange={setPickedFallbacks} />
           )}
+          <ChainPreflightForecast
+            sourceSessionId={source.id}
+            drafts={drafts}
+            allowParallel={allowParallel}
+            maxParallel={maxParallel}
+            autoResume={autoResume}
+            allowAgentFallback={allowAgentFallback}
+            fallbackAgents={fallbackAgents}
+            startAfter={startAfter}
+          />
         </div>
         <div className="modal-footer">
           <button type="button" className="btn btn-secondary" onClick={onClose}>

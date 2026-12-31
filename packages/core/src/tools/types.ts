@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import type {
   EnvHygieneOptions,
@@ -91,6 +92,18 @@ function readLink(target: string): string | null {
   }
 }
 
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+/** True when the tool context has an OS sandbox enabled (`bwrap` or `container`). */
+export function isSandboxActive(sandbox?: SandboxConfig): boolean {
+  return Boolean(sandbox && sandbox.mode !== 'off');
+}
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 /**
  * Resolves a relative or absolute path strictly within `workspacePath` so local
  * models cannot accidentally read or mutate files outside the active repository.
@@ -98,23 +111,179 @@ function readLink(target: string): string | null {
 export function resolveWorkspacePath(workspacePath: string, inputPath: string): {
   absPath: string;
   relPath: string;
+  realPath: string;
 } {
   const root = path.resolve(workspacePath);
   const candidate = path.isAbsolute(inputPath)
     ? path.resolve(inputPath)
     : path.resolve(root, inputPath);
 
-  const rel = path.relative(root, candidate);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!isInsideRoot(root, candidate)) {
     throw new Error(`Path "${inputPath}" escapes the active workspace boundary (${root}).`);
   }
   // A link inside the folder (a cloned repository can bring one) must not lead out of it
-  const realRel = path.relative(realPathOfExisting(root), realPathOfExisting(candidate));
-  if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+  const realRoot = realPathOfExisting(root);
+  const realPath = realPathOfExisting(candidate);
+  if (!isInsideRoot(realRoot, realPath)) {
     throw new Error(`Path "${inputPath}" is a link that leaves the active workspace boundary (${root}).`);
   }
+  const rel = path.relative(root, candidate);
   return {
     absPath: candidate,
     relPath: rel || '.',
+    realPath,
   };
+}
+
+/** Returns true when `inputPath` resolves inside `workspacePath` (including through symlinks). */
+export function isPathInsideWorkspace(workspacePath: string, inputPath: string): boolean {
+  try {
+    resolveWorkspacePath(workspacePath, inputPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyOpenHandleInsideRoot(
+  handle: fsPromises.FileHandle,
+  realRoot: string,
+  targetPath: string,
+  inputPath: string
+): Promise<void> {
+  if (process.platform === 'linux') {
+    // /proc/self/fd/<fd> gives the exact kernel-resolved path of the opened fd,
+    // catching even parent-directory symlink swaps that raced past resolution.
+    const fdReal = await fsPromises.realpath(`/proc/self/fd/${handle.fd}`);
+    if (!isInsideRoot(realRoot, fdReal)) {
+      throw new Error(`Path "${inputPath}" resolves outside the active workspace boundary (${realRoot}).`);
+    }
+    return;
+  }
+  // Non-Linux fallback: re-resolve the path and confirm it matches the opened inode.
+  const currentReal = await fsPromises.realpath(targetPath);
+  if (!isInsideRoot(realRoot, currentReal)) {
+    throw new Error(`Path "${inputPath}" resolves outside the active workspace boundary (${realRoot}).`);
+  }
+  const [handleStat, pathStat] = await Promise.all([handle.stat(), fsPromises.lstat(currentReal)]);
+  if (handleStat.dev !== pathStat.dev || handleStat.ino !== pathStat.ino) {
+    throw new Error(`Path "${inputPath}" changed while opening.`);
+  }
+}
+
+/**
+ * Ensures `inputPath` (a directory inside `workspacePath`) exists, creating one
+ * segment at a time from the real workspace root so swapped symlinks cannot create
+ * folders outside the workspace.
+ */
+export async function ensureWorkspaceDir(workspacePath: string, inputPath: string): Promise<string> {
+  const { realPath } = resolveWorkspacePath(workspacePath, inputPath);
+  const realRoot = realPathOfExisting(path.resolve(workspacePath));
+  const rel = path.relative(realRoot, realPath);
+  if (!rel || rel === '.') return realRoot;
+  let current = realRoot;
+  for (const seg of rel.split(path.sep).filter(Boolean)) {
+    current = path.join(current, seg);
+    try {
+      await fsPromises.mkdir(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    const segReal = await fsPromises.realpath(current);
+    if (!isInsideRoot(realRoot, segReal)) {
+      throw new Error(`Path "${inputPath}" resolves outside the active workspace boundary (${realRoot}).`);
+    }
+    const stat = await fsPromises.lstat(current);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Path "${inputPath}" traversed a symlink or non-directory while creating folders.`);
+    }
+  }
+  return current;
+}
+
+/**
+ * Opens a regular file strictly inside `workspacePath` for reading using `O_NOFOLLOW`
+ * on the resolved real path and post-open handle verification against symlink swaps.
+ */
+export async function openWorkspaceFileRead(
+  workspacePath: string,
+  inputPath: string
+): Promise<{
+  handle: fsPromises.FileHandle;
+  absPath: string;
+  relPath: string;
+  realPath: string;
+  stat: fs.Stats;
+}> {
+  const resolved = resolveWorkspacePath(workspacePath, inputPath);
+  const realRoot = realPathOfExisting(path.resolve(workspacePath));
+  let handle: fsPromises.FileHandle;
+  try {
+    handle = await fsPromises.open(resolved.realPath, fs.constants.O_RDONLY | O_NOFOLLOW);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new Error(`Path "${inputPath}" is a symlink that leaves or changed outside the workspace boundary (${realRoot}).`);
+    }
+    throw err;
+  }
+  try {
+    await verifyOpenHandleInsideRoot(handle, realRoot, resolved.realPath, inputPath);
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error(`Path "${inputPath}" is not a regular file.`);
+    }
+    return { handle, ...resolved, stat };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+/** Reads a text file strictly inside `workspacePath`, protected against symlink swaps. */
+export async function readWorkspaceFile(
+  workspacePath: string,
+  inputPath: string,
+  encoding: BufferEncoding = 'utf8'
+): Promise<{ content: string; absPath: string; relPath: string; realPath: string }> {
+  const opened = await openWorkspaceFileRead(workspacePath, inputPath);
+  try {
+    const content = await opened.handle.readFile(encoding);
+    return { content, absPath: opened.absPath, relPath: opened.relPath, realPath: opened.realPath };
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+/**
+ * Writes a text file strictly inside `workspacePath`, creating parent folders safely
+ * and opening with `O_NOFOLLOW` (truncating only after verifying the opened fd).
+ */
+export async function writeWorkspaceFile(
+  workspacePath: string,
+  inputPath: string,
+  content: string,
+  encoding: BufferEncoding = 'utf8'
+): Promise<{ absPath: string; relPath: string; realPath: string }> {
+  const resolved = resolveWorkspacePath(workspacePath, inputPath);
+  const realRoot = realPathOfExisting(path.resolve(workspacePath));
+  await ensureWorkspaceDir(workspacePath, path.dirname(resolved.realPath));
+  // Omit O_TRUNC so a raced parent-dir swap is caught before any existing data is cleared.
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | O_NOFOLLOW;
+  let handle: fsPromises.FileHandle;
+  try {
+    handle = await fsPromises.open(resolved.realPath, flags, 0o666);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new Error(`Path "${inputPath}" is a symlink that leaves or changed outside the workspace boundary (${realRoot}).`);
+    }
+    throw err;
+  }
+  try {
+    await verifyOpenHandleInsideRoot(handle, realRoot, resolved.realPath, inputPath);
+    await handle.truncate(0);
+    await handle.writeFile(content, encoding);
+    return resolved;
+  } finally {
+    await handle.close();
+  }
 }

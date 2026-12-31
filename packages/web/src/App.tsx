@@ -28,6 +28,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Undo2,
   Upload,
   UploadCloud,
   X,
@@ -36,6 +37,13 @@ import {
   ListPlus,
 } from 'lucide-react';
 import { api, ChatSyncRequestError, connectDaemonEvents } from './api';
+import {
+  describeChatUndo,
+  isEditableTarget,
+  popChatUndo,
+  pushChatUndo,
+  type ChatUndoEntry,
+} from './utils/chat-undo';
 import {
   chatSyncAllToast,
   chatSyncResultToast,
@@ -105,7 +113,7 @@ import { insertDictation } from './utils/wav';
 import { copyTextToClipboard, isPointerMove } from './utils/clipboard';
 import { copyAuditSummary, downloadAuditBundle } from './utils/audit-export';
 import { McpModal } from './components/McpModal';
-import { CODEX_READY_HINT, codexExecTurnText, codexTransportOf } from './utils/codex-transport';
+import { codexExecTurnText, codexTransportOf } from './utils/codex-transport';
 import { ReviewFindingsPanel, ReviewLoopPanel, ReviewStartModal, type ReviewRequest } from './components/CodeReviewUi';
 import { BtwStack, MentionMenu, SlashMenu, type BtwCardState } from './components/SlashCommandUi';
 import { activeMentionQuery, applyMention, type MentionEntry } from './utils/mentions';
@@ -178,6 +186,8 @@ import {
   setDraftEntry,
 } from './utils/composer-drafts';
 import { STARTER_PROMPTS } from './starter-prompts';
+import { StartScreen } from './components/StartScreen';
+import { agentState, planAndRunPrompt } from './utils/start-screen';
 import {
   addNotices,
   conflictNotice,
@@ -826,12 +836,23 @@ export const App: React.FC = () => {
 
   const refreshMcpServers = useCallback(async () => {
     try {
-      const res = await api.listMcpServers();
+      const res = await api.listMcpServers({
+        workspaceId: activeWorkspaceIdRef.current,
+        sessionId: activeSessionIdRef.current,
+      });
       setMcpServers(res.servers);
     } catch {
       // Ignore transient daemon disconnect
     }
   }, []);
+
+  const activeWorkspaceSandboxKey = activeWorkspace
+    ? `${activeWorkspace.id}:${activeWorkspace.sandboxMode ?? 'off'}:${activeWorkspace.sandboxAllowNetwork ? 1 : 0}:${activeWorkspace.sandboxContainerImage ?? ''}:${(activeWorkspace.sandboxExtraReadOnlyPaths ?? []).join('\0')}`
+    : 'none';
+
+  useEffect(() => {
+    void refreshMcpServers();
+  }, [activeWorkspaceSandboxKey, activeSessionId, refreshMcpServers]);
 
   const refreshGitHubAuth = useCallback(async () => {
     try {
@@ -1384,7 +1405,10 @@ export const App: React.FC = () => {
     if (!el || !id || loadedSessionId !== id || restoreScrollForRef.current !== id) return;
     restoreScrollForRef.current = null;
     const saved = scrollMemoryRef.current.get(id);
-    if (saved && !saved.atBottom) {
+    if (messages.length === 0 && !running) {
+      stickToBottomRef.current = true;
+      el.scrollTop = 0;
+    } else if (saved && !saved.atBottom) {
       stickToBottomRef.current = false;
       el.scrollTop = saved.top;
     } else {
@@ -1392,14 +1416,17 @@ export const App: React.FC = () => {
       el.scrollTop = el.scrollHeight;
     }
     updateScrollEdges();
-  }, [activeSessionId, loadedSessionId, messages, updateScrollEdges]);
+  }, [activeSessionId, loadedSessionId, messages, running, updateScrollEdges]);
 
   // New output keeps the view at the bottom only if the user is already there
   useEffect(() => {
     const el = chatStreamRef.current;
-    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (el) {
+      if (messages.length === 0 && !running) el.scrollTop = 0;
+      else if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    }
     updateScrollEdges();
-  }, [messages.length, streamingText, streamingThinking, pendingApproval, updateScrollEdges]);
+  }, [messages.length, running, streamingText, streamingThinking, pendingApproval, updateScrollEdges]);
 
   const handleSelectSession = useCallback(async (sess: Session) => {
     setActiveSessionId(sess.id);
@@ -1665,10 +1692,23 @@ export const App: React.FC = () => {
 
   const handleDeleteSession = async (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation();
-    await api.deleteSession(sessionId);
+    const existing = sessions.find((s) => s.id === sessionId);
+    const wasActive = activeSessionId === sessionId;
+    const res = await api.deleteSession(sessionId, { soft: true });
+    if (res.undoable && existing) {
+      setChatUndoStack((prev) =>
+        pushChatUndo(prev, {
+          type: 'delete_session',
+          sessionId,
+          title: existing.title,
+          workspaceId: existing.workspaceId,
+          wasActive,
+        })
+      );
+    }
     setDraftsByKey((prev) => removeDraftEntry(prev, sessionId));
     setAttachmentsByKey((prev) => removeDraftEntry(prev, sessionId));
-    await loadSessions(activeWorkspaceId, activeSessionId === sessionId ? null : activeSessionId);
+    await loadSessions(activeWorkspaceId, wasActive ? null : activeSessionId);
   };
 
   const handleConfirmDeleteChain = async (deleteChats: boolean) => {
@@ -2093,6 +2133,42 @@ export const App: React.FC = () => {
     if (activeSessionId) await handleSaveChatSettingsFor(activeSessionId, { planFirst });
   };
 
+  /** "Plan and run" on the start screen: Plan first on, plus a request for a numbered job list. */
+  const handlePlanAndRun = async () => {
+    const workspaceId = activeWorkspaceId;
+    if (!workspaceId) return;
+    const draft = prompt;
+    const draftAttachments = pendingAttachments;
+    try {
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const { session } = await api.createSession({ workspaceId });
+        setSessions((prev) => [session, ...prev]);
+        setActiveSessionId(session.id);
+        sessionId = session.id;
+        setPromptFor(draftKey(null, workspaceId), '');
+        if (draftAttachments.length > 0) {
+          setAttachmentsFor(draftKey(sessionId, workspaceId), draftAttachments);
+          setAttachmentsFor(draftKey(null, workspaceId), []);
+        }
+      }
+      const text = planAndRunPrompt(draft);
+      setPromptFor(draftKey(sessionId, workspaceId), text);
+      await handleSaveChatSettingsFor(sessionId, { planFirst: true });
+      requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        const at = text.indexOf('\n');
+        const pos = at >= 0 ? at : text.length;
+        el.setSelectionRange(pos, pos);
+        el.scrollTop = 0;
+      });
+    } catch (err) {
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
   /** "Approve plan": the daemon turns the switch off and starts the implementing turn (optionally handing over). */
   const handleApprovePlan = async (override?: PlanApproveOverride) => {
     const sessionId = activeSessionId;
@@ -2174,6 +2250,8 @@ export const App: React.FC = () => {
 
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [chatUndoStack, setChatUndoStack] = useState<ChatUndoEntry[]>([]);
+  const [chatUndoBusy, setChatUndoBusy] = useState(false);
 
   const startRenameSession = (sess: Session) => {
     setEditingSessionId(sess.id);
@@ -2184,10 +2262,16 @@ export const App: React.FC = () => {
     const id = editingSessionId;
     const title = editingTitle.trim();
     setEditingSessionId(null);
-    if (!id || !title || title === sessions.find((s) => s.id === id)?.title) return;
+    const previousTitle = sessions.find((s) => s.id === id)?.title;
+    if (!id || !title || title === previousTitle) return;
     try {
       const { session } = await api.updateSession(id, { title });
       setSessions((prev) => prev.map((s) => (s.id === session.id ? { ...s, ...session } : s)));
+      if (previousTitle !== undefined) {
+        setChatUndoStack((prev) =>
+          pushChatUndo(prev, { type: 'rename_session', sessionId: id, previousTitle, newTitle: title })
+        );
+      }
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     }
@@ -2202,10 +2286,19 @@ export const App: React.FC = () => {
     const name = editingGroupName.trim();
     setEditingGroupId(null);
     if (!id || name === currentLabel) return;
+    const previousDisplayName = workspaces.find((w) => w.id === id)?.displayName ?? null;
     try {
       const { workspace } = await api.renameWorkspace(id, name || null);
       setWorkspaces((prev) =>
         prev.map((w) => (w.id === id ? { ...w, displayName: workspace.displayName } : w))
+      );
+      setChatUndoStack((prev) =>
+        pushChatUndo(prev, {
+          type: 'rename_workspace',
+          workspaceId: id,
+          previousDisplayName,
+          newDisplayName: workspace.displayName ?? null,
+        })
       );
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
@@ -2652,11 +2745,13 @@ export const App: React.FC = () => {
     const moved = draggedGroupId;
     endGroupDrag();
     if (!moved || moved === targetId) return;
-    const ids = repoSessionGroups.map((g) => g.workspace.id).filter((id) => id !== moved);
+    const previousOrder = repoSessionGroups.map((g) => g.workspace.id);
+    const ids = previousOrder.filter((id) => id !== moved);
     ids.splice(ids.indexOf(targetId) + (after ? 1 : 0), 0, moved);
     setWorkspaces((prev) => prev.map((w) => ({ ...w, sortOrder: ids.indexOf(w.id) })));
     try {
       await api.reorderWorkspaces(ids);
+      setChatUndoStack((prev) => pushChatUndo(prev, { type: 'reorder_workspaces', previousOrder }));
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
       await refreshWorkspaces();
@@ -2681,6 +2776,10 @@ export const App: React.FC = () => {
     const moved = draggedChat;
     endChatDrag();
     if (!moved || moved.workspaceId !== workspaceId) return;
+    const previousOrder = sessions
+      .filter((s) => s.workspaceId === workspaceId)
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+      .map((s) => s.id);
     const orderedIds = reorderSidebarSessionIds(items, moved.key, targetKey, after);
     if (!orderedIds || orderedIds.length === 0) return;
     const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
@@ -2689,11 +2788,81 @@ export const App: React.FC = () => {
     );
     try {
       await api.reorderSessions(orderedIds);
+      setChatUndoStack((prev) =>
+        pushChatUndo(prev, { type: 'reorder_sessions', workspaceId, previousOrder })
+      );
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
       await refreshSessionList();
     }
   };
+
+  const handleUndoChatAction = useCallback(async () => {
+    if (chatUndoBusy) return;
+    const { entry, rest } = popChatUndo(chatUndoStack);
+    if (!entry) return;
+    setChatUndoStack(rest);
+    setChatUndoBusy(true);
+    try {
+      switch (entry.type) {
+        case 'rename_session': {
+          const { session } = await api.updateSession(entry.sessionId, { title: entry.previousTitle });
+          setSessions((prev) => prev.map((s) => (s.id === session.id ? { ...s, ...session } : s)));
+          break;
+        }
+        case 'delete_session': {
+          const { session } = await api.restoreSession(entry.sessionId);
+          await loadSessions(activeWorkspaceId, entry.wasActive ? session.id : activeSessionId);
+          break;
+        }
+        case 'rename_workspace': {
+          const { workspace } = await api.renameWorkspace(entry.workspaceId, entry.previousDisplayName);
+          setWorkspaces((prev) =>
+            prev.map((w) => (w.id === entry.workspaceId ? { ...w, displayName: workspace.displayName } : w))
+          );
+          break;
+        }
+        case 'reorder_sessions': {
+          const orderMap = new Map(entry.previousOrder.map((id, i) => [id, i]));
+          setSessions((prev) =>
+            prev.map((s) => (orderMap.has(s.id) ? { ...s, sortOrder: orderMap.get(s.id)! } : s))
+          );
+          await api.reorderSessions(entry.previousOrder);
+          break;
+        }
+        case 'reorder_workspaces': {
+          setWorkspaces((prev) =>
+            prev.map((w) => {
+              const idx = entry.previousOrder.indexOf(w.id);
+              return idx >= 0 ? { ...w, sortOrder: idx } : w;
+            })
+          );
+          await api.reorderWorkspaces(entry.previousOrder);
+          break;
+        }
+      }
+    } catch (err) {
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+      await refreshSessionList();
+      await refreshWorkspaces();
+    } finally {
+      setChatUndoBusy(false);
+    }
+  }, [activeSessionId, activeWorkspaceId, chatUndoBusy, chatUndoStack, loadSessions, refreshSessionList, refreshWorkspaces]);
+
+  // Ctrl+Z / Cmd+Z undoes the last sidebar chat action (skipped inside text inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'z') return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+      if (chatUndoStack.length === 0 || chatUndoBusy) return;
+      e.preventDefault();
+      void handleUndoChatAction();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatUndoBusy, chatUndoStack.length, handleUndoChatAction]);
 
   const isAfterMiddle = (e: React.DragEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -3370,6 +3539,17 @@ export const App: React.FC = () => {
               >
                 {chatSyncBusy.all ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
               </button>
+              <button
+                type="button"
+                id="btn-chat-undo"
+                className="chat-sync-btn"
+                disabled={chatUndoBusy || chatUndoStack.length === 0}
+                title={describeChatUndo(chatUndoStack[chatUndoStack.length - 1])}
+                aria-label="Undo last chat action"
+                onClick={() => void handleUndoChatAction()}
+              >
+                {chatUndoBusy ? <Loader2 size={12} className="spin" /> : <Undo2 size={12} />}
+              </button>
             </span>
             <div className="sidebar-group-toggle" role="group" aria-label="Chat grouping">
               <button
@@ -3904,119 +4084,56 @@ export const App: React.FC = () => {
               <UntrustedWorkspaceBanner workspace={activeWorkspace} onTrusted={replaceWorkspace} />
             )}
 
-            {!activeWorkspace ? (
-              onboardingCard ? (
-                <div className="empty-state">{onboardingCard}</div>
-              ) : (
-                <div className="empty-state">
-                  <h2>Local-First Agentic Coding</h2>
-                  <p>
-                    Point <code>AgenticDeck</code> at any folder on your machine and work with a local model,
-                    Claude Code, Codex or Antigravity. Attach MCP tools like Blender MCP, and ship with automatic
-                    git checkpoints and GitHub Pull Requests.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => setShowAddWorkspace(true)}
-                  >
-                    <FolderPlus size={15} />
-                    Open a Local Repository
-                  </button>
-                </div>
-              )
-            ) : messages.length === 0 && !running ? (
-              onboardingCard ? (
-                <div className="empty-state">{onboardingCard}</div>
-              ) : (
-                <div className="empty-state">
-                <h2>Ready in {activeWorkspace.displayName || activeWorkspace.name}</h2>
-                <p>
-                  {activeBackend === 'codex'
-                    ? codexStatus.available
-                      ? codexStatus.authenticated === false
-                        ? 'Codex CLI is installed, but not signed in yet. Sign in directly inside AgenticDeck — no terminal needed.'
-                        : `Using Codex CLI (${codexStatus.version ?? 'detected'}) with automatic git checkpoints. ${CODEX_READY_HINT[codexTransportOf(settings)]}`
-                      : 'Codex CLI was not found on PATH. Click Setup in the top bar for install instructions.'
-                    : activeBackend === 'claude-code'
-                    ? claudeStatus.available
-                      ? claudeStatus.authenticated === false
-                        ? 'Claude Code CLI is installed, but not signed in yet. Sign in directly inside AgenticDeck — no terminal needed.'
-                        : `Using Claude Code CLI (${claudeStatus.version ?? 'detected'}) with automatic git checkpoints. Your Claude MCP servers (like Blender MCP) are available automatically.`
-                      : 'Claude Code CLI was not found on PATH. Install Claude Code or switch backends in the top bar.'
-                    : activeBackend === 'antigravity'
-                      ? antigravityStatus.available
-                        ? antigravityLocked(antigravityStatus, inGamingMode())
-                          ? lockedLoginText('Antigravity', true).detail
-                          : antigravityStatus.authenticated === false
-                          ? 'Antigravity CLI (agy) is installed, but not signed in yet. Sign in directly inside AgenticDeck — no PowerShell or terminal needed.'
-                          : `Using Antigravity CLI (${antigravityStatus.version ?? 'detected'}) with automatic git checkpoints. Ask mode is read-only; switch to Auto-Edit for file edits or Auto-All for commands.`
-                        : 'Antigravity CLI (agy) was not found on PATH. Click Setup in the top bar for 1-line install instructions.'
-                      : lmConnected
-                        ? `${isNative ? 'Built-in engine' : isOpenAICompatible ? 'Connected to the OpenAI-compatible endpoint' : 'Connected to LM Studio'} (${selectedModelId || 'model ready'})${
-                            activeMcpCount > 0
-                              ? ` · ${activeMcpCount} MCP ${activeMcpCount === 1 ? 'server' : 'servers'} active`
-                              : ''
-                          }. Describe what you want to build in plain language.`
-                        : isNative
-                          ? lmError ?? 'The built-in engine is not ready. Open Settings → Local models.'
-                          : isOpenAICompatible
-                            ? `The OpenAI-compatible endpoint at ${settings.openaiBaseUrl} didn't answer${lmError ? ` (${lmError})` : ''}. Check the URL and API key in Settings → Local models, or switch to Claude Code or Antigravity CLI.`
-                            : `LM Studio wasn't detected at ${settings.lmStudioUrl}. Start the LM Studio local server, switch to Claude Code or Antigravity CLI, or update the endpoint in Settings.`}
-                </p>
-                {activeBackend === 'claude-code' &&
-                  claudeStatus.available &&
-                  claudeStatus.authenticated === false && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => setAuthModalProvider('claude-code')}
-                    >
-                      <LogIn size={15} />
-                      Sign in to Claude Code
-                    </button>
-                  )}
-                {activeBackend === 'antigravity' &&
-                  antigravityStatus.available &&
-                  antigravityStatus.authenticated === false &&
-                  !antigravityLocked(antigravityStatus, inGamingMode()) && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => setAuthModalProvider('antigravity')}
-                    >
-                      <LogIn size={15} />
-                      Sign in to Antigravity
-                    </button>
-                  )}
-                {activeBackend === 'codex' && codexStatus.available && codexStatus.authenticated === false && (
-                  <button type="button" className="btn btn-primary" onClick={() => setAuthModalProvider('codex')}>
-                    <LogIn size={15} />
-                    Sign in to Codex
-                  </button>
-                )}
-                <div className="starter-grid">
-                  {STARTER_PROMPTS.map((item) => (
-                    <button
-                      key={item.title}
-                      type="button"
-                      className="starter-card"
-                      onClick={() => {
-                        // The new-project card uses this repo's ruleset (override or default).
-                        const { ruleset } = workspaceRuleset;
-                        const text = item.usesRuleset
-                          ? `${ruleset.ruleset}\n\nWhen you create \`AGENTS.md\`, put this marker on its first line: \`${rulesetMarker(ruleset)}\``
-                          : item.prompt;
-                        insertIntoComposer(text, '- Name: ');
-                      }}
-                    >
-                      <span className="starter-card-title">{item.title}</span>
-                      <span className="starter-card-desc">{item.desc}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              )
+            {!activeWorkspace || (messages.length === 0 && !running) ? (
+              <StartScreen
+                onboardingCard={onboardingCard}
+                onOpenFolder={() => setShowAddWorkspace(true)}
+                folder={
+                  activeWorkspace
+                    ? {
+                        id: activeWorkspace.id,
+                        name: activeWorkspace.displayName || activeWorkspace.name,
+                        agent: agentState({
+                          backend: activeBackend,
+                          claude: claudeStatus,
+                          codex: codexStatus,
+                          antigravity: antigravityStatus,
+                          codexTransport: codexTransportOf(settings),
+                          antigravityLockedText: antigravityLocked(antigravityStatus, inGamingMode())
+                            ? lockedLoginText('Antigravity', true).detail
+                            : null,
+                          local: {
+                            provider: isNative ? 'native' : isOpenAICompatible ? 'openai' : 'lmstudio',
+                            connected: lmConnected,
+                            modelId: selectedModelId || null,
+                            mcpCount: activeMcpCount,
+                            error: lmError,
+                            openaiBaseUrl: settings.openaiBaseUrl,
+                            lmStudioUrl: settings.lmStudioUrl,
+                          },
+                        }),
+                        chains: jobChains,
+                        starters: STARTER_PROMPTS.map((item) => ({
+                          title: item.title,
+                          desc: item.desc,
+                          onClick: () => {
+                            // The new-project card uses this repo's ruleset (override or default).
+                            const { ruleset } = workspaceRuleset;
+                            const text = item.usesRuleset
+                              ? `${ruleset.ruleset}\n\nWhen you create \`AGENTS.md\`, put this marker on its first line: \`${rulesetMarker(ruleset)}\``
+                              : item.prompt;
+                            insertIntoComposer(text, '- Name: ');
+                          },
+                        })),
+                        onSignIn: setAuthModalProvider,
+                        onChat: () => composerRef.current?.focus(),
+                        onPlanAndRun: () => void handlePlanAndRun(),
+                        onSchedule: () => openActivityWindow('schedules'),
+                        onOpenChain: setChainPanelId,
+                      }
+                    : null
+                }
+              />
             ) : (
               <>
                 {messages.map((msg) => {
@@ -4796,6 +4913,7 @@ export const App: React.FC = () => {
         <McpModal
           servers={mcpServers}
           activeWorkspaceId={activeWorkspaceId}
+          activeWorkspace={activeWorkspace}
           activeSession={activeSession}
           onServersChanged={setMcpServers}
           onToggleSessionServer={handleToggleSessionMcp}

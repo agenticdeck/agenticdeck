@@ -129,6 +129,7 @@ export class AuditRecorder {
             workspaceTrusted: Boolean(workspace.trusted),
             sandboxMode: workspace.sandboxMode ?? 'off',
             sandboxAllowNetwork: Boolean(workspace.sandboxAllowNetwork),
+            sandboxExtraReadOnlyPaths: workspace.sandboxExtraReadOnlyPaths ?? [],
             baselineSafety: workspace.baselineSafetyEnabled !== false,
             ...formatPromptSummary(event.userMessage.content),
           },

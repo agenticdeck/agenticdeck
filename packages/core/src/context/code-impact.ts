@@ -1,5 +1,5 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readWorkspaceFile } from '../tools/types.js';
 import { codeGraphOf } from './code-graph.js';
 import { importLang } from './imports.js';
 import { isCodeFile } from './symbols.js';
@@ -110,7 +110,7 @@ export async function getCodeImpact(
 
   impact.symbol = symbol;
   const word = wordRegex(symbol);
-  const read = (p: string) => fs.readFile(path.join(scan.root, p), 'utf8').catch(() => '');
+  const read = (p: string) => readWorkspaceFile(scan.root, p, 'utf8').then((r) => r.content).catch(() => '');
   impact.symbolFound = word.test(await read(file));
   const listed = new Set([file, ...direct.keys(), ...indirect.keys(), ...tests.map((t) => t.path)]);
   const others = [...scan.files]

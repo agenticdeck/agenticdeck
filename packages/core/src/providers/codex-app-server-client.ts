@@ -1,7 +1,7 @@
 import { type ChildProcess } from 'node:child_process';
 import { sanitizeChildEnv } from '../process/env-hygiene.js';
 import { spawnIsolatedProcess, type IsolatedProcess } from '../process/process-isolation.js';
-import { wrapCommandForSandbox } from '../process/sandbox.js';
+import { cleanupSandboxCommand, wrapCommandForSandbox } from '../process/sandbox.js';
 import type { EnvHygieneOptions, SandboxConfig } from '../types/index.js';
 import type { CliProcessResult } from './cli-process.js';
 
@@ -137,6 +137,7 @@ export class CodexAppServerClient {
     let spawnArgs = options.args;
     let spawnCwd = options.cwd;
     let spawnEnv = sanitizedEnv;
+    let containerCleanup: (() => Promise<void>) | undefined;
 
     if (options.sandbox && options.sandbox.mode !== 'off') {
       const wrapped = wrapCommandForSandbox(options.binary, options.args, options.cwd, options.sandbox, {
@@ -148,6 +149,9 @@ export class CodexAppServerClient {
       if (wrapped.envOverrides) {
         spawnEnv = { ...sanitizedEnv, ...wrapped.envOverrides };
       }
+      if (wrapped.containerName) {
+        containerCleanup = () => cleanupSandboxCommand(wrapped);
+      }
     }
 
     const isolated = await spawnIsolatedProcess(spawnBinary, spawnArgs, {
@@ -156,6 +160,7 @@ export class CodexAppServerClient {
       stdio: ['pipe', 'pipe', 'pipe'],
       label: 'AgenticDeck Codex server',
       scopePrefix: 'codex',
+      onTerminate: containerCleanup,
     });
     const { child } = isolated;
     return new Promise((resolve, reject) => {

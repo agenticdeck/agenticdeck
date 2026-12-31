@@ -1,7 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { spawnIsolatedProcess } from '../process/process-isolation.js';
+import { spawnIsolatedProcess, type IsolatedProcess } from '../process/process-isolation.js';
+import {
+  cleanupSandboxCommand,
+  SandboxUnavailableError,
+  wrapShellCommandForSandbox,
+  type PreparedShellCommand,
+  type WrapShellCommandOptions,
+} from '../process/sandbox.js';
+import type { EnvHygieneOptions, SandboxConfig } from '../types/index.js';
 
 /**
  * Folder hooks for the local loop: `.localcode/hooks.json`, a subset of Claude Code's hook
@@ -104,47 +112,128 @@ export function hookMatches(matcher: string, toolName: string): boolean {
   }
 }
 
+/** Translates a host Windows path inside `workspacePath` to the `/workspace` container mount path. */
+export function translateHookProjectPath(hostOrRelPath: string, workspacePath: string): string {
+  const resolvedWs = path.win32.resolve(workspacePath);
+  const resolvedTarget = path.win32.resolve(resolvedWs, hostOrRelPath);
+  const rel = path.win32.relative(resolvedWs, resolvedTarget);
+  if (!rel) return '/workspace';
+  if (!rel.startsWith('..') && !path.win32.isAbsolute(rel)) {
+    return path.posix.join('/workspace', rel.split('\\').join('/'));
+  }
+  return resolvedTarget;
+}
+
 /** Tool arguments under our names plus Claude Code's (`file_path`, `old_string`, ...). */
-function toolInput(args: Record<string, unknown>, workspacePath: string): Record<string, unknown> {
+function toolInput(
+  args: Record<string, unknown>,
+  workspacePath: string,
+  translateToContainer: boolean
+): Record<string, unknown> {
   const input: Record<string, unknown> = { ...args };
-  if (typeof args.path === 'string') input.file_path = path.resolve(workspacePath, args.path);
+  if (typeof args.path === 'string') {
+    if (translateToContainer) {
+      input.file_path = translateHookProjectPath(args.path, workspacePath);
+      if (path.win32.isAbsolute(args.path)) {
+        input.path = input.file_path;
+      }
+    } else {
+      input.file_path = path.resolve(workspacePath, args.path);
+    }
+  }
   if (typeof args.old_text === 'string') input.old_string = args.old_text;
   if (typeof args.new_text === 'string') input.new_string = args.new_text;
   return input;
 }
 
-interface HookRun {
+export interface HookRun {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Set when a sandboxed hook could not start because the sandbox was unavailable or failed to launch. */
+  sandboxError?: string;
 }
 
-async function runHookCommand(
+export interface RunHookCommandOptions {
+  sandbox?: SandboxConfig;
+  envHygiene?: EnvHygieneOptions | boolean;
+  assertSandboxReady?: () => Promise<void>;
+  sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
+}
+
+export async function runHookCommand(
   hook: HookCommand,
   input: string,
   workspacePath: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: RunHookCommandOptions = {}
 ): Promise<HookRun> {
-  // cmd.exe doesn't expand `$VAR`, and Claude Code hooks commonly use it for the project folder
+  const { sandbox, envHygiene, assertSandboxReady, sandboxOptions } = options;
+  const sandboxActive = Boolean(sandbox && sandbox.mode !== 'off');
+  const effectivePlatform = sandboxOptions?.platform ?? process.platform;
+  const isWinContainer = sandbox?.mode === 'container' && effectivePlatform === 'win32';
+  const hookProjectDir = isWinContainer ? '/workspace' : workspacePath;
+
+  // cmd.exe doesn't expand `$VAR`, and Claude Code hooks commonly use it for the project folder.
+  // Inside a sandbox `/bin/sh -c` is used even on Windows (container), so keep `$CLAUDE_PROJECT_DIR`.
   const command =
-    process.platform === 'win32'
+    !sandboxActive && effectivePlatform === 'win32'
       ? hook.command.replace(/\$\{?CLAUDE_PROJECT_DIR\}?/g, '%CLAUDE_PROJECT_DIR%')
       : hook.command;
-  const isolated = await spawnIsolatedProcess(command, [], {
-    cwd: workspacePath,
-    shell: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, CLAUDE_PROJECT_DIR: workspacePath },
-    label: 'AgenticDeck hook',
-    scopePrefix: 'hook',
-  });
+
+  if (sandboxActive && assertSandboxReady) {
+    try {
+      await assertSandboxReady();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { code: null, stdout: '', stderr: message, timedOut: false, sandboxError: message };
+    }
+  }
+
+  let prepared: PreparedShellCommand;
+  try {
+    prepared = wrapShellCommandForSandbox(command, workspacePath, sandbox, {
+      ...sandboxOptions,
+      baseEnv: process.env,
+      extraEnv: { CLAUDE_PROJECT_DIR: hookProjectDir },
+      envHygiene,
+    });
+  } catch (err) {
+    if (err instanceof SandboxUnavailableError) {
+      return { code: null, stdout: '', stderr: err.message, timedOut: false, sandboxError: err.message };
+    }
+    throw err;
+  }
+
+  let isolated: IsolatedProcess;
+  try {
+    isolated = await spawnIsolatedProcess(prepared.command, prepared.args, {
+      cwd: prepared.cwd,
+      shell: prepared.shell,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: prepared.env,
+      label: 'AgenticDeck hook',
+      scopePrefix: 'hook',
+      onTerminate: prepared.containerName ? () => cleanupSandboxCommand(prepared) : undefined,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      code: sandboxActive ? null : 1,
+      stdout: '',
+      stderr: message,
+      timedOut: false,
+      ...(sandboxActive ? { sandboxError: message } : {}),
+    };
+  }
   const { child } = isolated;
   return new Promise<HookRun>((resolve) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     let settled = false;
+    let sandboxError: string | undefined;
     const stop = () => {
       void isolated.terminateTree({ immediate: true });
     };
@@ -162,7 +251,7 @@ async function runHookCommand(
       void Promise.race([
         isolated.cleanupSurvivors({ graceMs: 500 }),
         new Promise<void>((r) => setTimeout(r, 2000).unref()),
-      ]).then(() => resolve({ code, stdout, stderr, timedOut }));
+      ]).then(() => resolve({ code, stdout, stderr, timedOut, ...(sandboxError ? { sandboxError } : {}) }));
     };
     child.stdout?.on('data', (d: Buffer) => {
       if (stdout.length < MAX_OUTPUT_CHARS) stdout += d.toString('utf8');
@@ -172,7 +261,12 @@ async function runHookCommand(
     });
     child.on('error', (err) => {
       stderr += err.message;
-      done(1);
+      if (sandboxActive && child.pid === undefined) {
+        sandboxError = err.message;
+        done(null);
+      } else {
+        done(1);
+      }
     });
     child.on('close', (code) => done(code));
     // A hook may exit without reading its input
@@ -227,31 +321,42 @@ export async function createHookRunner(options: {
   sessionId: string;
   trustedHash: string | null | undefined;
   signal?: AbortSignal;
+  sandbox?: SandboxConfig;
+  envHygiene?: EnvHygieneOptions | boolean;
+  assertSandboxReady?: () => Promise<void>;
+  sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
 }): Promise<HookRunner | null> {
-  const { workspacePath, sessionId, trustedHash, signal } = options;
+  const { workspacePath, sessionId, trustedHash, signal, sandbox, envHygiene, assertSandboxReady, sandboxOptions } =
+    options;
   if (!trustedHash) return null;
   const file = await loadHooksFile(workspacePath);
   if (!file || file.hash !== trustedHash || file.hooks.length === 0) return null;
 
+  const effectivePlatform = sandboxOptions?.platform ?? process.platform;
+  const isWinContainer = sandbox?.mode === 'container' && effectivePlatform === 'win32';
+  const hookCwd = isWinContainer ? '/workspace' : workspacePath;
+  const runOpts: RunHookCommandOptions = { sandbox, envHygiene, assertSandboxReady, sandboxOptions };
+
   const run = async (event: HookEvent, toolName: string | null, payload: Record<string, unknown>) => {
     const results: Array<{ hook: HookCommand; run: HookRun }> = [];
-    const input = JSON.stringify({ session_id: sessionId, hook_event_name: event, cwd: workspacePath, ...payload });
+    const input = JSON.stringify({ session_id: sessionId, hook_event_name: event, cwd: hookCwd, ...payload });
     for (const hook of file.hooks) {
       if (hook.event !== event || (toolName !== null && !hookMatches(hook.matcher, toolName))) continue;
       if (signal?.aborted) break;
-      results.push({ hook, run: await runHookCommand(hook, input, workspacePath, signal) });
+      results.push({ hook, run: await runHookCommand(hook, input, workspacePath, signal, runOpts) });
     }
     return results;
   };
   const toolPayload = (toolName: string, args: Record<string, unknown>) => ({
     tool_name: CLAUDE_TOOL_NAMES[toolName] ?? toolName,
-    tool_input: toolInput(args, workspacePath),
+    tool_input: toolInput(args, workspacePath, isWinContainer),
   });
 
   return {
     async preToolUse(toolName, args) {
       const notes: string[] = [];
       for (const { hook, run: r } of await run('PreToolUse', toolName, toolPayload(toolName, args))) {
+        if (r.sandboxError) return { block: `Sandbox unavailable: ${r.sandboxError}`, notes };
         const reason = blockReason(r);
         if (reason) return { block: reason, notes };
         const note = failureNote(hook, r);
@@ -263,6 +368,10 @@ export async function createHookRunner(options: {
       const payload = { ...toolPayload(toolName, args), tool_response: response.slice(0, MAX_OUTPUT_CHARS) };
       const feedback: string[] = [];
       for (const { hook, run: r } of await run('PostToolUse', toolName, payload)) {
+        if (r.sandboxError) {
+          feedback.push(`Note: a PostToolUse hook could not start (sandbox unavailable): ${r.sandboxError}`);
+          continue;
+        }
         const reason = blockReason(r);
         const note = reason ? `PostToolUse hook: ${reason}` : failureNote(hook, r);
         if (note) feedback.push(note);

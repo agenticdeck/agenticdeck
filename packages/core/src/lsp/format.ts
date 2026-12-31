@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPathInsideWorkspace } from '../tools/types.js';
 
 export interface LspPosition {
   /** 0-based line number (LSP wire format). */
@@ -125,6 +126,16 @@ export function formatDiagnostics(
     lines.push(`... and ${count - lines.length} more errors`);
   }
   return { text: lines.join('\n'), count };
+}
+
+/** True when an LSP `file://` URI resolves strictly inside `workspacePath` (including through symlinks). */
+export function isUriInsideWorkspace(uri: string, workspacePath: string): boolean {
+  try {
+    const abs = path.resolve(fileURLToPath(uri));
+    return isPathInsideWorkspace(workspacePath, abs);
+  } catch {
+    return false;
+  }
 }
 
 /** Converts an LSP `file://` URI into a clean workspace-relative path (or normalized path if outside). */

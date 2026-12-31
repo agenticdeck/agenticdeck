@@ -4,7 +4,12 @@ import { createTwoFilesPatch } from 'diff';
 import { matchBaselinePathDeny } from '../permissions/baseline-safety.js';
 import type { ToolExecutionResult } from '../types/index.js';
 import type { AgentTool, ToolContext } from './types.js';
-import { resolveWorkspacePath } from './types.js';
+import {
+  isPathInsideWorkspace,
+  readWorkspaceFile,
+  resolveWorkspacePath,
+  writeWorkspaceFile,
+} from './types.js';
 
 function checkBaselineFilePath(
   filePathArg: string,
@@ -193,10 +198,12 @@ export const readFileTool: AgentTool = {
     const filePathArg = String(args.path ?? '');
     const blocked = checkBaselineFilePath(filePathArg, ctx, toolCallId, this.name);
     if (blocked) return blocked;
-    const { absPath, relPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
+    const { absPath, relPath, realPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
     const blockedAbs = checkBaselineFilePath(absPath, ctx, toolCallId, this.name);
     if (blockedAbs) return blockedAbs;
-    const raw = await fs.readFile(absPath, 'utf8');
+    const blockedReal = checkBaselineFilePath(realPath, ctx, toolCallId, this.name);
+    if (blockedReal) return blockedReal;
+    const { content: raw } = await readWorkspaceFile(ctx.workspacePath, filePathArg, 'utf8');
     const lines = raw.split(/\r?\n/);
 
     const start = Math.max(1, Number(args.start_line ?? 1) || 1);
@@ -248,20 +255,25 @@ export const writeFileTool: AgentTool = {
     const nextContent = String(args.content ?? '');
     const blocked = checkBaselineFilePath(filePathArg, ctx, toolCallId, this.name);
     if (blocked) return blocked;
-    const { absPath, relPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
+    const { absPath, relPath, realPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
     const blockedAbs = checkBaselineFilePath(absPath, ctx, toolCallId, this.name);
     if (blockedAbs) return blockedAbs;
+    const blockedReal = checkBaselineFilePath(realPath, ctx, toolCallId, this.name);
+    if (blockedReal) return blockedReal;
 
     let prevContent = '';
     let existed = true;
     try {
-      prevContent = await fs.readFile(absPath, 'utf8');
-    } catch {
-      existed = false;
+      prevContent = (await readWorkspaceFile(ctx.workspacePath, filePathArg, 'utf8')).content;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        existed = false;
+      } else {
+        throw err;
+      }
     }
 
-    await fs.mkdir(path.dirname(absPath), { recursive: true });
-    await fs.writeFile(absPath, nextContent, 'utf8');
+    await writeWorkspaceFile(ctx.workspacePath, filePathArg, nextContent, 'utf8');
 
     const diff = createTwoFilesPatch(
       existed ? `a/${relPath}` : '/dev/null',
@@ -364,9 +376,11 @@ export const editFileTool: AgentTool = {
 
     const blocked = checkBaselineFilePath(filePathArg, ctx, toolCallId, this.name);
     if (blocked) return blocked;
-    const { absPath, relPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
+    const { absPath, relPath, realPath } = resolveWorkspacePath(ctx.workspacePath, filePathArg);
     const blockedAbs = checkBaselineFilePath(absPath, ctx, toolCallId, this.name);
     if (blockedAbs) return blockedAbs;
+    const blockedReal = checkBaselineFilePath(realPath, ctx, toolCallId, this.name);
+    if (blockedReal) return blockedReal;
 
     if (hasEditsList || hasStartAnchor || hasEndAnchor) {
       if (!hasEditsList && !hasStartAnchor && hasEndAnchor) {
@@ -392,7 +406,7 @@ export const editFileTool: AgentTool = {
         };
       }
 
-      const original = await fs.readFile(absPath, 'utf8');
+      const original = (await readWorkspaceFile(ctx.workspacePath, filePathArg, 'utf8')).content;
       const eol = original.includes('\r\n') ? '\r\n' : '\n';
       const fileLines = original.split(/\r?\n/);
 
@@ -414,7 +428,7 @@ export const editFileTool: AgentTool = {
       }
 
       const updated = nextLines.join(eol);
-      await fs.writeFile(absPath, updated, 'utf8');
+      await writeWorkspaceFile(ctx.workspacePath, filePathArg, updated, 'utf8');
 
       const diff = createTwoFilesPatch(
         `a/${relPath}`,
@@ -448,7 +462,7 @@ export const editFileTool: AgentTool = {
       };
     }
 
-    const original = await fs.readFile(absPath, 'utf8');
+    const original = (await readWorkspaceFile(ctx.workspacePath, filePathArg, 'utf8')).content;
 
     let updated: string;
     const exactOccurrences = original.split(oldText).length - 1;
@@ -489,7 +503,7 @@ export const editFileTool: AgentTool = {
       updated = nextLines.join(eol);
     }
 
-    await fs.writeFile(absPath, updated, 'utf8');
+    await writeWorkspaceFile(ctx.workspacePath, filePathArg, updated, 'utf8');
 
     const diff = createTwoFilesPatch(
       `a/${relPath}`,
@@ -534,9 +548,11 @@ export const listDirTool: AgentTool = {
     const blocked = checkBaselineFilePath(dirArg, ctx, toolCallId, this.name);
     if (blocked) return blocked;
     const maxDepth = Math.min(4, Math.max(1, Number(args.max_depth ?? 2) || 2));
-    const { absPath, relPath } = resolveWorkspacePath(ctx.workspacePath, dirArg);
+    const { absPath, relPath, realPath } = resolveWorkspacePath(ctx.workspacePath, dirArg);
     const blockedAbs = checkBaselineFilePath(absPath, ctx, toolCallId, this.name);
     if (blockedAbs) return blockedAbs;
+    const blockedReal = checkBaselineFilePath(realPath, ctx, toolCallId, this.name);
+    if (blockedReal) return blockedReal;
 
     const lines: string[] = [];
     const maxEntries = 200;
@@ -552,6 +568,9 @@ export const listDirTool: AgentTool = {
       for (const entry of entries) {
         if (lines.length >= maxEntries) break;
         if (IGNORED_DIRS.has(entry.name)) continue;
+        if (entry.isSymbolicLink() && !isPathInsideWorkspace(ctx.workspacePath, path.join(currentAbs, entry.name))) {
+          continue;
+        }
         if (entry.isDirectory()) {
           lines.push(`${indent}${entry.name}/`);
           if (depth < maxDepth) {
@@ -563,7 +582,7 @@ export const listDirTool: AgentTool = {
       }
     }
 
-    await walk(absPath, 1, '');
+    await walk(realPath, 1, '');
 
     const footer = lines.length >= maxEntries ? `\n[Truncated at ${maxEntries} entries]` : '';
     return {

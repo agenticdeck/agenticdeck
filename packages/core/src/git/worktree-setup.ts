@@ -3,6 +3,13 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawnIsolatedProcess } from '../process/process-isolation.js';
+import {
+  cleanupSandboxCommand,
+  SandboxUnavailableError,
+  wrapShellCommandForSandbox,
+  type WrapShellCommandOptions,
+} from '../process/sandbox.js';
+import type { EnvHygieneOptions, SandboxConfig } from '../types/index.js';
 
 /** Root-level local environment files always copied to new worktrees if missing. */
 const DEFAULT_LOCAL_ENV_FILES = ['.env', '.env.local'] as const;
@@ -27,7 +34,7 @@ export interface WorktreeSetupStatus {
 export interface WorktreeSetupRunResult {
   ran: boolean;
   ok: boolean;
-  skippedReason?: 'missing' | 'invalid' | 'no_commands' | 'untrusted' | 'aborted';
+  skippedReason?: 'missing' | 'invalid' | 'no_commands' | 'untrusted' | 'aborted' | 'sandbox_unavailable';
   output?: string;
   error?: string;
 }
@@ -404,13 +411,26 @@ async function runSetupCommand(
   worktreePath: string,
   timeoutMs: number,
   maxOutputChars: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: {
+    sandbox?: SandboxConfig;
+    envHygiene?: EnvHygieneOptions | boolean;
+    sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
+  } = {}
 ): Promise<SetupCommandRun> {
-  const isolated = await spawnIsolatedProcess(command, [], {
-    cwd: worktreePath,
-    shell: true,
+  const sandboxed = Boolean(options.sandbox && options.sandbox.mode !== 'off');
+  const prepared = wrapShellCommandForSandbox(command, worktreePath, options.sandbox, {
+    extraEnv: sandboxed ? { CI: '1', PAGER: 'cat' } : undefined,
+    envHygiene: options.envHygiene,
+    ...options.sandboxOptions,
+  });
+  const isolated = await spawnIsolatedProcess(prepared.command, prepared.args, {
+    cwd: prepared.cwd,
+    shell: prepared.shell,
+    env: prepared.env,
     label: 'AgenticDeck worktree setup',
     scopePrefix: 'wtsetup',
+    onTerminate: prepared.containerName ? () => cleanupSandboxCommand(prepared) : undefined,
   });
   const { child } = isolated;
 
@@ -477,8 +497,14 @@ export async function runWorktreeSetup(options: {
   worktreePath: string;
   trustedHash: string | null | undefined;
   signal?: AbortSignal;
+  sandbox?: SandboxConfig;
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional readiness probe run before starting the first setup command when sandboxed. */
+  assertSandboxReady?: () => Promise<void>;
+  sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
 }): Promise<WorktreeSetupRunResult> {
-  const { repoRoot, worktreePath, trustedHash, signal } = options;
+  const { repoRoot, worktreePath, trustedHash, signal, sandbox, envHygiene, assertSandboxReady, sandboxOptions } =
+    options;
   if (signal?.aborted) {
     return { ran: false, ok: false, skippedReason: 'aborted', error: 'Worktree setup was aborted.' };
   }
@@ -507,6 +533,22 @@ export async function runWorktreeSetup(options: {
     return { ran: false, ok: true, skippedReason: 'no_commands' };
   }
 
+  if (sandbox && sandbox.mode !== 'off' && assertSandboxReady) {
+    try {
+      await assertSandboxReady();
+    } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        return {
+          ran: false,
+          ok: false,
+          skippedReason: 'sandbox_unavailable',
+          error: err.message,
+        };
+      }
+      throw err;
+    }
+  }
+
   const deadline = Date.now() + status.timeoutSeconds * 1000;
   let combinedOutput = '';
 
@@ -532,7 +574,24 @@ export async function runWorktreeSetup(options: {
     const header = `$ ${command}\n`;
     combinedOutput = appendBounded(combinedOutput, header, MAX_SETUP_OUTPUT_CHARS);
     const budgetForCmd = Math.max(0, MAX_SETUP_OUTPUT_CHARS - combinedOutput.length);
-    const run = await runSetupCommand(command, worktreePath, remainingMs, budgetForCmd, signal);
+    let run: SetupCommandRun;
+    try {
+      run = await runSetupCommand(command, worktreePath, remainingMs, budgetForCmd, signal, {
+        sandbox,
+        envHygiene,
+        sandboxOptions,
+      });
+    } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        return {
+          ran: false,
+          ok: false,
+          skippedReason: 'sandbox_unavailable',
+          error: err.message,
+        };
+      }
+      throw err;
+    }
     combinedOutput = appendBounded(combinedOutput, run.output, MAX_SETUP_OUTPUT_CHARS);
     if (combinedOutput.length < MAX_SETUP_OUTPUT_CHARS && run.output && !run.output.endsWith('\n')) {
       combinedOutput += '\n';

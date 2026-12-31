@@ -19,6 +19,7 @@ import {
   type AppSettings,
   type CodexExecTurn,
   type CheckpointInfo,
+  type McpServerConfig,
   type MessageAttachment,
   type MessageImage,
   type PermissionRule,
@@ -48,10 +49,32 @@ import {
 const THINKING_MODES: ThinkingMode[] = ['default', 'none', 'low', 'medium', 'high', 'xhigh', 'max'];
 const SANDBOX_MODES: SandboxMode[] = ['off', 'bwrap', 'container'];
 const WORKSPACE_SELECT_COLS =
-  'id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order, trusted, allow_autonomous_auto_all, baseline_safety_enabled, sandbox_mode, sandbox_allow_network, sandbox_container_image';
+  'id, name, path, created_at, last_opened_at, auto_push, work_branch, display_name, sort_order, trusted, allow_autonomous_auto_all, baseline_safety_enabled, sandbox_mode, sandbox_allow_network, sandbox_container_image, sandbox_extra_read_only_paths';
 
 function sanitizeSandboxMode(value: unknown): SandboxMode {
   return SANDBOX_MODES.includes(value as SandboxMode) ? (value as SandboxMode) : 'off';
+}
+
+function sanitizeExtraReadOnlyPaths(value: unknown): string[] {
+  let list: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 function loadNodeSqlite(): typeof import('node:sqlite') {
@@ -62,6 +85,61 @@ function loadNodeSqlite(): typeof import('node:sqlite') {
 }
 
 const { DatabaseSync } = loadNodeSqlite();
+
+function stringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when an MCP server's transport, stdio command, or stdio arguments changed.
+ * Changing any of these resets `runsOutsideSandbox` back to false.
+ */
+export function mcpLaunchCommandChanged(prev: McpServerConfig, next: McpServerConfig): boolean {
+  if (prev.transport !== next.transport) return true;
+  if (next.transport !== 'stdio') return false;
+  if ((prev.command ?? '').trim() !== (next.command ?? '').trim()) return true;
+  return !stringArraysEqual(prev.args, next.args);
+}
+
+/**
+ * Normalizes a persisted `McpServerConfig`:
+ * - `runsOutsideSandbox` defaults to false and is always false for HTTP servers.
+ * - Changing a stdio server's command or args resets `runsOutsideSandbox` to false.
+ */
+export function normalizeMcpServerConfig(
+  incoming: McpServerConfig,
+  prev?: McpServerConfig
+): McpServerConfig {
+  const transport = incoming.transport === 'http' ? 'http' : 'stdio';
+  const normalized: McpServerConfig = {
+    ...incoming,
+    transport,
+    ...(transport === 'stdio'
+      ? {
+          command: incoming.command?.trim() ?? '',
+          args: Array.isArray(incoming.args) ? incoming.args.map(String) : [],
+        }
+      : {
+          url: incoming.url?.trim() ?? '',
+        }),
+    enabled: incoming.enabled !== false,
+    runsOutsideSandbox: false,
+  };
+  if (transport === 'stdio') {
+    const commandChanged = prev ? mcpLaunchCommandChanged(prev, normalized) : false;
+    normalized.runsOutsideSandbox = commandChanged ? false : Boolean(incoming.runsOutsideSandbox);
+  }
+  return normalized;
+}
 
 export class LocalCodeDatabase {
   private readonly db: NodeDatabaseSync;
@@ -313,6 +391,7 @@ export class LocalCodeDatabase {
       // Plan first switch and whether a plan was proposed since it was turned on (per machine)
       ['plan_first', 'INTEGER NOT NULL DEFAULT 0'],
       ['plan_proposed', 'INTEGER NOT NULL DEFAULT 0'],
+      ['deleted_at', 'INTEGER'],
     ] as const) {
       if (!colNames.has(col)) this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type};`);
     }
@@ -409,7 +488,7 @@ export class LocalCodeDatabase {
       const rows = this.db
         .prepare(
           `SELECT id FROM workspaces ORDER BY COALESCE(
-             (SELECT MAX(updated_at) FROM sessions WHERE workspace_id = workspaces.id), last_opened_at) DESC`
+             (SELECT MAX(updated_at) FROM sessions WHERE workspace_id = workspaces.id AND deleted_at IS NULL), last_opened_at) DESC`
         )
         .all() as Array<{ id: string }>;
       this.reorderWorkspaces(rows.map((r) => r.id));
@@ -433,6 +512,9 @@ export class LocalCodeDatabase {
     }
     if (!wsCols.has('sandbox_container_image')) {
       this.db.exec('ALTER TABLE workspaces ADD COLUMN sandbox_container_image TEXT;');
+    }
+    if (!wsCols.has('sandbox_extra_read_only_paths')) {
+      this.db.exec("ALTER TABLE workspaces ADD COLUMN sandbox_extra_read_only_paths TEXT NOT NULL DEFAULT '[]';");
     }
 
     const msgCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
@@ -483,6 +565,9 @@ export class LocalCodeDatabase {
     result.kvCacheQuant =
       result.kvCacheQuant === 'f16' || result.kvCacheQuant === 'q8_0' ? result.kvCacheQuant : 'auto';
     result.memoryAutoCapture = Boolean(result.memoryAutoCapture);
+    result.mcpServers = Array.isArray(result.mcpServers)
+      ? result.mcpServers.map((s) => normalizeMcpServerConfig(s))
+      : [];
     return normalizeRulesetSettings(normalizePromptSettings(result));
   }
 
@@ -628,10 +713,18 @@ export class LocalCodeDatabase {
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
+    let effectivePatch = patch;
+    if (patch.mcpServers !== undefined) {
+      const prevById = new Map((this.getSettings().mcpServers ?? []).map((s) => [s.id, s]));
+      effectivePatch = {
+        ...patch,
+        mcpServers: patch.mcpServers.map((s) => normalizeMcpServerConfig(s, prevById.get(s.id))),
+      };
+    }
     const stmt = this.db.prepare(
       'INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json'
     );
-    for (const [k, v] of Object.entries(patch)) {
+    for (const [k, v] of Object.entries(effectivePatch)) {
       if (v !== undefined) {
         stmt.run(k, JSON.stringify(v));
       }
@@ -690,6 +783,7 @@ export class LocalCodeDatabase {
       sandboxMode: ws.sandboxMode ?? 'off',
       sandboxAllowNetwork: ws.sandboxAllowNetwork === true,
       sandboxContainerImage: ws.sandboxContainerImage ?? null,
+      sandboxExtraReadOnlyPaths: ws.sandboxExtraReadOnlyPaths ?? [],
     };
   }
 
@@ -715,12 +809,17 @@ export class LocalCodeDatabase {
       patch.sandboxContainerImage !== undefined
         ? patch.sandboxContainerImage?.trim() || null
         : (current.sandboxContainerImage ?? null);
+    const sandboxExtraReadOnlyPaths =
+      patch.sandboxExtraReadOnlyPaths !== undefined
+        ? sanitizeExtraReadOnlyPaths(patch.sandboxExtraReadOnlyPaths)
+        : (current.sandboxExtraReadOnlyPaths ?? []);
 
     this.db
       .prepare(
         `UPDATE workspaces
          SET trusted = ?, allow_autonomous_auto_all = ?, baseline_safety_enabled = ?,
-             sandbox_mode = ?, sandbox_allow_network = ?, sandbox_container_image = ?
+             sandbox_mode = ?, sandbox_allow_network = ?, sandbox_container_image = ?,
+             sandbox_extra_read_only_paths = ?
          WHERE id = ?`
       )
       .run(
@@ -730,6 +829,7 @@ export class LocalCodeDatabase {
         sandboxMode,
         sandboxAllowNetwork ? 1 : 0,
         sandboxContainerImage,
+        JSON.stringify(sandboxExtraReadOnlyPaths),
         id
       );
 
@@ -741,6 +841,7 @@ export class LocalCodeDatabase {
       sandboxMode,
       sandboxAllowNetwork,
       sandboxContainerImage,
+      sandboxExtraReadOnlyPaths,
     };
   }
 
@@ -984,6 +1085,7 @@ export class LocalCodeDatabase {
       sandboxMode: sanitizeSandboxMode(r.sandbox_mode),
       sandboxAllowNetwork: Number(r.sandbox_allow_network ?? 0) === 1,
       sandboxContainerImage: r.sandbox_container_image ? String(r.sandbox_container_image) : null,
+      sandboxExtraReadOnlyPaths: sanitizeExtraReadOnlyPaths(r.sandbox_extra_read_only_paths),
       createdAt: Number(r.created_at),
       lastOpenedAt: Number(r.last_opened_at),
     };
@@ -994,17 +1096,17 @@ export class LocalCodeDatabase {
   listSessions(workspaceId?: string): Session[] {
     const rows = workspaceId
       ? (this.db
-          .prepare('SELECT * FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC')
+          .prepare('SELECT * FROM sessions WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC')
           .all(workspaceId) as Array<Record<string, unknown>>)
       : (this.db
-          .prepare('SELECT * FROM sessions ORDER BY updated_at DESC')
+          .prepare('SELECT * FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC')
           .all() as Array<Record<string, unknown>>);
     return rows.map((r) => this.mapSession(r));
   }
 
   getSession(id: string): Session | null {
     const row = this.db
-      .prepare('SELECT * FROM sessions WHERE id = ?')
+      .prepare('SELECT * FROM sessions WHERE id = ? AND deleted_at IS NULL')
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.mapSession(row) : null;
   }
@@ -1019,7 +1121,7 @@ export class LocalCodeDatabase {
       codex: 'codex_thread_id',
     }[provider];
     const row = this.db
-      .prepare(`SELECT * FROM sessions WHERE ${col} = ? ORDER BY updated_at DESC LIMIT 1`)
+      .prepare(`SELECT * FROM sessions WHERE ${col} = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`)
       .get(externalId) as Record<string, unknown> | undefined;
     return row ? this.mapSession(row) : null;
   }
@@ -1284,6 +1386,53 @@ export class LocalCodeDatabase {
     }
     const res = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     return Number(res.changes) > 0;
+  }
+
+  /**
+   * Soft-deletes a chat so it can be restored via undo.
+   * Still records a pending chat_sync_deletions entry if synced, which restoreSession clears.
+   */
+  softDeleteSession(id: string): boolean {
+    const row = this.db
+      .prepare('SELECT workspace_id, sync_hash FROM sessions WHERE id = ? AND deleted_at IS NULL')
+      .get(id) as { workspace_id: string; sync_hash: string | null } | undefined;
+    if (!row) return false;
+    const now = Date.now();
+    if (row.sync_hash) {
+      this.db
+        .prepare(
+          'INSERT OR REPLACE INTO chat_sync_deletions (session_id, workspace_id, deleted_at, sync_hash) VALUES (?, ?, ?, ?)'
+        )
+        .run(id, row.workspace_id, now, row.sync_hash);
+    }
+    const res = this.db
+      .prepare('UPDATE sessions SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+      .run(now, id);
+    return Number(res.changes) > 0;
+  }
+
+  /** Restores a soft-deleted chat and clears any pending sync deletion for it. */
+  restoreSession(id: string): Session | null {
+    const row = this.db
+      .prepare('SELECT id FROM sessions WHERE id = ? AND deleted_at IS NOT NULL')
+      .get(id) as { id: string } | undefined;
+    if (!row) return null;
+    this.db.prepare('UPDATE sessions SET deleted_at = NULL WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM chat_sync_deletions WHERE session_id = ?').run(id);
+    return this.getSession(id);
+  }
+
+  /** Hard-deletes soft-deleted sessions older than maxAgeMs (default 7 days). */
+  purgeExpiredDeletedSessions(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
+    const cutoff = Date.now() - maxAgeMs;
+    const rows = this.db
+      .prepare('SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND deleted_at < ?')
+      .all(cutoff) as Array<{ id: string }>;
+    let count = 0;
+    for (const r of rows) {
+      if (this.deleteSession(r.id, { recordSyncDeletion: false })) count++;
+    }
+    return count;
   }
 
   // ---- Chat sync ----

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { openWorkspaceFileRead, resolveWorkspacePath } from '../tools/types.js';
 import type { MessageAttachment } from '../types/index.js';
 
 /**
@@ -170,19 +171,17 @@ function looksBinary(buf: Buffer): boolean {
   return false;
 }
 
-function insideWorkspace(root: string, abs: string): string | null {
-  const rel = path.relative(root, abs);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return rel.split(path.sep).join('/');
-}
-
 async function resolvePathMention(token: string, root: string): Promise<ResolvedMention | null> {
-  const abs = path.resolve(root, token.replace(/\\/g, '/'));
-  const rel = insideWorkspace(root, abs);
-  if (rel === null) return null;
+  let resolved: { absPath: string; relPath: string; realPath: string };
+  try {
+    resolved = resolveWorkspacePath(root, token.replace(/\\/g, '/'));
+  } catch {
+    return null;
+  }
+  const rel = resolved.relPath === '.' ? '' : resolved.relPath.split(path.sep).join('/');
   let stat: import('node:fs').Stats;
   try {
-    stat = await fs.stat(abs);
+    stat = await fs.lstat(resolved.realPath);
   } catch {
     return null; // not a path (e.g. "@someone"): leave the text alone
   }
@@ -194,24 +193,29 @@ async function resolvePathMention(token: string, root: string): Promise<Resolved
       token,
       kind: 'folder',
       relPath: rel || '.',
-      absPath: abs,
+      absPath: resolved.absPath,
       content: shown.length > 0 ? `${shown.join('\n')}${more}` : '(empty folder)',
     };
   }
   if (!stat.isFile()) return null;
-  const handle = await fs.open(abs, 'r');
+  let opened: Awaited<ReturnType<typeof openWorkspaceFileRead>>;
   try {
-    const buf = Buffer.alloc(Math.min(stat.size, MAX_MENTION_FILE_BYTES));
-    await handle.read(buf, 0, buf.length, 0);
+    opened = await openWorkspaceFileRead(root, resolved.absPath);
+  } catch {
+    return null;
+  }
+  try {
+    const buf = Buffer.alloc(Math.min(opened.stat.size, MAX_MENTION_FILE_BYTES));
+    await opened.handle.read(buf, 0, buf.length, 0);
     const content = looksBinary(buf)
-      ? `(binary file, ${stat.size} bytes)`
+      ? `(binary file, ${opened.stat.size} bytes)`
       : buf.toString('utf8') +
-        (stat.size > MAX_MENTION_FILE_BYTES
-          ? `\n... [truncated: showing the first ${MAX_MENTION_FILE_BYTES} of ${stat.size} bytes; use read_file for the rest]`
+        (opened.stat.size > MAX_MENTION_FILE_BYTES
+          ? `\n... [truncated: showing the first ${MAX_MENTION_FILE_BYTES} of ${opened.stat.size} bytes; use read_file for the rest]`
           : '');
-    return { token, kind: 'file', relPath: rel, absPath: abs, content };
+    return { token, kind: 'file', relPath: rel, absPath: resolved.absPath, content };
   } finally {
-    await handle.close();
+    await opened.handle.close();
   }
 }
 

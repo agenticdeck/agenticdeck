@@ -14,6 +14,7 @@ import {
   detectAvailableSandboxes,
   detectCodexCli,
   SandboxUnavailableError,
+  validateSandboxExtraReadOnlyPaths,
   type SandboxMode,
   type WorkspaceSecuritySettings,
   getCodexUsage,
@@ -98,7 +99,11 @@ import {
   GodotCheckError,
 } from '@local-code/core';
 import type { Context } from 'hono';
-import type { LocalCodeDatabase } from '../db/database.js';
+import {
+  mcpLaunchCommandChanged,
+  normalizeMcpServerConfig,
+  type LocalCodeDatabase,
+} from '../db/database.js';
 import { WorkspaceTrustError, type SessionManager } from '../runtime/session-manager.js';
 import { requestGuard } from './request-guard.js';
 import {
@@ -113,7 +118,7 @@ import { expireUsageWindows } from '../runtime/usage-windows.js';
 import { MAX_VOICE_BYTES, VoiceError } from '../runtime/voice-service.js';
 import { DraftError } from '../runtime/draft-store.js';
 import { ChatSyncError } from '../runtime/chat-sync.js';
-import { ChainError, type JobInput } from '../runtime/job-chains.js';
+import { ChainError, type CreateChainInput, type JobInput } from '../runtime/job-chains.js';
 import { ReviewError, type AutoReviewSettings, type StartReviewInput } from '../runtime/code-review-service.js';
 import { planRelocation, relocateWorkspace, RelocateError } from '../runtime/workspace-relocate.js';
 import { TerminalHandoffError } from '../runtime/terminal-handoff.js';
@@ -1088,12 +1093,20 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
   // ---- MCP Servers (Blender MCP, Claude Config Import, Connect/Disconnect) ----
 
+  const mcpContextFor = (workspaceId?: string | null, sessionId?: string | null) =>
+    sessions.mcpConnectionContext(workspaceId, sessionId);
+
   app.get('/api/mcp/servers', (c) => {
-    return c.json({ servers: sessions.mcp.listStatuses() });
+    const ctx = mcpContextFor(c.req.query('workspaceId'), c.req.query('sessionId'));
+    return c.json({ servers: sessions.mcp.listStatuses(ctx) });
   });
 
   app.post('/api/mcp/servers', async (c) => {
-    const body = (await c.req.json()) as Partial<McpServerConfig> & { autoConnect?: boolean };
+    const body = (await c.req.json()) as Partial<McpServerConfig> & {
+      autoConnect?: boolean;
+      workspaceId?: string;
+      sessionId?: string;
+    };
     const name = body.name?.trim();
     if (!name) return c.json({ error: 'MCP server name is required.' }, 400);
     const transport = body.transport === 'http' ? 'http' : 'stdio';
@@ -1103,9 +1116,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (transport === 'http' && !body.url?.trim()) {
       return c.json({ error: 'URL is required for HTTP MCP servers.' }, 400);
     }
+    if (transport === 'http' && body.runsOutsideSandbox === true) {
+      return c.json({ error: 'HTTP MCP servers are not sandboxed.' }, 400);
+    }
 
-    const config: McpServerConfig = {
-      id: body.id?.trim() || `mcp_${crypto.randomUUID().slice(0, 10)}`,
+    const id = body.id?.trim() || `mcp_${crypto.randomUUID().slice(0, 10)}`;
+    const settings = db.getSettings();
+    const prev = (settings.mcpServers ?? []).find((s) => s.id === id);
+
+    const draft: McpServerConfig = {
+      id,
       name,
       transport,
       command: transport === 'stdio' ? body.command?.trim() : undefined,
@@ -1114,21 +1134,30 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       url: transport === 'http' ? body.url?.trim() : undefined,
       headers: transport === 'http' ? body.headers : undefined,
       enabled: body.enabled !== false,
+      ...(prev?.repoWorkspaceId ? { repoWorkspaceId: prev.repoWorkspaceId } : {}),
+      runsOutsideSandbox:
+        transport === 'stdio'
+          ? typeof body.runsOutsideSandbox === 'boolean'
+            ? body.runsOutsideSandbox
+            : Boolean(prev?.runsOutsideSandbox)
+          : false,
     };
 
-    const settings = db.getSettings();
+    const config = normalizeMcpServerConfig(draft, prev);
     const existing = (settings.mcpServers ?? []).filter((s) => s.id !== config.id);
-    db.updateSettings({ mcpServers: [...existing, config] });
-    sessions.mcp.upsertServer(config);
+    const updatedSettings = db.updateSettings({ mcpServers: [...existing, config] });
+    const saved = (updatedSettings.mcpServers ?? []).find((s) => s.id === config.id) ?? config;
+    sessions.mcp.upsertServer(saved);
 
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     if (body.autoConnect) {
       try {
-        const status = await sessions.mcp.connectServer(config.id);
+        const status = await sessions.mcp.connectServer(saved.id, { context: ctx });
         return c.json({ server: status }, 201);
       } catch (err) {
         return c.json(
           {
-            server: sessions.mcp.getServerStatus(config.id),
+            server: sessions.mcp.getServerStatus(saved.id, ctx),
             error: err instanceof Error ? err.message : String(err),
           },
           201
@@ -1136,11 +1165,80 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       }
     }
 
-    return c.json({ server: sessions.mcp.getServerStatus(config.id) }, 201);
+    return c.json({ server: sessions.mcp.getServerStatus(saved.id, ctx) }, 201);
   });
 
-  app.delete('/api/mcp/servers/:id', (c) => {
+  app.patch('/api/mcp/servers/:id', async (c) => {
     const id = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as Partial<McpServerConfig> & {
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const settings = db.getSettings();
+    const prev = (settings.mcpServers ?? []).find((s) => s.id === id);
+    if (!prev) return c.json({ error: 'MCP server not found.' }, 404);
+
+    const transport =
+      body.transport === 'http' || body.transport === 'stdio' ? body.transport : prev.transport;
+    if (transport === 'http' && body.runsOutsideSandbox === true) {
+      return c.json({ error: 'HTTP MCP servers are not sandboxed.' }, 400);
+    }
+
+    const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : prev.name;
+    const nextCommand =
+      transport === 'stdio'
+        ? typeof body.command === 'string'
+          ? body.command.trim()
+          : prev.command
+        : undefined;
+    const nextArgs =
+      transport === 'stdio' ? (Array.isArray(body.args) ? body.args.map(String) : prev.args ?? []) : undefined;
+    const nextUrl =
+      transport === 'http' ? (typeof body.url === 'string' ? body.url.trim() : prev.url) : undefined;
+
+    if (transport === 'stdio' && !nextCommand) {
+      return c.json({ error: 'Command is required for stdio MCP servers.' }, 400);
+    }
+    if (transport === 'http' && !nextUrl) {
+      return c.json({ error: 'URL is required for HTTP MCP servers.' }, 400);
+    }
+
+    const draft: McpServerConfig = {
+      ...prev,
+      id,
+      name: nextName,
+      transport,
+      command: nextCommand,
+      args: nextArgs,
+      env: transport === 'stdio' ? (body.env !== undefined ? body.env : prev.env) : undefined,
+      url: nextUrl,
+      headers: transport === 'http' ? (body.headers !== undefined ? body.headers : prev.headers) : undefined,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+      runsOutsideSandbox:
+        transport === 'stdio'
+          ? typeof body.runsOutsideSandbox === 'boolean'
+            ? body.runsOutsideSandbox
+            : Boolean(prev.runsOutsideSandbox)
+          : false,
+    };
+
+    const config = normalizeMcpServerConfig(draft, prev);
+    const others = (settings.mcpServers ?? []).filter((s) => s.id !== id);
+    const updatedSettings = db.updateSettings({ mcpServers: [...others, config] });
+    const saved = (updatedSettings.mcpServers ?? []).find((s) => s.id === id) ?? config;
+    // Closing affected connections whenever server config or its sandbox exception changes.
+    sessions.mcp.upsertServer(saved);
+
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
+    return c.json({
+      server: sessions.mcp.getServerStatus(id, ctx),
+      servers: sessions.mcp.listStatuses(ctx),
+    });
+  });
+
+  app.delete('/api/mcp/servers/:id', async (c) => {
+    const id = c.req.param('id');
+    await sessions.mcp.disconnectServerAsync(id);
     sessions.mcp.removeServer(id);
     const settings = db.getSettings();
     const next = (settings.mcpServers ?? []).filter((s) => s.id !== id);
@@ -1149,28 +1247,48 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   });
 
   app.post('/api/mcp/servers/:id/connect', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { acceptSchemaChange?: boolean };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      acceptSchemaChange?: boolean;
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     const status = await sessions.mcp.connectServer(c.req.param('id'), {
       acceptSchemaChange: Boolean(body.acceptSchemaChange),
+      context: ctx,
     });
     return c.json({ server: status });
   });
 
-  app.post('/api/mcp/servers/:id/accept-schema', (c) => {
-    const status = sessions.mcp.acceptServerSchema(c.req.param('id'));
+  app.post('/api/mcp/servers/:id/accept-schema', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
+    const status = sessions.mcp.acceptServerSchema(c.req.param('id'), ctx);
     if (!status) return c.json({ error: 'MCP server not found.' }, 404);
     return c.json({ server: status });
   });
 
-  app.post('/api/mcp/servers/:id/disconnect', (c) => {
+  app.post('/api/mcp/servers/:id/disconnect', async (c) => {
     const id = c.req.param('id');
-    sessions.mcp.disconnectServer(id);
-    return c.json({ server: sessions.mcp.getServerStatus(id) });
+    const body = (await c.req.json().catch(() => ({}))) as {
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
+    await sessions.mcp.disconnectServerAsync(id, ctx);
+    return c.json({ server: sessions.mcp.getServerStatus(id, ctx) });
   });
 
   app.post('/api/mcp/import-claude', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      workspaceId?: string;
+      sessionId?: string;
+    };
     const ws = body.workspaceId ? db.getWorkspace(body.workspaceId) : null;
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     // Never import repo-local `.mcp.json` or project-scoped MCP entries from an untrusted workspace.
     const repoTrusted = Boolean(ws?.trusted);
     const found = await importClaudeMcpServers(repoTrusted ? ws?.path : undefined);
@@ -1178,7 +1296,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (found.length === 0) {
       return c.json({
         imported: [],
-        servers: sessions.mcp.listStatuses(),
+        servers: sessions.mcp.listStatuses(ctx),
         ...(ws && !repoTrusted ? { skippedUntrustedRepo: true } : {}),
       });
     }
@@ -1194,11 +1312,21 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       const isRepoConfig = Boolean(
         ws && (item.source === '.mcp.json' || item.source.startsWith('~/.claude.json ('))
       );
-      const cfg: McpServerConfig = {
-        ...item.config,
-        ...(prev ? { id: prev.id } : {}),
-        ...(isRepoConfig && ws ? { repoWorkspaceId: ws.id } : {}),
-      };
+      // An import or `.mcp.json` can NEVER turn `runsOutsideSandbox` on; if command/args changed, it resets to false.
+      const keepExistingException =
+        prev &&
+        prev.runsOutsideSandbox === true &&
+        item.config.transport === 'stdio' &&
+        !mcpLaunchCommandChanged(prev, item.config);
+      const cfg = normalizeMcpServerConfig(
+        {
+          ...item.config,
+          ...(prev ? { id: prev.id } : {}),
+          ...(isRepoConfig && ws ? { repoWorkspaceId: ws.id } : {}),
+          runsOutsideSandbox: Boolean(keepExistingException),
+        },
+        prev
+      );
       merged.set(cfg.name, cfg);
       sessions.mcp.upsertServer(cfg);
       importedNames.push(`${cfg.name} (${item.source})`);
@@ -1207,46 +1335,90 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
     return c.json({
       imported: importedNames,
-      servers: sessions.mcp.listStatuses(),
+      servers: sessions.mcp.listStatuses(ctx),
       ...(ws && !repoTrusted ? { skippedUntrustedRepo: true } : {}),
     });
   });
 
-  /** Saves a one-click setup's server in settings (keeping its old id) and connects it. */
+  /** Saves a one-click setup's server in settings (keeping its old id, never silently enabling runsOutsideSandbox) and connects it. */
   const saveAndConnectSetupServer = async (
     setup: { config: McpServerConfig; steps: BlenderMcpSetupStep[] },
-    label: string
+    label: string,
+    ctx?: ReturnType<typeof mcpContextFor>,
+    customWarnDetail?: string
   ) => {
     const settings = db.getSettings();
     const name = setup.config.name.toLowerCase();
-    const prev = (settings.mcpServers ?? []).find((s) => s.name.toLowerCase() === name || s.id === setup.config.id);
-    const config: McpServerConfig = prev ? { ...setup.config, id: prev.id } : setup.config;
-    db.updateSettings({ mcpServers: [...(settings.mcpServers ?? []).filter((s) => s.id !== config.id), config] });
-    sessions.mcp.upsertServer(config);
+    const prev = (settings.mcpServers ?? []).find(
+      (s) => s.name.toLowerCase() === name || s.id === setup.config.id
+    );
+    const keepExistingException =
+      prev &&
+      prev.runsOutsideSandbox === true &&
+      setup.config.transport === 'stdio' &&
+      !mcpLaunchCommandChanged(prev, setup.config);
+    const draft: McpServerConfig = {
+      ...setup.config,
+      ...(prev ? { id: prev.id } : {}),
+      runsOutsideSandbox: Boolean(keepExistingException),
+    };
+    const config = normalizeMcpServerConfig(draft, prev);
+    const updatedSettings = db.updateSettings({
+      mcpServers: [...(settings.mcpServers ?? []).filter((s) => s.id !== config.id), config],
+    });
+    const saved = (updatedSettings.mcpServers ?? []).find((s) => s.id === config.id) ?? config;
+    sessions.mcp.upsertServer(saved);
     let connectError: string | undefined;
     try {
-      const status = await sessions.mcp.connectServer(config.id, { acceptSchemaChange: true });
-      setup.steps.push({ id: 'connect', label: `Connected to ${label}`, status: 'ok', detail: `${status.tools.length} tools ready.` });
+      const status = await sessions.mcp.connectServer(saved.id, {
+        acceptSchemaChange: true,
+        context: ctx,
+      });
+      setup.steps.push({
+        id: 'connect',
+        label: `Connected to ${label}`,
+        status: 'ok',
+        detail: `${status.tools.length} tools ready.`,
+      });
     } catch (err) {
       connectError = err instanceof Error ? err.message : String(err);
-      setup.steps.push({ id: 'connect', label: `${label} connection`, status: 'warn', detail: connectError });
+      setup.steps.push({
+        id: 'connect',
+        label: `${label} connection`,
+        status: 'warn',
+        detail: customWarnDetail ? `${customWarnDetail} (${connectError})` : connectError,
+      });
     }
-    return { server: sessions.mcp.getServerStatus(config.id), servers: sessions.mcp.listStatuses(), connectError };
+    return {
+      server: sessions.mcp.getServerStatus(saved.id, ctx),
+      servers: sessions.mcp.listStatuses(ctx),
+      connectError,
+    };
   };
 
   // One-click Godot MCP: finds Godot, ensures Node.js, installs the server, connects it
   app.post('/api/mcp/setup/godot', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { godotPath?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      godotPath?: string;
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     const setup = await setupGodotMcp({ godotPath: body.godotPath });
-    if (!setup.config.command) return c.json({ ...setup, servers: sessions.mcp.listStatuses() });
-    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Godot MCP')) });
+    if (!setup.config.command) return c.json({ ...setup, servers: sessions.mcp.listStatuses(ctx) });
+    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Godot MCP', ctx)) });
   });
 
   // One-click Playwright MCP (browser testing): Node.js, @playwright/mcp, a browser, registered everywhere
   app.post('/api/mcp/setup/playwright', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     const setup = await setupPlaywrightMcp(playwrightSetupTestHooks.options);
-    if (!setup.config.command) return c.json({ ...setup, servers: sessions.mcp.listStatuses() });
-    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Playwright MCP')) });
+    if (!setup.config.command) return c.json({ ...setup, servers: sessions.mcp.listStatuses(ctx) });
+    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Playwright MCP', ctx)) });
   });
 
   // One-click Context7 MCP (online docs via Streamable HTTP, PC only)
@@ -1256,53 +1428,33 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       apiKey?: string;
       probe?: boolean;
       registerClis?: boolean;
+      workspaceId?: string;
+      sessionId?: string;
     };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     const setup = await setupContext7Mcp({
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
       probe: Boolean(body.probe),
       registerClis: Boolean(body.registerClis),
       ...context7SetupTestHooks.options,
     });
-    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Context7 MCP')) });
+    return c.json({ ...setup, ...(await saveAndConnectSetupServer(setup, 'Context7 MCP', ctx)) });
   });
 
   app.post('/api/mcp/setup/blender', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    const ctx = mcpContextFor(body.workspaceId, body.sessionId);
     const setup = await setupBlenderMcp();
-    const settings = db.getSettings();
-    const prev = (settings.mcpServers ?? []).find(
-      (s) => s.name.toLowerCase() === 'blender' || s.id === setup.config.id
+    const res = await saveAndConnectSetupServer(
+      setup,
+      'Blender MCP',
+      ctx,
+      'Saved & configured! Open Blender, enable "Interface: Blender MCP" in Add-ons, press N → BlenderMCP → Start MCP Server, then click Connect.'
     );
-    const config: McpServerConfig = prev ? { ...setup.config, id: prev.id } : setup.config;
-    const others = (settings.mcpServers ?? []).filter((s) => s.id !== config.id);
-    db.updateSettings({ mcpServers: [...others, config] });
-    sessions.mcp.upsertServer(config);
-
-    let connectError: string | undefined;
-    try {
-      const status = await sessions.mcp.connectServer(config.id, { acceptSchemaChange: true });
-      setup.steps.push({
-        id: 'connect',
-        label: 'Connected to Blender MCP',
-        status: 'ok',
-        detail: `Live connection succeeded (${status.tools.length} tools ready).`,
-      });
-    } catch (err) {
-      connectError = err instanceof Error ? err.message : String(err);
-      setup.steps.push({
-        id: 'connect',
-        label: 'Blender MCP Server Ready',
-        status: 'warn',
-        detail:
-          'Saved & configured! Open Blender, enable "Interface: Blender MCP" in Add-ons, press N → BlenderMCP → Start MCP Server, then click Connect.',
-      });
-    }
-
-    return c.json({
-      ...setup,
-      server: sessions.mcp.getServerStatus(config.id),
-      servers: sessions.mcp.listStatuses(),
-      connectError,
-    });
+    return c.json({ ...setup, ...res });
   });
 
   // ---- Workspaces ----
@@ -1579,9 +1731,30 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
 
   app.delete('/api/sessions/:id', async (c) => {
     const id = c.req.param('id');
+    const softParam = c.req.query('soft');
+    const soft = softParam === '1' || softParam === 'true';
+    if (soft) {
+      const existing = db.getSession(id);
+      if (existing && !existing.worktreePath) {
+        sessions.abortTurn(id);
+        const ok = db.softDeleteSession(id);
+        sessions.drafts.remove(id);
+        sessions.queue.removeSession(id);
+        await sessions.native.deleteSessionSlots(id).catch(() => {});
+        sessions.chains.onSessionDeleted(id);
+        return c.json({ deleted: ok, undoable: ok });
+      }
+    }
     const ok = await deleteSessionById(id);
     sessions.chains.onSessionDeleted(id);
-    return c.json({ deleted: ok });
+    return c.json({ deleted: ok, undoable: false });
+  });
+
+  app.post('/api/sessions/:id/restore', (c) => {
+    const id = c.req.param('id');
+    const session = db.restoreSession(id);
+    if (!session) return c.json({ error: 'Session not found or not deleted' }, 404);
+    return c.json({ session });
   });
 
   // ---- Composer drafts (shared by every window and the phone remote) ----
@@ -1725,32 +1898,39 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     }
   };
   app.get('/api/job-chains', (c) => c.json({ chains: sessions.chains.list(c.req.query('workspaceId') || undefined) }));
-  app.post('/api/job-chains', async (c) => {
+  const chainInput = async (c: Context): Promise<CreateChainInput> => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    return chainRoute(
-      c,
-      () =>
-        sessions.chains.create({
-          workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
-          sourceSessionId: typeof body.sourceSessionId === 'string' ? body.sourceSessionId : undefined,
-          title: typeof body.title === 'string' ? body.title : undefined,
-          autoResume: body.autoResume === true,
-          allowAgentFallback: body.allowAgentFallback === true,
-          fallbackAgents: body.fallbackAgents,
-          allowParallel: body.allowParallel === true,
-          maxParallel: body.maxParallel,
-          verifyCommand: body.verifyCommand,
-          maxVerifyRetries: body.maxVerifyRetries,
-          allowSensitiveEdits: body.allowSensitiveEdits === true,
-          deliveryMode: body.deliveryMode,
-          prBaseBranch: body.prBaseBranch,
-          prDraft: body.prDraft,
-          waitForCiChecks: body.waitForCiChecks,
-          startAfter: body.startAfter,
-          jobs: Array.isArray(body.jobs) ? (body.jobs as JobInput[]) : [],
-        }),
-      201
-    );
+    return {
+      workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+      sourceSessionId: typeof body.sourceSessionId === 'string' ? body.sourceSessionId : undefined,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      autoResume: body.autoResume === true,
+      allowAgentFallback: body.allowAgentFallback === true,
+      fallbackAgents: body.fallbackAgents,
+      allowParallel: body.allowParallel === true,
+      maxParallel: body.maxParallel,
+      verifyCommand: body.verifyCommand,
+      maxVerifyRetries: body.maxVerifyRetries,
+      allowSensitiveEdits: body.allowSensitiveEdits === true,
+      deliveryMode: body.deliveryMode,
+      prBaseBranch: body.prBaseBranch,
+      prDraft: body.prDraft,
+      waitForCiChecks: body.waitForCiChecks,
+      startAfter: body.startAfter,
+      jobs: Array.isArray(body.jobs) ? (body.jobs as JobInput[]) : [],
+    };
+  };
+  app.post('/api/job-chains', async (c) => {
+    const input = await chainInput(c);
+    return chainRoute(c, () => sessions.chains.create(input), 201);
+  });
+  // Read-only: the forecast if this unsaved chain started now (no model calls, nothing stored)
+  app.post('/api/job-chains/preview', async (c) => {
+    try {
+      return c.json(await sessions.previewChain(await chainInput(c)));
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, err instanceof ChainError ? err.status : 400);
+    }
   });
   app.get('/api/job-chains/:id', (c) => {
     const chain = sessions.chains.get(c.req.param('id'));
@@ -1835,6 +2015,9 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     try {
       return c.json(await sessions.askSideQuestion(c.req.param('id'), question, c.req.raw.signal));
     } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        return c.json({ error: err.message, code: 'sandbox_unavailable' }, 400);
+      }
       return c.json({ error: (err as Error).message }, 409);
     }
   });
@@ -1855,12 +2038,21 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const workspace = db.getWorkspace(session.workspaceId);
     if (!workspace) return c.json({ error: 'Workspace not found.' }, 404);
     try {
+      const runtimeSafety = sessions.workspaceRuntimeSafety(workspace);
+      await sessions.assertSandboxReady(runtimeSafety.sandbox);
       const output = await listClaudeCliMcpServers(
         session.worktreePath || workspace.path,
-        sessions.sideQuestionTestHooks.binaryOverride
+        sessions.sideQuestionTestHooks.binaryOverride,
+        {
+          envHygiene: runtimeSafety.envHygiene,
+          sandbox: runtimeSafety.sandbox,
+        }
       );
       return c.json({ output });
     } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        return c.json({ error: err.message, code: 'sandbox_unavailable' }, 400);
+      }
       return c.json({ error: (err as Error).message }, 502);
     }
   });
@@ -2419,11 +2611,15 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const command = body.command?.trim();
     if (!command) return c.json({ error: 'command is required.' }, 400);
     const sess = body.sessionId ? db.getSession(body.sessionId) : null;
-    const effectivePath = sess?.worktreePath || ws.path;
+    const effectivePath = sess && sess.workspaceId === ws.id && sess.worktreePath ? sess.worktreePath : ws.path;
+    const runtimeSafety = sessions.workspaceRuntimeSafety(ws);
+    await sessions.assertSandboxReady(runtimeSafety.sandbox);
     const proc = sessions.processes.start({
       workspacePath: effectivePath,
       command,
       name: body.name,
+      sandbox: runtimeSafety.sandbox,
+      envHygiene: runtimeSafety.sandbox ? runtimeSafety.envHygiene : undefined,
     });
     return c.json({ process: proc }, 201);
   });
@@ -2595,9 +2791,24 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     if (body.sandboxContainerImage === null || typeof body.sandboxContainerImage === 'string') {
       patch.sandboxContainerImage = body.sandboxContainerImage;
     }
+    if (body.sandboxExtraReadOnlyPaths !== undefined) {
+      const checked = validateSandboxExtraReadOnlyPaths(body.sandboxExtraReadOnlyPaths);
+      if (!checked.ok) return c.json({ error: checked.error }, 400);
+      patch.sandboxExtraReadOnlyPaths = checked.paths;
+    }
+    const prevSecurity = db.getWorkspaceSecurity(ws.id)!;
     const updated = db.updateWorkspaceSecurity(ws.id, patch);
     if (!updated) return c.json({ error: 'Workspace not found.' }, 404);
     const security = db.getWorkspaceSecurity(ws.id)!;
+    const sandboxChanged =
+      prevSecurity.sandboxMode !== security.sandboxMode ||
+      prevSecurity.sandboxAllowNetwork !== security.sandboxAllowNetwork ||
+      (prevSecurity.sandboxContainerImage ?? null) !== (security.sandboxContainerImage ?? null) ||
+      JSON.stringify(prevSecurity.sandboxExtraReadOnlyPaths ?? []) !==
+        JSON.stringify(security.sandboxExtraReadOnlyPaths ?? []);
+    if (sandboxChanged) {
+      await sessions.mcp.disconnectWorkspace(ws.id, ws.path);
+    }
     return c.json({ security, workspace: updated });
   });
 

@@ -35,6 +35,7 @@ export function buildContext7McpConfig(apiKey?: string): McpServerConfig {
     transport: 'http',
     url: CONTEXT7_MCP_URL,
     enabled: true,
+    runsOutsideSandbox: false,
   };
   if (trimmedKey) {
     config.headers = { [CONTEXT7_API_KEY_HEADER]: trimmedKey };

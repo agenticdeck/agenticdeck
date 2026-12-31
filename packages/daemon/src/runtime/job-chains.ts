@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
+  cleanupSandboxCommand,
   detectAntigravityCli,
   detectCodexCli,
   detectClaudeCli,
@@ -9,16 +10,21 @@ import {
   getAugmentedEnv,
   getCodexUsage,
   runGit,
+  SandboxUnavailableError,
   spawnIsolatedProcess,
+  wrapShellCommandForSandbox,
   type AgentEvent,
   type ApprovalMode,
+  type EnvHygieneOptions,
   type MessageAttachment,
+  type SandboxConfig,
   type Session,
   type SessionBackend,
   type StoredMessage,
   type ThinkingMode,
   type UsageWindow,
   type Workspace,
+  type WrapShellCommandOptions,
 } from '@local-code/core';
 import type { PrChecksStatus } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
@@ -276,6 +282,8 @@ export interface ChainHost {
   openChainPullRequest?(workspaceId: string, input: ChainPrInput): Promise<ChainPrResult>;
   /** CI state of a pushed commit (`waitForCiChecks`). */
   getPrChecksStatus?(workspaceId: string, ref: string): Promise<PrChecksStatus>;
+  /** Resolves the workspace's sandbox config and verifies it is ready (throws SandboxUnavailableError if not). */
+  getReadyWorkspaceSandbox?(workspaceId: string): Promise<SandboxConfig | undefined>;
   readonly isStopping: boolean;
   readonly turnFiles: { inFolder(folder: string): Array<{ sessionId: string }> };
   /** True while chats or waiting messages of the repo go before a queued chain. */
@@ -525,15 +533,28 @@ function boundTail(text: string, maxChars: number): string {
 export async function runVerifyCommand(
   command: string,
   cwd: string,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    sandbox?: SandboxConfig;
+    envHygiene?: EnvHygieneOptions | boolean;
+    sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
+  } = {}
 ): Promise<VerifyCommandResult> {
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? VERIFY_TIMEOUT_MS);
-  const isolated = await spawnIsolatedProcess(command, [], {
-    cwd,
-    shell: true,
-    env: { ...getAugmentedEnv(), PAGER: 'cat', CI: '1' },
+  const prepared = wrapShellCommandForSandbox(command, cwd, options.sandbox, {
+    baseEnv: getAugmentedEnv(),
+    extraEnv: { PAGER: 'cat', CI: '1' },
+    envHygiene: options.envHygiene,
+    ...options.sandboxOptions,
+  });
+  const isolated = await spawnIsolatedProcess(prepared.command, prepared.args, {
+    cwd: prepared.cwd,
+    shell: prepared.shell,
+    env: prepared.env,
     label: 'AgenticDeck verify command',
     scopePrefix: 'verify',
+    onTerminate: prepared.containerName ? () => cleanupSandboxCommand(prepared) : undefined,
   });
   const { child } = isolated;
   const raw = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((resolve) => {
@@ -803,7 +824,12 @@ export class JobChainRunner {
   verifyRunner: (
     command: string,
     cwd: string,
-    options?: { timeoutMs?: number; signal?: AbortSignal }
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      sandbox?: SandboxConfig;
+      envHygiene?: EnvHygieneOptions | boolean;
+    }
   ) => Promise<VerifyCommandResult> = runVerifyCommand;
 
   /** Inspects git changes for sensitive paths before merging/advancing. Replaceable in tests. */
@@ -940,6 +966,25 @@ export class JobChainRunner {
   }
 
   create(input: CreateChainInput): JobChain {
+    const chain = this.build(input);
+    this.chains.set(chain.id, chain);
+    this.changed(chain);
+    this.schedule();
+    return publicChain(chain);
+  }
+
+  /**
+   * The chain `create` would start from this input, for the forecast before Start. Nothing is
+   * stored, announced or started. Prompts and approval modes don't matter for it.
+   */
+  preview(input: CreateChainInput): JobChain {
+    const jobs = Array.isArray(input.jobs)
+      ? input.jobs.map((j) => (j && typeof j === 'object' ? { ...j, prompt: 'preview', approvalMode: undefined } : j))
+      : input.jobs;
+    return this.build({ ...input, deliveryMode: undefined, prBaseBranch: undefined, jobs });
+  }
+
+  private build(input: CreateChainInput): JobChain {
     const source = input.sourceSessionId ? this.db.getSession(input.sourceSessionId) : null;
     if (input.sourceSessionId && !source) throw new ChainError(`Session not found: ${input.sourceSessionId}`, 404);
     const workspaceId = input.workspaceId ?? source?.workspaceId;
@@ -959,7 +1004,7 @@ export class JobChainRunner {
     const jobs = input.jobs.map((j, i) => buildJob(j, defaults, i));
     if (jobs.some((j) => j.approvalMode === 'auto-all') && !workspace.allowAutonomousAutoAll) {
       throw new ChainError(
-        'Autonomous Auto-All is disabled for this workspace. Enable "Allow autonomous Auto-All" in Security & Sandbox, or use Auto-Edit / Ask.',
+        'Autonomous Auto-All is disabled for this workspace. Open Chat Settings (gear icon to the right of the chat name) → Security & Sandbox (not inside the Job Chain modal), make sure "Trust this workspace" is checked first, then enable "Allow autonomous Auto-All" — or use Auto-Edit / Ask.',
         403
       );
     }
@@ -978,7 +1023,7 @@ export class JobChainRunner {
           : `${jobs[0]!.title} + ${jobs.length - 1} more`;
     const verifyCommand = sanitizeVerifyCommand(input.verifyCommand);
     const maxVerifyRetries = clampVerifyRetries(input.maxVerifyRetries, MAX_VERIFY_RETRIES);
-    const chain: JobChain = {
+    return {
       id: `chain_${crypto.randomUUID().slice(0, 10)}`,
       workspaceId,
       sourceSessionId: source?.id ?? null,
@@ -1010,10 +1055,6 @@ export class JobChainRunner {
       createdAt: now,
       updatedAt: now,
     };
-    this.chains.set(chain.id, chain);
-    this.changed(chain);
-    this.schedule();
-    return publicChain(chain);
   }
 
   update(
@@ -1716,7 +1757,7 @@ export class JobChainRunner {
       job.status = 'paused';
       job.reason = 'blocked';
       job.message =
-        'Autonomous Auto-All is disabled for this workspace. Enable "Allow autonomous Auto-All" in Security & Sandbox, or change the job approval mode.';
+        'Autonomous Auto-All is disabled for this workspace. Open Chat Settings (gear icon to the right of the chat name) → Security & Sandbox (not inside the Job Chain modal), make sure "Trust this workspace" is checked first, then enable "Allow autonomous Auto-All" — or change the job approval mode.';
       job.finishedAt = Date.now();
       if (!chain.jobs.some((j) => j.status === 'running')) this.pauseChain(chain, 'blocked', job.message);
       else {
@@ -2007,6 +2048,14 @@ export class JobChainRunner {
           this.changed(chain);
           return;
         }
+        if (verified.kind === 'error') {
+          job.status = 'paused';
+          job.reason = 'error';
+          job.message = verified.message;
+          job.finishedAt = Date.now();
+          this.pauseChain(chain, 'error', verified.message);
+          return;
+        }
         if (verified.kind === 'failed') {
           job.status = 'paused';
           job.reason = 'verify_failed';
@@ -2171,7 +2220,10 @@ export class JobChainRunner {
         this.schedule();
         return;
       }
-      if (verified.kind === 'failed') {
+      if (verified.kind === 'error') {
+        reason = 'error';
+        message = verified.message;
+      } else if (verified.kind === 'failed') {
         reason = 'verify_failed';
         message = verified.message;
       }
@@ -2326,24 +2378,61 @@ export class JobChainRunner {
   /**
    * Runs the chain's `verifyCommand` in `cwd`. On failure, schedules a bounded follow-up retry turn
    * in the job's chat while retries remain; otherwise returns `failed` (`verify_failed`).
+   * If the workspace's sandbox is unavailable, returns `error` without counting as a failed check or retrying.
    */
   private async verifyJob(
     chain: JobChain,
     job: ChainJob,
     cwd: string
-  ): Promise<{ kind: 'passed' | 'retrying' | 'gone' } | { kind: 'failed'; message: string }> {
+  ): Promise<
+    { kind: 'passed' | 'retrying' | 'gone' } | { kind: 'failed' | 'error'; message: string }
+  > {
     const command = chain.verifyCommand;
     if (!command) return { kind: 'passed' };
+    let sandbox: SandboxConfig | undefined;
+    try {
+      if (this.host.getReadyWorkspaceSandbox) {
+        sandbox = await this.host.getReadyWorkspaceSandbox(chain.workspaceId);
+      } else {
+        const ws = this.db.getWorkspace(chain.workspaceId);
+        if (ws && ws.sandboxMode && ws.sandboxMode !== 'off') {
+          const extraReadOnlyPaths = ws.sandboxExtraReadOnlyPaths ?? [];
+          sandbox = {
+            mode: ws.sandboxMode,
+            allowNetwork: Boolean(ws.sandboxAllowNetwork),
+            ...(ws.sandboxContainerImage ? { containerImage: ws.sandboxContainerImage } : {}),
+            ...(extraReadOnlyPaths.length > 0 ? { extraReadOnlyPaths } : {}),
+          };
+        }
+      }
+    } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        if (this.disposed || this.host.isStopping || job.status !== 'running') return { kind: 'gone' };
+        return { kind: 'error', message: err.message };
+      }
+      throw err;
+    }
+    if (this.disposed || this.host.isStopping || job.status !== 'running') return { kind: 'gone' };
+
     const controller = new AbortController();
     this.verifyControllers.set(job.id, controller);
     let result: VerifyCommandResult;
     try {
-      result = await this.verifyRunner(command, cwd, { signal: controller.signal }).catch((err) => ({
+      result = await this.verifyRunner(command, cwd, {
+        signal: controller.signal,
+        ...(sandbox ? { sandbox } : {}),
+      });
+    } catch (err) {
+      if (err instanceof SandboxUnavailableError) {
+        if (this.disposed || this.host.isStopping || job.status !== 'running') return { kind: 'gone' };
+        return { kind: 'error', message: err.message };
+      }
+      result = {
         ok: false,
         exitCode: 1,
         output: err instanceof Error ? err.message : String(err),
         timedOut: false,
-      }));
+      };
     } finally {
       this.verifyControllers.delete(job.id);
     }

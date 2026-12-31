@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgenticDeck – local-first agentic coding studio</title>
-  <meta name="description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <title>AgenticDeck – Your agents write the code. AgenticDeck gets the job finished.</title>
+  <meta name="description" content="Give it a list of jobs. AgenticDeck runs them across Claude Code, Codex, Antigravity and local models, warns you before a usage limit, and can switch agents, run your tests and open the PR. All from your own Windows or Linux computer.">
   <meta name="theme-color" content="#101217">
   <link rel="canonical" href="https://agenticdeck.dev/">
   <link rel="icon" type="image/png" href="assets/logo.png">
@@ -12,20 +12,20 @@
   <!-- OpenGraph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgenticDeck">
-  <meta property="og:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta property="og:description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <meta property="og:title" content="AgenticDeck – Your agents write the code. AgenticDeck gets the job finished.">
+  <meta property="og:description" content="Give it a list of jobs. It runs them across Claude Code, Codex, Antigravity and local models, warns you before a usage limit, and can switch agents, run your tests and open the PR. All from your own Windows or Linux computer.">
   <meta property="og:url" content="https://agenticdeck.dev/">
   <meta property="og:image" content="https://agenticdeck.dev/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="AgenticDeck – local-first agentic coding studio">
+  <meta property="og:image:alt" content="AgenticDeck – Your agents write the code. AgenticDeck gets the job finished.">
 
   <!-- Twitter -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="AgenticDeck – local-first agentic coding studio">
-  <meta name="twitter:description" content="A desktop app for coding with AI agents, local or cloud. For Windows and Linux, tested on the Steam Deck. Native local models with no third-party app required, plus Claude Code, Codex and Antigravity in one chat.">
+  <meta name="twitter:title" content="AgenticDeck – Your agents write the code. AgenticDeck gets the job finished.">
+  <meta name="twitter:description" content="Give it a list of jobs. It runs them across Claude Code, Codex, Antigravity and local models, warns you before a usage limit, and can switch agents, run your tests and open the PR. All from your own Windows or Linux computer.">
   <meta name="twitter:image" content="https://agenticdeck.dev/og-image.png">
-  <meta name="twitter:image:alt" content="AgenticDeck – local-first agentic coding studio">
+  <meta name="twitter:image:alt" content="AgenticDeck – Your agents write the code. AgenticDeck gets the job finished.">
 
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
@@ -40,11 +40,12 @@
       </a>
       <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
       <nav id="nav" class="nav" aria-label="Main">
+        <a href="#chains">Job chains</a>
+        <a href="#forecast">Forecast</a>
+        <a href="#checks">Checks &amp; delivery</a>
         <a href="#handover">Handover</a>
         <a href="#local">Local models</a>
-        <a href="#chains">Job chains</a>
         <a href="#deck">Steam Deck</a>
-        <a href="#features">Technical docs</a>
         <a href="https://github.com/agenticdeck/agenticdeck">GitHub</a>
         <a class="nav-download" href="#download">Download</a>
       </nav>
@@ -54,9 +55,9 @@
   <main id="top">
     <section class="hero wrap">
       <div class="hero-copy">
-        <h1>A desktop app for coding with AI agents, local or cloud.</h1>
+        <h1>Your agents write the code. AgenticDeck gets the job finished.</h1>
         <div class="hero-side">
-          <p>AgenticDeck puts local models, Claude Code, Codex and Antigravity in one app for Windows and Linux—tested on the Steam Deck. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.</p>
+          <p>Give it a list of jobs. It runs them across Claude Code, Codex, Antigravity and local models, warns you before a usage limit, and can switch agents, run your tests and open the PR. All from your own Windows or Linux computer.</p>
           <div class="downloads">
             <a class="btn" data-os="windows" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-win-x64.exe">Download for Windows</a>
             <a class="btn" data-os="linux" href="https://github.com/agenticdeck/agenticdeck/releases/latest/download/AgenticDeck-x86_64.AppImage">Download for Linux</a>
@@ -69,11 +70,113 @@
         <figcaption>A local model, a handover and a job chain in 51 seconds. Recorded with demo data.</figcaption>
       </figure>
       <ul class="strengths">
-        <li><a href="#local"><b>Native local models</b><span>Downloads GGUFs and llama.cpp—no Ollama or LM Studio needed.</span></a></li>
-        <li><a href="#handover"><b>One chat, zero lock-in</b><span>Hand over between agents or jump back to the native CLI.</span></a></li>
-        <li><a href="#chains"><b>Outlast usage limits</b><span>Parallel git worktree chains that wait or fall back automatically.</span></a></li>
-        <li><a href="#deck"><b>Steam Deck &amp; local-first</b><span>Portable AppImage, offline voice input and E2EE GitHub sync.</span></a></li>
+        <li><a href="#chains"><b>Job chains</b><span>Run ordered or parallel worktree jobs and outlast usage limits.</span></a></li>
+        <li><a href="#forecast"><b>Usage forecast</b><span>See finish ranges and which job is likely to hit a plan limit.</span></a></li>
+        <li><a href="#checks"><b>Checks &amp; PR delivery</b><span>Optional test gate, sensitive-file pause, AI review and PR creation.</span></a></li>
+        <li><a href="#local"><b>Local &amp; cloud together</b><span>Native llama.cpp models alongside Claude Code, Codex and Antigravity.</span></a></li>
       </ul>
+    </section>
+
+    <section id="chains" class="section wrap">
+      <div class="head">
+        <h2>Queue the work, then go to bed</h2>
+        <p>A job chain runs a list of prompts, each in its own new chat with its own agent, model and effort. A job starts only when the ones it depends on are done—and every turn gets a git checkpoint.</p>
+      </div>
+
+      <div class="chain-box">
+        <div class="switch" role="group" aria-label="When an agent hits its usage limit">
+          <span>At a usage limit:</span>
+          <button type="button" data-chain="wait" aria-pressed="true">Wait for the reset</button>
+          <button type="button" data-chain="fallback" aria-pressed="false">Let another agent continue</button>
+        </div>
+
+        <ol class="chain" id="chain-wait">
+          <li><b>Extract the CSV parser</b><span>Claude Code</span><em>Done 23:12</em></li>
+          <li><b>Build the import screen</b><span>Claude Code</span><em>Done 01:26</em>
+            <p>Usage limit at 23:40. The chain paused, then resumed by itself when the window reset at 01:00.</p></li>
+          <li><b>Add the import tests</b><span>Codex</span><em>Done 01:51</em></li>
+          <li><b>Update the docs</b><span>Local model</span><em>Done 02:08</em></li>
+        </ol>
+        <ol class="chain" id="chain-fallback" hidden>
+          <li><b>Extract the CSV parser</b><span>Claude Code</span><em>Done 23:12</em></li>
+          <li><b>Build the import screen</b><span>Claude Code, then Codex</span><em>Done 00:04</em>
+            <p>Usage limit at 23:40. Codex took over in the same chat and the chain kept going.</p></li>
+          <li><b>Add the import tests</b><span>Codex</span><em>Done 00:29</em></li>
+          <li><b>Update the docs</b><span>Local model</span><em>Done 00:46</em></li>
+        </ol>
+      </div>
+
+      <div class="parallel">
+        <div>
+          <h3>Independent jobs run side by side</h3>
+          <p>Each one works in its own git worktree—with local <code>.env</code> and ignored setup files copied automatically—and AgenticDeck merges the results. Parallel jobs need Always push turned on.</p>
+        </div>
+        <div class="graph" role="img" aria-label="Diagram: job 1 runs first, jobs 2 and 3 run at the same time, then job 4 runs after both.">
+          <span>1. Core logic</span>
+          <div><span>2. UI screen</span><span>3. CLI / API</span></div>
+          <span>4. Tests</span>
+        </div>
+      </div>
+      <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. You can also queue a chain to start after other chains finish, or run prompts and chains on a schedule. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a chain or schedule runs.</p>
+    </section>
+
+    <section id="forecast" class="section wrap">
+      <div class="head">
+        <h2>Know before a job hits a usage limit</h2>
+        <p>The Dashboard estimates finish times and quota burn for your running turns, job chains, queued messages and upcoming schedules—using your own past runs, with no extra model calls.</p>
+      </div>
+      <figure class="media media-section" data-slot="forecast">
+        <a href="assets/forecast.png"><img src="assets/forecast.png" alt="The Dashboard showing five planned chain jobs with finish ranges, a timeline, and a quota warning that Claude Code's 5-hour limit is likely during Job 3 and will move to Codex." width="1600" height="1000" loading="lazy"></a>
+        <figcaption>The Dashboard predicting a Claude Code 5-hour limit during Job 3 and showing the move to Codex. Recorded with demo data.</figcaption>
+      </figure>
+      <div class="split">
+        <div>
+          <h3>Live usage meter and run-out warnings</h3>
+          <p>Once an agent has at least five usable past runs, the Dashboard projects its 5-hour and weekly windows forward, shows striped projected usage on each bar, and flags which job is likely to hit a limit—plus whether it will move to a fallback agent, wait for a reset, or block.</p>
+          <p>The usage meter also sits below the message box with reset times, and every chat counts its tokens and reported cost. Usage outside AgenticDeck can change the prediction.</p>
+        </div>
+        <div class="meter" role="img" aria-label="Illustration of the usage meter: Claude Code at 62 percent of its 5-hour window and 31 percent of its weekly window, Antigravity at 45 percent, Codex at 18 percent.">
+          <div><b>Claude Code</b><span>5-hour</span><i style="--v:62%"></i><span>62%</span></div>
+          <div><b></b><span>Weekly</span><i style="--v:31%"></i><span>31%</span></div>
+          <div><b>Antigravity</b><span>Plan</span><i style="--v:45%"></i><span>45%</span></div>
+          <div><b>Codex</b><span>Plan</span><i style="--v:18%"></i><span>18%</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="checks" class="section wrap">
+      <div class="head">
+        <h2>Checks, safety rails and Pull Request delivery</h2>
+        <p>Keep unattended runs honest. Run your own tests before a job merges, pause on sensitive files, review the diff with another agent, and deliver the finished chain as a Pull Request.</p>
+      </div>
+      <div class="columns">
+        <div>
+          <h3>Optional test gate</h3>
+          <p>Turn on the verification gate to run a check command (such as tests or typecheck) after each job finishes and before its worktree merges. On failure, the job gets up to two retry turns; if it still fails, the chain pauses without merging. Off by default.</p>
+        </div>
+        <div>
+          <h3>Pauses on sensitive changes</h3>
+          <p>A job that edits CI workflows, hooks or <code>package.json</code> scripts stops the chain for your review before merging. Afterwards, export an audit bundle of what was asked, run and changed.</p>
+        </div>
+        <div>
+          <h3>Ends in a Pull Request</h3>
+          <p>Choose Pull Request delivery and a finished chain pushes its work and opens or updates a PR with a summary. It can also wait for the PR's CI checks and pause if they fail.</p>
+        </div>
+      </div>
+      <div class="columns" style="margin-top: 36px;">
+        <div>
+          <h3>AI code review</h3>
+          <p>Run a read-only review of a branch, pull request or turn checked against what you asked for, with inline PR comments, an optional fix-and-re-review loop, or automatic review when a chain finishes.</p>
+        </div>
+        <div>
+          <h3>Workspace trust &amp; safety net</h3>
+          <p>New folders start untrusted, so no chain or schedule runs there until you say so. Baseline rules block common destructive commands and credential folders for local models, Claude Code and Codex with approval cards—a safety net, not a guarantee.</p>
+        </div>
+        <div>
+          <h3>Optional sandbox</h3>
+          <p>Run agent CLIs and local-model commands in bubblewrap (Linux), Docker or Podman. Off by default; for code you don't trust, use a VM or container. <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#sandbox">What it covers</a>.</p>
+        </div>
+      </div>
     </section>
 
     <section id="handover" class="section wrap">
@@ -133,63 +236,6 @@
       </dl>
     </section>
 
-    <section id="chains" class="section wrap">
-      <div class="head">
-        <h2>Queue the work, then go to bed</h2>
-        <p>A job chain runs a list of prompts, each in its own new chat with its own agent, model and effort. A job starts only when the ones it depends on are done—and every turn gets a git checkpoint.</p>
-      </div>
-
-      <div class="chain-box">
-        <div class="switch" role="group" aria-label="When an agent hits its usage limit">
-          <span>At a usage limit:</span>
-          <button type="button" data-chain="wait" aria-pressed="true">Wait for the reset</button>
-          <button type="button" data-chain="fallback" aria-pressed="false">Let another agent continue</button>
-        </div>
-
-        <ol class="chain" id="chain-wait">
-          <li><b>Extract the CSV parser</b><span>Claude Code</span><em>Done 23:12</em></li>
-          <li><b>Build the import screen</b><span>Claude Code</span><em>Done 01:26</em>
-            <p>Usage limit at 23:40. The chain paused, then resumed by itself when the window reset at 01:00.</p></li>
-          <li><b>Add the import tests</b><span>Codex</span><em>Done 01:51</em></li>
-          <li><b>Update the docs</b><span>Local model</span><em>Done 02:08</em></li>
-        </ol>
-        <ol class="chain" id="chain-fallback" hidden>
-          <li><b>Extract the CSV parser</b><span>Claude Code</span><em>Done 23:12</em></li>
-          <li><b>Build the import screen</b><span>Claude Code, then Codex</span><em>Done 00:04</em>
-            <p>Usage limit at 23:40. Codex took over in the same chat and the chain kept going.</p></li>
-          <li><b>Add the import tests</b><span>Codex</span><em>Done 00:29</em></li>
-          <li><b>Update the docs</b><span>Local model</span><em>Done 00:46</em></li>
-        </ol>
-      </div>
-
-      <div class="parallel">
-        <div>
-          <h3>Independent jobs run side by side</h3>
-          <p>Each one works in its own git worktree—with local <code>.env</code> and ignored setup files copied automatically—and AgenticDeck merges the results. Add an optional verification gate to run your tests before a chain finishes. Parallel jobs need Always push turned on.</p>
-        </div>
-        <div class="graph" role="img" aria-label="Diagram: job 1 runs first, jobs 2 and 3 run at the same time, then job 4 runs after both.">
-          <span>1. Core logic</span>
-          <div><span>2. UI screen</span><span>3. CLI / API</span></div>
-          <span>4. Tests</span>
-        </div>
-      </div>
-      <p class="after">Ask an agent for a plan split into jobs, and <strong>Run as chain</strong> turns its reply into the list. If a job is blocked or fails, the chain pauses and tells you why. AgenticDeck has to stay open while a chain runs.</p>
-      <div class="columns">
-        <div>
-          <h3>Safety rails</h3>
-          <p>New folders start untrusted, so no chain runs there until you say so. Common dangerous commands are blocked for local models, Claude Code and Codex with approval cards—a safety net, not a guarantee. An optional sandbox is off by default. <a href="https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md#workspace-trust">What each agent enforces</a>.</p>
-        </div>
-        <div>
-          <h3>Pauses on sensitive changes</h3>
-          <p>A job that edits CI workflows, hooks or <code>package.json</code> scripts stops the chain for your review. Afterwards, export an audit bundle of what was asked, run and changed.</p>
-        </div>
-        <div>
-          <h3>Ends in a Pull Request</h3>
-          <p>Choose Pull Request delivery and a finished chain pushes its work and opens or updates a PR with a summary. It can also wait for the CI checks and pause if they fail.</p>
-        </div>
-      </div>
-    </section>
-
     <section id="deck" class="section wrap">
       <div class="head">
         <h2>Tested on Steam Deck, ready for couch coding</h2>
@@ -219,16 +265,53 @@
       </figure>
     </section>
 
-    <section id="quota" class="section wrap split">
-      <div>
-        <h2>See what's left before you start</h2>
-        <p>The usage meter sits below the message box and shows your Claude Code, Antigravity and Codex plan usage, with reset times. Every chat also counts its tokens, and its cost when the agent reports one.</p>
+    <section id="compare" class="section wrap">
+      <div class="head">
+        <h2>What AgenticDeck adds on top of an agent CLI</h2>
+        <p>For a single chat, AgenticDeck runs the official CLI underneath. It earns its place once work spans multiple jobs, multiple agents or a usage limit.</p>
       </div>
-      <div class="meter" role="img" aria-label="Illustration of the usage meter: Claude Code at 62 percent of its 5-hour window and 31 percent of its weekly window, Antigravity at 45 percent, Codex at 18 percent.">
-        <div><b>Claude Code</b><span>5-hour</span><i style="--v:62%"></i><span>62%</span></div>
-        <div><b></b><span>Weekly</span><i style="--v:31%"></i><span>31%</span></div>
-        <div><b>Antigravity</b><span>Plan</span><i style="--v:45%"></i><span>45%</span></div>
-        <div><b>Codex</b><span>Plan</span><i style="--v:18%"></i><span>18%</span></div>
+      <div class="compare-wrap">
+        <table class="compare">
+          <thead>
+            <tr>
+              <th scope="col">Task</th>
+              <th scope="col">Agent CLI</th>
+              <th scope="col">AgenticDeck</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Single chat</th>
+              <td>One terminal session with one vendor's CLI</td>
+              <td>Runs the official CLI underneath, with git checkpoints, hunk review and Continue in terminal</td>
+            </tr>
+            <tr>
+              <th scope="row">Multi-step work</th>
+              <td>You wait for each turn and send the next prompt by hand</td>
+              <td>Job chains run ordered or parallel worktree jobs, each in a fresh chat, and merge them back</td>
+            </tr>
+            <tr>
+              <th scope="row">Usage limits</th>
+              <td>Stops mid-task until you notice and restart</td>
+              <td>Predicts run-out on the Dashboard, then waits for the reset or hands off to up to 3 backup agents</td>
+            </tr>
+            <tr>
+              <th scope="row">Switching agents</th>
+              <td>Copy-paste context into another tool</td>
+              <td>One-click handover with conversation, branch, changed files and commits—including local models</td>
+            </tr>
+            <tr>
+              <th scope="row">Checks &amp; delivery</th>
+              <td>Run tests, review diffs and open PRs manually</td>
+              <td>Optional test gate before merge, pause on sensitive files, read-only AI review and PR delivery with CI wait</td>
+            </tr>
+            <tr>
+              <th scope="row">Devices</th>
+              <td>Tied to one terminal on one machine</td>
+              <td>Encrypted GitHub chat sync between PC and Steam Deck, plus optional LAN/Tailscale phone remote</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -278,6 +361,10 @@
         </ul>
       </div>
       <dl class="faq" aria-label="Trust and licensing FAQ">
+        <div>
+          <dt>Is this just a wrapper around Claude Code?</dt>
+          <dd>For a single chat with Claude Code, yes—AgenticDeck runs the official <code>claude</code> CLI (and <code>codex</code> or <code>agy</code> for the others) using your own login and plan. The difference is everything around the chat: queuing ordered or parallel worktree job chains, forecasting quota run-out, handing work over between cloud CLIs and native local models, running an optional test gate before merge, and opening a Pull Request when the chain finishes.</dd>
+        </div>
         <div>
           <dt>Is AgenticDeck open source?</dt>
           <dd>Yes, under <a href="https://github.com/agenticdeck/agenticdeck/blob/main/LICENSE">AGPL-3.0-or-later</a>. Anyone can read, change and share the code; modified versions that are distributed or offered over a network must share their source too. Forks use <a href="https://github.com/agenticdeck/agenticdeck/blob/main/TRADEMARKS.md">another name and logo</a>.</dd>

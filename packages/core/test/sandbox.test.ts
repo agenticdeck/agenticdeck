@@ -1,13 +1,20 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  cleanupSandboxCommand,
   DEFAULT_SANDBOX_CONTAINER_IMAGE,
   detectAvailableSandboxes,
+  findBinaryOnPath,
+  ProcessManager,
   resolveWorktreeGitDirs,
+  sandboxProcessNetworkNote,
   SandboxUnavailableError,
+  spawnIsolatedProcess,
   wrapCommandForSandbox,
+  wrapShellCommandForSandbox,
 } from '../src/index.js';
 import { runCliProcess } from '../src/providers/cli-process.js';
 
@@ -82,8 +89,9 @@ describe('wrapCommandForSandbox (mode: bwrap)', () => {
     expect(bindCwdIdx).toBeGreaterThan(tmpfsHomeIdx);
     expect(a.findIndex((val, i) => val === '--tmpfs' && a[i + 1] === '/tmp')).toBeGreaterThan(-1);
 
-    // Network isolation and lifecycle flags
+    // Network/PID isolation and lifecycle flags
     expect(a).toContain('--unshare-net');
+    expect(a).toContain('--unshare-pid');
     expect(a).toContain('--die-with-parent');
     expect(a).toContain('--new-session');
     expect(a.slice(-3)).toEqual(['--', 'pnpm', 'test']);
@@ -100,7 +108,11 @@ describe('wrapCommandForSandbox (mode: bwrap)', () => {
         allowNetwork: true,
         extraReadOnlyPaths: ['/opt/toolchains', '/home/tester/.cache/lc-node'],
       },
-      linuxOpts
+      {
+        ...linuxOpts,
+        pathExists: (p: string) =>
+          ['/usr', '/bin', '/lib', '/lib64', '/etc', '/opt/toolchains', '/home/tester/.cache/lc-node'].includes(p),
+      }
     );
 
     expect(wrapped.args).not.toContain('--unshare-net');
@@ -108,6 +120,71 @@ describe('wrapCommandForSandbox (mode: bwrap)', () => {
     expect(optIdx).toBeGreaterThan(0);
     expect(wrapped.args[optIdx - 1]).toBe('--ro-bind');
     expect(wrapped.args[optIdx + 1]).toBe('/opt/toolchains');
+  });
+
+  it('throws SandboxUnavailableError when an extraReadOnlyPath is missing', () => {
+    const cwd = '/home/tester/projects/demo';
+    expect(() =>
+      wrapCommandForSandbox(
+        'node',
+        ['-v'],
+        cwd,
+        {
+          mode: 'bwrap',
+          extraReadOnlyPaths: ['/home/tester/.cache/deleted-node'],
+        },
+        linuxOpts
+      )
+    ).toThrow(SandboxUnavailableError);
+  });
+
+  it('appends extraReadOnlyPaths (or their bin/ subdir) to PATH when missing for bwrap', () => {
+    const cwd = '/home/tester/projects/demo';
+    const wrapped = wrapCommandForSandbox(
+      'node',
+      ['-v'],
+      cwd,
+      {
+        mode: 'bwrap',
+        extraReadOnlyPaths: ['/home/tester/.cache/lc-node', '/home/tester/.cargo/bin'],
+      },
+      {
+        ...linuxOpts,
+        env: { PATH: '/usr/bin:/bin' },
+        pathExists: (p: string) =>
+          [
+            '/usr',
+            '/bin',
+            '/lib',
+            '/lib64',
+            '/etc',
+            '/home/tester/.cache/lc-node',
+            '/home/tester/.cache/lc-node/bin',
+            '/home/tester/.cargo/bin',
+          ].includes(p),
+      }
+    );
+
+    expect(wrapped.envOverrides?.PATH).toBe('/usr/bin:/bin:/home/tester/.cache/lc-node/bin:/home/tester/.cargo/bin');
+
+    const alreadyOnPath = wrapCommandForSandbox(
+      'node',
+      ['-v'],
+      cwd,
+      {
+        mode: 'bwrap',
+        extraReadOnlyPaths: ['/home/tester/.cache/lc-node'],
+      },
+      {
+        ...linuxOpts,
+        env: { PATH: '/home/tester/.cache/lc-node/bin:/usr/bin:/bin' },
+        pathExists: (p: string) =>
+          ['/usr', '/bin', '/lib', '/lib64', '/etc', '/home/tester/.cache/lc-node', '/home/tester/.cache/lc-node/bin'].includes(
+            p
+          ),
+      }
+    );
+    expect(alreadyOnPath.envOverrides).toBeUndefined();
   });
 
   it('binds git common dir when cwd is a git worktree', async () => {
@@ -150,7 +227,10 @@ describe('wrapCommandForSandbox (mode: container)', () => {
 
     expect(wrapped.command).toBe('/usr/bin/docker');
     expect(wrapped.containerRuntime).toBe('docker');
+    expect(wrapped.containerName).toMatch(/^agenticdeck-sbx-[a-f0-9]{12}$/);
     expect(wrapped.args.slice(0, 3)).toEqual(['run', '--rm', '-i']);
+    expect(wrapped.args[3]).toBe('--name');
+    expect(wrapped.args[4]).toBe(wrapped.containerName);
     expect(wrapped.args).toContain('--cap-drop=ALL');
     expect(wrapped.args).toContain('--network=none');
     expect(wrapped.args).toContain('--user');
@@ -176,6 +256,7 @@ describe('wrapCommandForSandbox (mode: container)', () => {
         uid: 1001,
         gid: 1001,
         resolveBinary: (bin) => (bin === 'podman' ? '/usr/bin/podman' : null),
+        pathExists: (p) => p === path.resolve('/opt/tools'),
       }
     );
 
@@ -286,5 +367,239 @@ describe('runCliProcess sandbox & envHygiene hooks', () => {
         onJson: () => {},
       })
     ).rejects.toThrow(SandboxUnavailableError);
+  });
+});
+
+describe('wrapShellCommandForSandbox', () => {
+  const linuxOpts = {
+    platform: 'linux' as const,
+    homeDir: '/home/tester',
+    resolveBinary: (bin: string) =>
+      bin === 'bwrap' ? '/usr/bin/bwrap' : bin === 'docker' ? '/usr/bin/docker' : null,
+    pathExists: (p: string) => ['/usr', '/bin', '/lib', '/lib64', '/etc'].includes(p),
+    uid: 1000,
+    gid: 1000,
+  };
+
+  it('keeps shell execution and host env unchanged when sandbox is off', () => {
+    const cwd = path.resolve('/tmp/ws-shell-off');
+    const prepared = wrapShellCommandForSandbox('echo ok', cwd, { mode: 'off' }, {
+      baseEnv: { PATH: '/usr/bin', AWS_SECRET_ACCESS_KEY: 'keep-when-off' },
+      extraEnv: { CI: '1', PAGER: 'cat' },
+    });
+    expect(prepared.shell).toBe(true);
+    expect(prepared.command).toBe('echo ok');
+    expect(prepared.args).toEqual([]);
+    expect(prepared.mode).toBe('off');
+    expect(prepared.env.AWS_SECRET_ACCESS_KEY).toBe('keep-when-off');
+    expect(prepared.env.CI).toBe('1');
+    expect(prepared.env.PAGER).toBe('cat');
+  });
+
+  it('wraps sh -c and sanitizes env in bwrap mode', () => {
+    const cwd = '/home/tester/ws';
+    const prepared = wrapShellCommandForSandbox('echo hi', cwd, { mode: 'bwrap' }, {
+      ...linuxOpts,
+      baseEnv: {
+        PATH: '/usr/bin',
+        AWS_SECRET_ACCESS_KEY: 'secret-aws',
+        GITHUB_TOKEN: 'ghp_secret',
+      },
+      extraEnv: { CI: '1', PAGER: 'cat' },
+    });
+    expect(prepared.shell).toBe(false);
+    expect(prepared.command).toBe('/usr/bin/bwrap');
+    expect(prepared.args).toContain('--unshare-pid');
+    expect(prepared.args.slice(-4)).toEqual(['--', '/bin/sh', '-c', 'echo hi']);
+    expect(prepared.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(prepared.env.GITHUB_TOKEN).toBeUndefined();
+    expect(prepared.env.CI).toBe('1');
+    expect(prepared.env.PAGER).toBe('cat');
+  });
+
+  it('uses /bin/sh -c inside containers (even on win32) and forwards only safe extraEnv', () => {
+    const cwd = path.resolve('/tmp/ws-container-shell');
+    const prepared = wrapShellCommandForSandbox('npm test', cwd, { mode: 'container' }, {
+      platform: 'win32',
+      resolveBinary: (bin) => (bin === 'docker' ? 'C:\\Docker\\docker.exe' : null),
+      baseEnv: {
+        PATH: 'C:\\Windows',
+        AWS_SECRET_ACCESS_KEY: 'host-secret',
+        OPENAI_API_KEY: 'sk-secret',
+      },
+      extraEnv: {
+        CI: '1',
+        PAGER: 'cat',
+        GITHUB_TOKEN: 'should-not-forward',
+      },
+      containerName: 'agenticdeck-sbx-test123',
+    });
+    expect(prepared.shell).toBe(false);
+    expect(prepared.containerName).toBe('agenticdeck-sbx-test123');
+    expect(prepared.args).toContain('--name');
+    expect(prepared.args).toContain('agenticdeck-sbx-test123');
+    expect(prepared.args).toContain('CI=1');
+    expect(prepared.args).toContain('PAGER=cat');
+    expect(prepared.args.join(' ')).not.toContain('host-secret');
+    expect(prepared.args.join(' ')).not.toContain('sk-secret');
+    expect(prepared.args.join(' ')).not.toContain('should-not-forward');
+    expect(prepared.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(prepared.env.OPENAI_API_KEY).toBeUndefined();
+    expect(prepared.args.slice(-4)).toEqual([DEFAULT_SANDBOX_CONTAINER_IMAGE, '/bin/sh', '-c', 'npm test']);
+  });
+});
+
+describe('sandboxProcessNetworkNote', () => {
+  it('returns notes only when host access is blocked by sandbox network or container ports', () => {
+    expect(sandboxProcessNetworkNote(undefined)).toBeNull();
+    expect(sandboxProcessNetworkNote({ mode: 'off' })).toBeNull();
+    expect(sandboxProcessNetworkNote({ mode: 'bwrap', allowNetwork: true })).toBeNull();
+    expect(sandboxProcessNetworkNote({ mode: 'bwrap', allowNetwork: false })).toMatch(/network is off/i);
+    expect(sandboxProcessNetworkNote({ mode: 'container', allowNetwork: false })).toMatch(/ports are not published/i);
+    expect(sandboxProcessNetworkNote({ mode: 'container', allowNetwork: true })).toMatch(/ports are not published/i);
+  });
+});
+
+describe('container cleanup on stop and terminate', () => {
+  it.skipIf(process.platform === 'win32')('removes the container via `rm -f <name>` on ProcessManager.stop and isolated terminateTree', async () => {
+    const dir = await makeTempDir('agenticdeck-fake-docker-');
+    const logFile = path.join(dir, 'docker.log');
+    const fakeDocker = path.join(dir, 'docker');
+    await fs.writeFile(
+      fakeDocker,
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> "${logFile}"`,
+        'if [ "$1" = "run" ]; then',
+        '  sleep 30',
+        'fi',
+        'exit 0',
+      ].join('\n'),
+      'utf8'
+    );
+    await fs.chmod(fakeDocker, 0o755);
+
+    // 1. ProcessManager.stop removes the container
+    const pm = new ProcessManager();
+    const proc = pm.start({
+      workspacePath: dir,
+      command: 'echo dev',
+      sandbox: { mode: 'container', containerRuntime: 'docker' },
+      sandboxOptions: {
+        resolveBinary: (bin) => (bin === 'docker' ? fakeDocker : null),
+        containerName: 'agenticdeck-sbx-pmstop',
+      },
+    });
+    expect(proc.sandboxNote).toMatch(/ports are not published/i);
+    await new Promise((r) => setTimeout(r, 150));
+    pm.stop(proc.id);
+    await new Promise((r) => setTimeout(r, 300));
+
+    // 2. spawnIsolatedProcess terminateTree removes the container
+    const prepared = wrapShellCommandForSandbox('sleep 30', dir, { mode: 'container', containerRuntime: 'docker' }, {
+      resolveBinary: (bin) => (bin === 'docker' ? fakeDocker : null),
+      containerName: 'agenticdeck-sbx-timeout',
+    });
+    const isolated = await spawnIsolatedProcess(prepared.command, prepared.args, {
+      cwd: prepared.cwd,
+      shell: prepared.shell,
+      env: prepared.env,
+      useSystemdScope: false,
+      onTerminate: () => cleanupSandboxCommand(prepared),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await isolated.terminateTree({ graceMs: 300 });
+
+    const log = await fs.readFile(logFile, 'utf8');
+    expect(log).toContain('run --rm -i --name agenticdeck-sbx-pmstop');
+    expect(log).toContain('rm -f agenticdeck-sbx-pmstop');
+    expect(log).toContain('run --rm -i --name agenticdeck-sbx-timeout');
+    expect(log).toContain('rm -f agenticdeck-sbx-timeout');
+  });
+});
+
+function canRunRealBwrap(): boolean {
+  if (process.platform !== 'linux') return false;
+  const bin = findBinaryOnPath('bwrap');
+  if (!bin) return false;
+  try {
+    execFileSync(
+      bin,
+      [
+        '--ro-bind', '/usr', '/usr',
+        '--ro-bind', '/bin', '/bin',
+        '--ro-bind', '/lib', '/lib',
+        '--ro-bind-try', '/lib64', '/lib64',
+        '--proc', '/proc',
+        '--dev', '/dev',
+        '--unshare-pid',
+        '--die-with-parent',
+        '--',
+        '/bin/sh', '-c', 'true',
+      ],
+      { stdio: 'ignore', timeout: 3000 }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findPidsMatchingCmdline(needle: string): Promise<number[]> {
+  const entries = await fs.readdir('/proc');
+  const found: number[] = [];
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const cmdline = await fs.readFile(`/proc/${name}/cmdline`, 'utf8');
+      if (cmdline.includes(needle)) found.push(Number(name));
+    } catch {
+      // Process exited while scanning
+    }
+  }
+  return found;
+}
+
+describe('real bwrap stopping (--unshare-pid)', () => {
+  it.skipIf(!canRunRealBwrap())('ends bwrap and leaves no grandchild processes alive when stopped', async () => {
+    const dir = await makeTempDir('agenticdeck-bwrap-stop-');
+    const marker = `bwrap_grandchild_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const grandchildScript = path.join(dir, `${marker}.sh`);
+    await fs.writeFile(grandchildScript, '#!/bin/sh\nsleep 60\n', 'utf8');
+    await fs.chmod(grandchildScript, 0o755);
+
+    const pm = new ProcessManager();
+    const proc = pm.start({
+      workspacePath: dir,
+      command: `"${grandchildScript}" & echo READY; wait`,
+      sandbox: { mode: 'bwrap', allowNetwork: false },
+    });
+    expect(proc.sandboxNote).toMatch(/network is off/i);
+
+    try {
+      // Wait until the grandchild process is visible on the host
+      const appearDeadline = Date.now() + 4000;
+      let aliveBefore: number[] = [];
+      while (Date.now() < appearDeadline) {
+        aliveBefore = await findPidsMatchingCmdline(marker);
+        if (aliveBefore.length > 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(aliveBefore.length).toBeGreaterThan(0);
+
+      // Stop the sandboxed process and confirm all grandchildren die too
+      expect(pm.stop(proc.id)).toBe(true);
+
+      const exitDeadline = Date.now() + 4000;
+      let aliveAfter: number[] = aliveBefore;
+      while (Date.now() < exitDeadline) {
+        aliveAfter = await findPidsMatchingCmdline(marker);
+        if (aliveAfter.length === 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(aliveAfter).toEqual([]);
+    } finally {
+      pm.stopAll();
+    }
   });
 });

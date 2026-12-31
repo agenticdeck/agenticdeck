@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { openWorkspaceFileRead, resolveWorkspacePath } from '../tools/types.js';
 
 /**
  * Skills of a workspace for the local loop: `<dir>/<skill>/SKILL.md` with `name` and
@@ -64,19 +65,24 @@ function oneLine(text: string): string {
 async function collect(root: string, dir: string, source: SkillSource, out: Map<string, Skill>): Promise<void> {
   let names: string[];
   try {
-    names = (await fs.readdir(path.join(root, dir))).sort((a, b) => a.localeCompare(b));
+    const { realPath: dirReal } = resolveWorkspacePath(root, dir);
+    names = (await fs.readdir(dirReal)).sort((a, b) => a.localeCompare(b));
   } catch {
     return;
   }
   for (const folder of names) {
     if (out.size >= MAX_SKILLS) return;
-    const full = path.join(root, dir, folder, SKILL_FILE);
+    const relSkillFile = path.posix.join(dir, folder, SKILL_FILE);
     let text: string;
     try {
-      // `stat` follows links, so linked skill folders work too
-      const stat = await fs.stat(full);
-      if (!stat.isFile() || stat.size > MAX_SKILL_BYTES) continue;
-      text = await fs.readFile(full, 'utf8');
+      // Follow links only when they stay inside the workspace, and read via O_NOFOLLOW.
+      const opened = await openWorkspaceFileRead(root, relSkillFile);
+      try {
+        if (opened.stat.size > MAX_SKILL_BYTES) continue;
+        text = await opened.handle.readFile('utf8');
+      } finally {
+        await opened.handle.close();
+      }
     } catch {
       continue;
     }

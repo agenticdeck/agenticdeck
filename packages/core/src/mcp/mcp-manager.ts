@@ -1,8 +1,16 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type { McpServerConfig, McpServerStatus, McpToolInfo } from '../types/index.js';
 import type { AgentTool } from '../tools/types.js';
 import { truncateToolOutput } from '../context/context-manager.js';
-import { McpServerConnection } from './mcp-client.js';
+import { SandboxUnavailableError } from '../process/sandbox.js';
+import {
+  effectiveMcpSandboxMode,
+  isMcpServerSandboxed,
+  mcpConnectionKey,
+  McpServerConnection,
+  type McpConnectionContext,
+} from './mcp-client.js';
 
 export interface McpSchemaHashStore {
   get(serverId: string): string | null;
@@ -13,6 +21,15 @@ export interface McpSchemaHashStore {
 export interface McpManagerOptions {
   /** Persists last-accepted tool-schema SHA-256 hashes across restarts. Defaults to an in-memory map. */
   schemaHashStore?: McpSchemaHashStore;
+}
+
+interface ManagedConnection {
+  key: string;
+  serverId: string;
+  workspaceId?: string;
+  workspacePath?: string;
+  sandboxed: boolean;
+  conn: McpServerConnection;
 }
 
 function canonicalizeJson(value: unknown): unknown {
@@ -57,9 +74,22 @@ function createMemoryHashStore(): McpSchemaHashStore {
   };
 }
 
+function normalizePathForMatch(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrInsidePath(candidate: string, root: string): boolean {
+  const c = normalizePathForMatch(candidate);
+  const r = normalizePathForMatch(root);
+  if (c === r) return true;
+  const prefix = r.endsWith(path.sep) ? r : `${r}${path.sep}`;
+  return c.startsWith(prefix);
+}
+
 export class McpManager {
   private readonly configs = new Map<string, McpServerConfig>();
-  private readonly connections = new Map<string, McpServerConnection>();
+  private readonly connections = new Map<string, ManagedConnection>();
   private readonly lastErrors = new Map<string, string>();
   private readonly currentSchemaHashes = new Map<string, string>();
   private readonly schemaHashStore: McpSchemaHashStore;
@@ -80,57 +110,66 @@ export class McpManager {
     }
   }
 
+  /**
+   * Saves or updates a server config and closes every active connection for that server
+   * (for example when its command, args, or `runsOutsideSandbox` exception changes).
+   */
   upsertServer(config: McpServerConfig): void {
-    const existing = this.connections.get(config.id);
-    if (existing) {
-      existing.disconnect();
-      this.connections.delete(config.id);
-    }
-    this.currentSchemaHashes.delete(config.id);
-    this.lastErrors.delete(config.id);
+    this.disconnectServer(config.id);
+    this.clearServerMetadata(config.id);
     this.configs.set(config.id, config);
   }
 
   removeServer(id: string): void {
     this.disconnectServer(id);
+    this.clearServerMetadata(id);
     this.configs.delete(id);
-    this.lastErrors.delete(id);
     this.schemaHashStore.delete(id);
   }
 
   async connectServer(
     id: string,
-    options?: { acceptSchemaChange?: boolean }
+    options?: { acceptSchemaChange?: boolean; context?: McpConnectionContext }
   ): Promise<McpServerStatus> {
     const cfg = this.configs.get(id);
     if (!cfg) {
       throw new Error(`MCP server not found: ${id}`);
     }
 
-    const existing = this.connections.get(id);
-    if (existing?.connected) {
+    const ctx = options?.context;
+    const key = mcpConnectionKey(cfg, ctx);
+    const existing = this.connections.get(key);
+    if (existing?.conn.connected) {
       if (options?.acceptSchemaChange) {
-        return this.acceptServerSchema(id) ?? this.getServerStatus(id)!;
+        return this.acceptServerSchema(id, ctx) ?? this.getServerStatus(id, ctx)!;
       }
-      return this.getServerStatus(id)!;
+      return this.getServerStatus(id, ctx)!;
     }
 
-    const conn = new McpServerConnection(cfg);
-    this.connections.set(id, conn);
-    this.lastErrors.delete(id);
+    const sandboxed = isMcpServerSandboxed(cfg, ctx);
+    const conn = new McpServerConnection(cfg, ctx);
+    this.connections.set(key, {
+      key,
+      serverId: id,
+      workspaceId: sandboxed ? ctx?.workspaceId : undefined,
+      workspacePath: sandboxed ? ctx?.workspacePath : undefined,
+      sandboxed,
+      conn,
+    });
+    this.lastErrors.delete(key);
 
     try {
       await conn.connect();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.lastErrors.set(id, msg);
-      this.connections.delete(id);
-      this.currentSchemaHashes.delete(id);
+      this.lastErrors.set(key, msg);
+      this.connections.delete(key);
+      this.currentSchemaHashes.delete(key);
       throw err;
     }
 
     const schemaHash = computeMcpSchemaHash(conn.tools);
-    this.currentSchemaHashes.set(id, schemaHash);
+    this.currentSchemaHashes.set(key, schemaHash);
 
     const acceptedHash = this.schemaHashStore.get(id);
     if (acceptedHash === null || options?.acceptSchemaChange) {
@@ -142,41 +181,139 @@ export class McpManager {
       );
     }
 
-    return this.getServerStatus(id)!;
+    return this.getServerStatus(id, ctx)!;
   }
 
   /** Accepts the currently connected server's tool schema hash so the warning clears. */
-  acceptServerSchema(id: string): McpServerStatus | null {
-    if (!this.configs.has(id)) return null;
-    const currentHash = this.currentSchemaHashes.get(id);
-    const conn = this.connections.get(id);
-    if (conn?.connected && currentHash) {
+  acceptServerSchema(id: string, context?: McpConnectionContext): McpServerStatus | null {
+    const cfg = this.configs.get(id);
+    if (!cfg) return null;
+    const key = mcpConnectionKey(cfg, context);
+    let currentHash = this.currentSchemaHashes.get(key);
+    let entry = this.connections.get(key);
+    if ((!entry?.conn.connected || !currentHash) && !context) {
+      for (const candidate of this.connections.values()) {
+        if (candidate.serverId === id && candidate.conn.connected) {
+          const h = this.currentSchemaHashes.get(candidate.key);
+          if (h) {
+            entry = candidate;
+            currentHash = h;
+            break;
+          }
+        }
+      }
+    }
+    if (entry?.conn.connected && currentHash) {
       this.schemaHashStore.set(id, currentHash);
     }
-    return this.getServerStatus(id);
+    return this.getServerStatus(id, context);
   }
 
-  disconnectServer(id: string): void {
-    const conn = this.connections.get(id);
-    if (conn) {
-      conn.disconnect();
-      this.connections.delete(id);
+  /**
+   * Closes a server's connection for the given folder/sandbox context, or all connections
+   * for that server when `context` is omitted.
+   */
+  disconnectServer(id: string, context?: McpConnectionContext): void {
+    const cfg = this.configs.get(id);
+    if (context && cfg) {
+      const key = mcpConnectionKey(cfg, context);
+      const entry = this.connections.get(key);
+      if (entry) {
+        entry.conn.disconnect();
+        this.connections.delete(key);
+      }
+      this.currentSchemaHashes.delete(key);
+      return;
     }
-    this.currentSchemaHashes.delete(id);
+
+    for (const [key, entry] of Array.from(this.connections.entries())) {
+      if (entry.serverId === id) {
+        entry.conn.disconnect();
+        this.connections.delete(key);
+        this.currentSchemaHashes.delete(key);
+      }
+    }
+  }
+
+  /** Closes a server's connection(s) and waits until their process trees exit. */
+  async disconnectServerAsync(id: string, context?: McpConnectionContext): Promise<void> {
+    const targets: ManagedConnection[] = [];
+    const cfg = this.configs.get(id);
+    if (context && cfg) {
+      const key = mcpConnectionKey(cfg, context);
+      const entry = this.connections.get(key);
+      if (entry) {
+        this.connections.delete(key);
+        this.currentSchemaHashes.delete(key);
+        targets.push(entry);
+      }
+    } else {
+      for (const [key, entry] of Array.from(this.connections.entries())) {
+        if (entry.serverId === id) {
+          this.connections.delete(key);
+          this.currentSchemaHashes.delete(key);
+          targets.push(entry);
+        }
+      }
+    }
+    await Promise.allSettled(targets.map((t) => t.conn.disconnectAndWait()));
+  }
+
+  /**
+   * Closes every sandboxed connection belonging to the given workspace (including its worktrees)
+   * and waits for their process trees to exit. Call when a folder's sandbox settings change.
+   */
+  async disconnectWorkspace(workspaceId: string, workspacePath?: string): Promise<number> {
+    const targets: ManagedConnection[] = [];
+    for (const [key, entry] of Array.from(this.connections.entries())) {
+      if (!entry.sandboxed) continue;
+      const matchesId = Boolean(workspaceId && entry.workspaceId === workspaceId);
+      const matchesPath = Boolean(
+        workspacePath && entry.workspacePath && isSameOrInsidePath(entry.workspacePath, workspacePath)
+      );
+      if (matchesId || matchesPath) {
+        this.connections.delete(key);
+        this.currentSchemaHashes.delete(key);
+        this.lastErrors.delete(key);
+        targets.push(entry);
+      }
+    }
+    await Promise.allSettled(targets.map((t) => t.conn.disconnectAndWait()));
+    return targets.length;
   }
 
   disconnectAll(): void {
-    for (const id of Array.from(this.connections.keys())) {
-      this.disconnectServer(id);
+    for (const [key, entry] of Array.from(this.connections.entries())) {
+      entry.conn.disconnect();
+      this.connections.delete(key);
+      this.currentSchemaHashes.delete(key);
     }
   }
 
-  getServerStatus(id: string): McpServerStatus | null {
+  async disconnectAllAsync(): Promise<void> {
+    const entries = Array.from(this.connections.values());
+    this.connections.clear();
+    this.currentSchemaHashes.clear();
+    await Promise.allSettled(entries.map((entry) => entry.conn.disconnectAndWait()));
+  }
+
+  /** Number of currently active connections (optionally filtered by server id), for diagnostics/tests. */
+  activeConnectionCount(serverId?: string): number {
+    let count = 0;
+    for (const entry of this.connections.values()) {
+      if (serverId && entry.serverId !== serverId) continue;
+      if (entry.conn.connected) count++;
+    }
+    return count;
+  }
+
+  getServerStatus(id: string, context?: McpConnectionContext): McpServerStatus | null {
     const config = this.configs.get(id);
     if (!config) return null;
-    const conn = this.connections.get(id);
-    const connected = Boolean(conn?.connected);
-    const schemaHash = connected ? this.currentSchemaHashes.get(id) : undefined;
+    const key = mcpConnectionKey(config, context);
+    const entry = this.connections.get(key);
+    const connected = Boolean(entry?.conn.connected);
+    const schemaHash = connected ? this.currentSchemaHashes.get(key) : undefined;
     const acceptedSchemaHash = this.schemaHashStore.get(id) ?? undefined;
     const schemaChanged = Boolean(
       connected && schemaHash && acceptedSchemaHash && schemaHash !== acceptedSchemaHash
@@ -184,48 +321,65 @@ export class McpManager {
     return {
       config,
       connected,
-      tools: connected ? conn!.tools : [],
-      error: this.lastErrors.get(id),
+      tools: connected ? entry!.conn.tools : [],
+      error: this.lastErrors.get(key),
       ...(schemaHash ? { schemaHash } : {}),
       ...(acceptedSchemaHash ? { acceptedSchemaHash } : {}),
       schemaChanged,
+      sandboxMode: effectiveMcpSandboxMode(config, context),
     };
   }
 
-  listStatuses(): McpServerStatus[] {
+  listStatuses(context?: McpConnectionContext): McpServerStatus[] {
     return Array.from(this.configs.keys())
-      .map((id) => this.getServerStatus(id)!)
+      .map((id) => this.getServerStatus(id, context)!)
       .filter(Boolean);
   }
 
   /**
    * Builds dynamic `AgentTool` wrappers for all enabled MCP servers in a session.
-   * Connects lazily if an enabled server isn't already connected.
+   * Connects lazily inside the folder's sandbox context if not already connected for that exact key.
+   * Fails closed (rethrows) when a required sandbox is unavailable.
    */
-  async buildAgentToolsForServers(serverIds: string[]): Promise<AgentTool[]> {
+  async buildAgentToolsForServers(
+    serverIds: string[],
+    context?: McpConnectionContext
+  ): Promise<AgentTool[]> {
     const agentTools: AgentTool[] = [];
 
     for (const id of serverIds) {
       const cfg = this.configs.get(id);
       if (!cfg || !cfg.enabled) continue;
 
-      let conn = this.connections.get(id);
-      if (!conn || !conn.connected) {
+      const key = mcpConnectionKey(cfg, context);
+      let entry = this.connections.get(key);
+      if (!entry || !entry.conn.connected) {
         try {
-          await this.connectServer(id);
-          conn = this.connections.get(id);
-        } catch {
+          await this.connectServer(id, { context });
+          entry = this.connections.get(key);
+        } catch (err) {
+          if (err instanceof SandboxUnavailableError) throw err;
           continue;
         }
       }
-      if (!conn || !conn.connected) continue;
+      if (!entry || !entry.conn.connected) continue;
 
-      for (const toolInfo of conn.tools) {
-        agentTools.push(this.wrapMcpTool(conn, toolInfo));
+      for (const toolInfo of entry.conn.tools) {
+        agentTools.push(this.wrapMcpTool(entry.conn, toolInfo));
       }
     }
 
     return agentTools;
+  }
+
+  private clearServerMetadata(id: string): void {
+    const prefix = `${id}::`;
+    for (const key of Array.from(this.lastErrors.keys())) {
+      if (key.startsWith(prefix)) this.lastErrors.delete(key);
+    }
+    for (const key of Array.from(this.currentSchemaHashes.keys())) {
+      if (key.startsWith(prefix)) this.currentSchemaHashes.delete(key);
+    }
   }
 
   private wrapMcpTool(conn: McpServerConnection, info: McpToolInfo): AgentTool {

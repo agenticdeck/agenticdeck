@@ -4,8 +4,12 @@ import { api } from '../api';
 import type { CliUpdatesState, UpdatableCli } from '../types';
 import {
   CLI_UPDATES_CHANGED,
+  cliCompatDisplay,
   cliUpdateBlocker,
   cliUpdateSummary,
+  dismissCompatVersion,
+  loadDismissedCompatVersions,
+  type CliCompatDismissed,
   type CliUpdateAction,
   type CliUpdateNotice,
 } from '../utils/cli-updates';
@@ -105,6 +109,7 @@ export const CliUpdatesPanel: React.FC<PanelProps> = ({ automatic, onAutomaticCh
   const { state, errors, act, checkNow } = useCliUpdates();
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [dismissedCompat, setDismissedCompat] = useState<CliCompatDismissed>(() => loadDismissedCompatVersions());
   const canInstallHere = state?.canInstallHere !== false;
 
   const check = async () => {
@@ -141,11 +146,16 @@ export const CliUpdatesPanel: React.FC<PanelProps> = ({ automatic, onAutomaticCh
       {state?.clis.map((cli) => {
         const blocker = cli.updateAvailable ? cliUpdateBlocker(cli, canInstallHere) : null;
         const running = cli.run?.state === 'running';
+        const compat = cliCompatDisplay(cli, dismissedCompat);
         return (
           <div key={cli.provider} className="cli-update-row">
             <div className="cli-update-row-top">
               <span>
-                <strong>{cli.label}</strong> <span className="field-hint">{cliUpdateSummary(cli)}</span>
+                <strong>{cli.label}</strong>{' '}
+                <span className="field-hint">
+                  {cliUpdateSummary(cli)}
+                  {cli.compat ? ` · ${compat.testedLabel}` : ''}
+                </span>
               </span>
               {cli.updateAvailable && cli.canUpdate && canInstallHere && (
                 <button
@@ -158,6 +168,24 @@ export const CliUpdatesPanel: React.FC<PanelProps> = ({ automatic, onAutomaticCh
                 </button>
               )}
             </div>
+            {compat.missingNotice && <p className="cli-update-error">{compat.missingNotice}</p>}
+            {compat.newerNotice && (
+              <p className="field-help cli-compat-newer">
+                <span>{compat.newerNotice}</span>{' '}
+                {compat.dismissibleVersion && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() =>
+                      setDismissedCompat(dismissCompatVersion(cli.provider, compat.dismissibleVersion!))
+                    }
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </p>
+            )}
+            {compat.hiddenNote && <p className="field-hint">{compat.hiddenNote}</p>}
             {cli.warning && <p className="cli-update-error">{cli.warning}</p>}
             {blocker && <p className="cli-update-hint">{blocker}</p>}
             {errors[cli.provider] && <p className="cli-update-error">{errors[cli.provider]}</p>}

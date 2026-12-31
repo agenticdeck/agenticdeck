@@ -1,9 +1,10 @@
 import {
   formatDocumentSymbols,
   formatLocations,
+  isUriInsideWorkspace,
   MAX_LSP_SYMBOL_RESULTS,
 } from '../lsp/format.js';
-import { resolveWorkspacePath, type AgentTool } from './types.js';
+import { isSandboxActive, resolveWorkspacePath, type AgentTool } from './types.js';
 
 export const LSP_SYMBOLS_TOOL_NAME = 'lsp_symbols';
 export const LSP_DEFINITION_TOOL_NAME = 'lsp_definition';
@@ -120,8 +121,11 @@ export const lspDefinitionTool: AgentTool = {
     );
     if (result.status !== 'ok') return reply(result.message, true);
 
+    const locations = isSandboxActive(ctx.sandbox)
+      ? result.locations.filter((loc) => isUriInsideWorkspace(loc.uri, ctx.workspacePath))
+      : result.locations;
     const formatted = formatLocations(
-      result.locations,
+      locations,
       ctx.workspacePath,
       MAX_LSP_SYMBOL_RESULTS,
       'definitions'
@@ -184,8 +188,11 @@ export const lspReferencesTool: AgentTool = {
     );
     if (result.status !== 'ok') return reply(result.message, true);
 
+    const locations = isSandboxActive(ctx.sandbox)
+      ? result.locations.filter((loc) => isUriInsideWorkspace(loc.uri, ctx.workspacePath))
+      : result.locations;
     const formatted = formatLocations(
-      result.locations,
+      locations,
       ctx.workspacePath,
       MAX_LSP_SYMBOL_RESULTS,
       'references'

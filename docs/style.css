@@ -220,6 +220,15 @@ figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--text-2); }
 .plain li { padding: 13px 0; }
 .plain li + li { border-top: 1px solid var(--line); }
 
+/* Agent CLI vs AgenticDeck comparison table */
+.compare-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.compare { width: 100%; border-collapse: collapse; font-size: 0.95rem; text-align: left; }
+.compare th, .compare td { padding: 14px 20px; border-top: 1px solid var(--line); vertical-align: top; }
+.compare thead th { border-top: 0; font-weight: 600; color: var(--text); background: var(--raised); }
+.compare tbody th { font-weight: 600; color: var(--text); width: 24%; }
+.compare td { color: var(--text-2); width: 38%; }
+.compare td:last-child { color: var(--text); }
+
 /* Download */
 .get { display: grid; grid-template-columns: 1fr 1fr; gap: 36px 64px; margin: 28px 0 30px; }
 .get > div { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
@@ -259,6 +268,9 @@ pre { max-width: 100%; overflow-x: auto; background: var(--surface); border: 1px
   .deck .steps { grid-template-columns: 1fr; }
   .meter { padding: 18px 16px; }
   .meter div { grid-template-columns: 92px 52px 1fr 38px; gap: 8px; }
+  .compare th, .compare td { padding: 12px 14px; font-size: 0.9rem; }
+  .compare tbody th { width: auto; }
+  .compare td { width: auto; }
   .route { grid-template-columns: 1fr; }
   .stop { padding: 14px; }
   .lanes { padding-block: 14px; }

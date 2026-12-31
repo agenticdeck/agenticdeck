@@ -80,7 +80,9 @@ export function autonomyWarnings(
   if (workspace && workspace.trusted === false) {
     warnings.add('This workspace is untrusted: job chains and schedules are blocked until you trust it (Chat Settings → Security & Sandbox).');
   } else if (workspace && !workspace.allowAutonomousAutoAll && settings.some((s) => s.approvalMode === 'auto-all')) {
-    warnings.add('Autonomous Auto-All is off for this workspace: pick Auto-Edit or Ask, or allow it in Chat Settings → Security & Sandbox.');
+    warnings.add(
+      'Autonomous Auto-All is off for this workspace: pick Auto-Edit or Ask, or open Chat Settings (gear icon to the right of the chat name) → Security & Sandbox (not inside the Job Chain modal), check "Trust this workspace" first, then enable "Allow autonomous Auto-All".'
+    );
   }
   for (const s of settings) {
     const warning = autoAllEnforcementWarning(s, codexTransport);

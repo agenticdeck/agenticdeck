@@ -1,8 +1,7 @@
 import { truncateToolOutput } from '../context/context-manager.js';
 import { matchBaselineCommandDeny } from '../permissions/baseline-safety.js';
-import { sanitizeChildEnv } from '../process/env-hygiene.js';
 import { spawnIsolatedProcess } from '../process/process-isolation.js';
-import { wrapCommandForSandbox } from '../process/sandbox.js';
+import { cleanupSandboxCommand, wrapShellCommandForSandbox } from '../process/sandbox.js';
 import { filterShellOutput, saveRawShellOutput } from './shell-output-filter.js';
 import type { AgentTool } from './types.js';
 import { resolveWorkspacePath } from './types.js';
@@ -52,51 +51,29 @@ export const runCommandTool: AgentTool = {
     const { absPath: cwd } = resolveWorkspacePath(ctx.workspacePath, String(args.cwd ?? '.'));
     const timeoutMs = Math.min(300_000, Math.max(1000, Number(args.timeout_ms ?? 60_000) || 60_000));
 
-    const rawEnv: NodeJS.ProcessEnv = { ...process.env, PAGER: 'cat', CI: '1' };
-    const env =
-      ctx.envHygiene === false || (typeof ctx.envHygiene === 'object' && ctx.envHygiene.enabled === false)
-        ? rawEnv
-        : sanitizeChildEnv(
-            rawEnv,
-            typeof ctx.envHygiene === 'object'
-              ? { profile: 'shell', ...ctx.envHygiene }
-              : { profile: 'shell' }
-          );
-
-    let spawnCmd = command;
-    let spawnArgs: string[] = [];
-    let spawnCwd = cwd;
-    let spawnShell = true;
-    let spawnEnv = env;
-
-    if (ctx.sandbox && ctx.sandbox.mode !== 'off') {
-      const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-      const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-c', command];
-      try {
-        const wrapped = wrapCommandForSandbox(shellBin, shellArgs, cwd, ctx.sandbox, { env });
-        spawnCmd = wrapped.command;
-        spawnArgs = wrapped.args;
-        spawnCwd = wrapped.cwd;
-        spawnShell = false;
-        if (wrapped.envOverrides) {
-          spawnEnv = { ...env, ...wrapped.envOverrides };
-        }
-      } catch (err) {
-        return {
-          toolCallId,
-          name: this.name,
-          isError: true,
-          content: err instanceof Error ? err.message : String(err),
-        };
-      }
+    let prepared;
+    try {
+      prepared = wrapShellCommandForSandbox(command, cwd, ctx.sandbox, {
+        baseEnv: process.env,
+        extraEnv: { PAGER: 'cat', CI: '1' },
+        envHygiene: ctx.envHygiene === undefined ? true : ctx.envHygiene,
+      });
+    } catch (err) {
+      return {
+        toolCallId,
+        name: this.name,
+        isError: true,
+        content: err instanceof Error ? err.message : String(err),
+      };
     }
 
-    const isolated = await spawnIsolatedProcess(spawnCmd, spawnArgs, {
-      cwd: spawnCwd,
-      shell: spawnShell,
-      env: spawnEnv,
+    const isolated = await spawnIsolatedProcess(prepared.command, prepared.args, {
+      cwd: prepared.cwd,
+      shell: prepared.shell,
+      env: prepared.env,
       label: 'AgenticDeck shell command',
       scopePrefix: 'shell',
+      onTerminate: prepared.containerName ? () => cleanupSandboxCommand(prepared) : undefined,
     });
     const { child } = isolated;
 

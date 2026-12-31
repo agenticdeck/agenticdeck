@@ -1,6 +1,6 @@
 {
   "name": "@local-code/desktop",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "private": true,
   "author": "AgenticDeck",
   "description": "Native desktop GUI for AgenticDeck – local-first agentic coding studio (Windows portable .exe and Linux / Steam Deck AppImage)",

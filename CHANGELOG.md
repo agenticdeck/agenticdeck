@@ -2,6 +2,20 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.17.0
+
+No downloads were published for 0.15.0 to 0.16.1, so their changes (listed below under 0.16.1) arrive with this release too.
+
+### New
+- **Start screen:** an empty chat now starts from what you want to get done.
+- **Chain forecast before you start:** **Run as chain** previews planned work and finish times.
+- **Read-only tool folders:** each folder can let the OS sandbox read extra tool folders.
+- **Agent CLI compatibility check:** notices when an installed agent CLI may not work well with this version.
+
+### Safety
+- **The sandbox covers more:** verification commands, worktree setup, background processes, local hooks, CLI side questions and MCP servers run inside it when it is on. An MCP server can be given a host exception.
+- **Local-model file, search and git tools stay inside the workspace view** of the sandbox.
+
 ## 0.16.1
 
 Everything new since 0.14.1. No downloads were published for 0.15.0, 0.15.1 or 0.16.0, so their changes are here too.

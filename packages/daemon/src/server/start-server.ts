@@ -453,7 +453,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
       unsubscribeCliUpdates();
       push.dispose();
       sessions.processes.stopAll();
-      sessions.mcp.disconnectAll();
+      await sessions.mcp.disconnectAllAsync();
       sessions.cliAuth.disposeAll();
       await remote.stop();
       await sessions.native.close();

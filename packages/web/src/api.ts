@@ -268,51 +268,126 @@ export const api = {
     }>(`/api/providers/${provider}/logout`, { method: 'POST' }),
 
   // MCP Servers
-  listMcpServers: () => request<{ servers: McpServerStatus[] }>('/api/mcp/servers'),
-  saveMcpServer: (input: Partial<McpServerConfig> & { autoConnect?: boolean }) =>
+  listMcpServers: (ctx?: { workspaceId?: string | null; sessionId?: string | null }) => {
+    const qs = new URLSearchParams();
+    if (ctx?.workspaceId) qs.set('workspaceId', ctx.workspaceId);
+    if (ctx?.sessionId) qs.set('sessionId', ctx.sessionId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ servers: McpServerStatus[] }>(`/api/mcp/servers${suffix}`);
+  },
+  saveMcpServer: (
+    input: Partial<McpServerConfig> & {
+      autoConnect?: boolean;
+      workspaceId?: string | null;
+      sessionId?: string | null;
+    }
+  ) =>
     request<{ server: McpServerStatus; error?: string }>('/api/mcp/servers', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        ...input,
+        workspaceId: input.workspaceId ?? undefined,
+        sessionId: input.sessionId ?? undefined,
+      }),
     }),
+  updateMcpServer: (
+    id: string,
+    patch: Partial<McpServerConfig> & {
+      workspaceId?: string | null;
+      sessionId?: string | null;
+    }
+  ) =>
+    request<{ server: McpServerStatus; servers: McpServerStatus[] }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...patch,
+          workspaceId: patch.workspaceId ?? undefined,
+          sessionId: patch.sessionId ?? undefined,
+        }),
+      }
+    ),
   deleteMcpServer: (id: string) =>
     request<{ deleted: boolean }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  connectMcpServer: (id: string, options?: { acceptSchemaChange?: boolean }) =>
+  connectMcpServer: (
+    id: string,
+    options?: { acceptSchemaChange?: boolean; workspaceId?: string | null; sessionId?: string | null }
+  ) =>
     request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/connect`, {
       method: 'POST',
-      body: options ? JSON.stringify(options) : undefined,
+      body: options
+        ? JSON.stringify({
+            acceptSchemaChange: options.acceptSchemaChange,
+            workspaceId: options.workspaceId ?? undefined,
+            sessionId: options.sessionId ?? undefined,
+          })
+        : undefined,
     }),
-  acceptMcpServerSchema: (id: string) =>
+  acceptMcpServerSchema: (id: string, ctx?: { workspaceId?: string | null; sessionId?: string | null }) =>
     request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/accept-schema`, {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify({
+        workspaceId: ctx?.workspaceId ?? undefined,
+        sessionId: ctx?.sessionId ?? undefined,
+      }),
     }),
-  disconnectMcpServer: (id: string) =>
+  disconnectMcpServer: (id: string, ctx?: { workspaceId?: string | null; sessionId?: string | null }) =>
     request<{ server: McpServerStatus }>(`/api/mcp/servers/${encodeURIComponent(id)}/disconnect`, {
       method: 'POST',
+      body: ctx
+        ? JSON.stringify({
+            workspaceId: ctx.workspaceId ?? undefined,
+            sessionId: ctx.sessionId ?? undefined,
+          })
+        : undefined,
     }),
-  importClaudeMcp: (workspaceId?: string | null) =>
+  importClaudeMcp: (workspaceId?: string | null, sessionId?: string | null) =>
     request<{ imported: string[]; servers: McpServerStatus[] }>('/api/mcp/import-claude', {
       method: 'POST',
-      body: JSON.stringify({ workspaceId: workspaceId ?? undefined }),
+      body: JSON.stringify({
+        workspaceId: workspaceId ?? undefined,
+        sessionId: sessionId ?? undefined,
+      }),
     }),
-  setupGodotMcp: (godotPath?: string) =>
+  setupGodotMcp: (godotPath?: string, ctx?: { workspaceId?: string | null; sessionId?: string | null }) =>
     request<import('./types').BlenderMcpSetupResponse & { godotPath: string | null }>('/api/mcp/setup/godot', {
       method: 'POST',
-      body: JSON.stringify({ godotPath }),
+      body: JSON.stringify({
+        godotPath,
+        workspaceId: ctx?.workspaceId ?? undefined,
+        sessionId: ctx?.sessionId ?? undefined,
+      }),
     }),
-  setupPlaywrightMcp: () =>
+  setupPlaywrightMcp: (ctx?: { workspaceId?: string | null; sessionId?: string | null }) =>
     request<
       import('./types').BlenderMcpSetupResponse & {
         browser: { kind: 'msedge' | 'chrome' | 'chromium'; label: string; executablePath: string | null } | null;
       }
-    >('/api/mcp/setup/playwright', { method: 'POST', body: '{}' }),
-  setupBlenderMcp: () =>
+    >('/api/mcp/setup/playwright', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId: ctx?.workspaceId ?? undefined,
+        sessionId: ctx?.sessionId ?? undefined,
+      }),
+    }),
+  setupBlenderMcp: (ctx?: { workspaceId?: string | null; sessionId?: string | null }) =>
     request<import('./types').BlenderMcpSetupResponse>('/api/mcp/setup/blender', {
       method: 'POST',
+      body: JSON.stringify({
+        workspaceId: ctx?.workspaceId ?? undefined,
+        sessionId: ctx?.sessionId ?? undefined,
+      }),
     }),
-  setupContext7Mcp: (opts?: { apiKey?: string; probe?: boolean; registerClis?: boolean }) =>
+  setupContext7Mcp: (opts?: {
+    apiKey?: string;
+    probe?: boolean;
+    registerClis?: boolean;
+    workspaceId?: string | null;
+    sessionId?: string | null;
+  }) =>
     request<import('./types').Context7McpSetupResponse>('/api/mcp/setup/context7', {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
@@ -484,8 +559,13 @@ export const api = {
     request<{ models: import('./types').CliModelOption[]; error?: string }>(
       `/api/providers/${provider}/models${refresh ? '?refresh=1' : ''}`
     ),
-  deleteSession: (id: string) =>
-    request<{ deleted: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
+  deleteSession: (id: string, options?: { soft?: boolean }) =>
+    request<{ deleted: boolean; undoable?: boolean }>(
+      `/api/sessions/${id}${options?.soft ? '?soft=1' : ''}`,
+      { method: 'DELETE' }
+    ),
+  restoreSession: (id: string) =>
+    request<{ session: Session }>(`/api/sessions/${id}/restore`, { method: 'POST' }),
 
   getSessionMessages: (id: string) =>
     request<{
@@ -983,6 +1063,33 @@ export const api = {
     >;
   }) =>
     request<{ chain: import('./types').JobChain }>('/api/job-chains', { method: 'POST', body: JSON.stringify(body) }),
+  previewJobChain: (
+    body: {
+      sourceSessionId?: string;
+      workspaceId?: string;
+      title?: string;
+      autoResume?: boolean;
+      allowAgentFallback?: boolean;
+      fallbackAgents?: import('./types').ChainFallbackAgent[];
+      allowParallel?: boolean;
+      maxParallel?: number;
+      startAfter?: string[];
+      jobs: Array<
+        Partial<import('./types').ChainJobSettings> & {
+          id?: string;
+          title: string;
+          prompt?: string;
+          dependsOn?: string[];
+        }
+      >;
+    },
+    signal?: AbortSignal
+  ) =>
+    request<{ chainId: string; forecast: import('./types').Forecast }>('/api/job-chains/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
   updateJobChain: (
     id: string,
     patch: {

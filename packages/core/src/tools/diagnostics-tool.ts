@@ -1,6 +1,6 @@
 import { formatDiagnostics, type FileDiagnostics } from '../lsp/format.js';
 import { runCommandTool } from './shell-tool.js';
-import { resolveWorkspacePath, type AgentTool } from './types.js';
+import { isPathInsideWorkspace, resolveWorkspacePath, type AgentTool } from './types.js';
 
 const CHECK_TIMEOUT_MS = 300_000;
 
@@ -57,7 +57,7 @@ export const diagnosticsTool: AgentTool = {
     const filePath = String(args.path ?? '').trim();
     const targets = filePath
       ? [resolveWorkspacePath(ctx.workspacePath, filePath).absPath]
-      : lsp.openFiles(ctx.workspacePath);
+      : lsp.openFiles(ctx.workspacePath).filter((p) => isPathInsideWorkspace(ctx.workspacePath, p));
     if (targets.length === 0) {
       return reply('No files checked yet. Pass a path, or set a check command for this folder in the chat settings.');
     }

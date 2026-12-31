@@ -182,6 +182,8 @@ export interface WorkspaceSecuritySettings {
   sandboxAllowNetwork: boolean;
   /** Optional container image override when sandboxMode === 'container'. */
   sandboxContainerImage: string | null;
+  /** Extra host folders mounted read-only inside the OS sandbox (e.g. Node/pnpm/cargo in $HOME). */
+  sandboxExtraReadOnlyPaths: string[];
 }
 
 export interface Workspace {
@@ -210,6 +212,8 @@ export interface Workspace {
   sandboxAllowNetwork?: boolean;
   /** Optional container image override when sandboxMode === 'container'. */
   sandboxContainerImage?: string | null;
+  /** Extra host folders mounted read-only inside the OS sandbox (e.g. Node/pnpm/cargo in $HOME). */
+  sandboxExtraReadOnlyPaths?: string[];
   createdAt: number;
   lastOpenedAt: number;
 }
@@ -270,6 +274,11 @@ export interface McpServerConfig {
   enabled: boolean;
   /** Set when imported from a repository's `.mcp.json` / project config; blocked from auto-start while that workspace is untrusted. */
   repoWorkspaceId?: string;
+  /**
+   * User opt-in allowing a stdio MCP server started by AgenticDeck to run outside a folder's OS sandbox
+   * (e.g. Godot, Blender, Playwright). Always false by default; ignored for HTTP servers; reset when command or args change.
+   */
+  runsOutsideSandbox?: boolean;
 }
 
 export interface McpToolInfo {
@@ -293,6 +302,8 @@ export interface McpServerStatus {
   acceptedSchemaHash?: string;
   /** True when the server reconnected with tool definitions differing from `acceptedSchemaHash`. */
   schemaChanged?: boolean;
+  /** Effective sandbox mode for this server in the requested folder context ('off' for HTTP, host exception, or unsandboxed folders). */
+  sandboxMode?: SandboxMode;
 }
 
 export type CliAuthProvider = 'claude-code' | 'antigravity' | 'codex';
@@ -345,6 +356,8 @@ export interface ManagedProcessInfo {
   detectedUrl: string | null;
   exitCode: number | null;
   startedAt: number;
+  /** Short note when the sandbox prevents host access (network off or unpublished container ports). */
+  sandboxNote?: string | null;
 }
 
 export interface WorktreeInfo {
@@ -1016,6 +1029,25 @@ export interface CliUpdateRun {
   toVersion?: string;
 }
 
+export type CliCompatVersionState = 'tested' | 'older' | 'newer' | 'unknown';
+
+export interface CliCompatStatus {
+  /** Last version AgenticDeck was manually tested against, or null ("not set yet"). */
+  testedVersion: string | null;
+  /** Installed version compared against `testedVersion`. */
+  versionState: CliCompatVersionState;
+  /** Flags/subcommands checked and missing from `--help` (excluding known hidden flags). */
+  missingFlags: string[];
+  /** Flags known to work even though the CLI hides them from `--help`. */
+  hiddenFlags: string[];
+  /** True while the background `--help` check is running for this version. */
+  checking: boolean;
+  /** True when the help check failed or timed out (stays quiet; never treated as missing flags). */
+  checkFailed?: boolean;
+  /** Timestamp (ms) when the help check last completed for this version. */
+  checkedAt?: number;
+}
+
 export interface CliUpdateStatus {
   provider: UpdatableCli;
   label: string;
@@ -1037,6 +1069,8 @@ export interface CliUpdateStatus {
   /** Why it can't be updated right now (a turn is running). */
   blocked?: string;
   run?: CliUpdateRun;
+  /** Compatibility against the last tested CLI version and `--help` flag check. */
+  compat?: CliCompatStatus;
 }
 
 export interface CliUpdatesState {

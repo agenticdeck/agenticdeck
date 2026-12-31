@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api';
 import type { SandboxAvailability, SandboxMode, Workspace, WorkspaceSecuritySettings } from '../types';
-import { sandboxOptionLabel } from '../utils/workspace-trust';
+import { addExtraReadOnlyPath, removeExtraReadOnlyPath, sandboxOptionLabel } from '../utils/workspace-trust';
 
 /**
  * Chat Settings → Security & Sandbox: Workspace Trust, baseline safety rules, the autonomous
@@ -18,6 +18,7 @@ export const SecuritySandboxPanel: React.FC<{
   const [availability, setAvailability] = useState<SandboxAvailability | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [newRoPath, setNewRoPath] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -34,18 +35,29 @@ export const SecuritySandboxPanel: React.FC<{
     };
   }, [workspaceId]);
 
-  const save = async (patch: Partial<WorkspaceSecuritySettings>) => {
+  const save = async (patch: Partial<WorkspaceSecuritySettings>): Promise<boolean> => {
     setSaving(true);
     setError('');
     try {
       const r = await api.updateWorkspaceSecurity(workspaceId, patch);
       setSecurity(r.security);
       onWorkspaceChanged?.(r.workspace);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleAddRoPath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!security) return;
+    const next = addExtraReadOnlyPath(security.sandboxExtraReadOnlyPaths ?? [], newRoPath);
+    if (!next) return;
+    const ok = await save({ sandboxExtraReadOnlyPaths: next });
+    if (ok) setNewRoPath('');
   };
 
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 };
@@ -138,16 +150,84 @@ export const SecuritySandboxPanel: React.FC<{
               />
             )}
             {security.sandboxMode !== 'off' && (
-              <label style={row}>
-                <input
-                  id="security-sandbox-network"
-                  type="checkbox"
-                  checked={security.sandboxAllowNetwork}
-                  disabled={saving}
-                  onChange={(e) => void save({ sandboxAllowNetwork: e.target.checked })}
-                />
-                Allow network access inside the sandbox
-              </label>
+              <>
+                <label style={row}>
+                  <input
+                    id="security-sandbox-network"
+                    type="checkbox"
+                    checked={security.sandboxAllowNetwork}
+                    disabled={saving}
+                    onChange={(e) => void save({ sandboxAllowNetwork: e.target.checked })}
+                  />
+                  Allow network access inside the sandbox
+                </label>
+
+                <div className="field-group" style={{ marginTop: 8 }}>
+                  <label htmlFor="security-sandbox-ro-folder">Read-only tool folders</label>
+                  <p className="field-help">
+                    {security.sandboxMode === 'container'
+                      ? "Tools in the home folder are otherwise hidden; listed folders are mounted read-only. Container images keep their own PATH, so call mounted tools by full path or add them to the image's PATH."
+                      : 'Bubblewrap hides the home folder, so tools installed there (like Node, pnpm or cargo) are otherwise hidden; listed folders are mounted read-only and added to PATH if needed.'}
+                  </p>
+                  {(security.sandboxExtraReadOnlyPaths ?? []).length > 0 && (
+                    <ul
+                      aria-label="Read-only tool folders"
+                      style={{ listStyle: 'none', margin: '4px 0', padding: 0, display: 'flex', flexDirection: 'column', gap: 4 }}
+                    >
+                      {(security.sandboxExtraReadOnlyPaths ?? []).map((folder) => (
+                        <li
+                          key={folder}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '4px 8px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <code style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {folder}
+                          </code>
+                          <button
+                            type="button"
+                            className="btn-icon"
+                            aria-label={`Remove ${folder}`}
+                            title={`Remove ${folder}`}
+                            disabled={saving}
+                            onClick={() => {
+                              const next = removeExtraReadOnlyPath(security.sandboxExtraReadOnlyPaths ?? [], folder);
+                              void save({ sandboxExtraReadOnlyPaths: next });
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <form onSubmit={(e) => void handleAddRoPath(e)} style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      id="security-sandbox-ro-folder"
+                      className="input-control"
+                      style={{ flex: 1 }}
+                      placeholder="/path/to/tool-folder"
+                      value={newRoPath}
+                      disabled={saving}
+                      onChange={(e) => setNewRoPath(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn-secondary"
+                      disabled={saving || !newRoPath.trim()}
+                    >
+                      Add
+                    </button>
+                  </form>
+                </div>
+              </>
             )}
             <p className="field-help">
               Turns refuse to start (fail closed) while the chosen sandbox isn&apos;t available on this computer.

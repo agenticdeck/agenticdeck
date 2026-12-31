@@ -11,17 +11,26 @@ import {
   Plug,
   Plus,
   Power,
+  ShieldAlert,
   Trash2,
   X,
   Gamepad2,
 } from 'lucide-react';
 import { api } from '../api';
-import { promptDialog } from '../utils/app-dialog';
-import type { BlenderMcpSetupStep, McpServerStatus, Session } from '../types';
+import { confirmDialog, promptDialog } from '../utils/app-dialog';
+import {
+  cliSandboxMcpNote,
+  getHostMcpPreset,
+  hostPresetForServer,
+  mcpConnectScopeNote,
+  type HostMcpPresetId,
+} from '../utils/mcp-sandbox';
+import type { BlenderMcpSetupStep, McpServerStatus, Session, Workspace } from '../types';
 
 interface McpModalProps {
   servers: McpServerStatus[];
   activeWorkspaceId: string | null;
+  activeWorkspace: Workspace | null;
   activeSession: Session | null;
   onServersChanged: (servers: McpServerStatus[]) => void;
   onToggleSessionServer: (serverId: string, enabled: boolean) => Promise<void>;
@@ -31,6 +40,7 @@ interface McpModalProps {
 export const McpModal: React.FC<McpModalProps> = ({
   servers,
   activeWorkspaceId,
+  activeWorkspace,
   activeSession,
   onServersChanged,
   onToggleSessionServer,
@@ -56,9 +66,15 @@ export const McpModal: React.FC<McpModalProps> = ({
   const [command, setCommand] = useState('');
   const [argsText, setArgsText] = useState('');
   const [url, setUrl] = useState('');
+  const [runsOutsideSandbox, setRunsOutsideSandbox] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const enabledSet = new Set(activeSession?.enabledMcpServers ?? []);
+  const mcpCtx = {
+    workspaceId: activeWorkspaceId ?? undefined,
+    sessionId: activeSession?.id ?? undefined,
+  };
+  const cliSandboxNote = cliSandboxMcpNote(activeSession?.backend);
 
   // Claude Code loads its own MCP config: show `claude mcp list` (with health checks) for this chat's folder
   const [cliMcp, setCliMcp] = useState<{ loading: boolean; output: string | null; error: string | null }>({
@@ -96,16 +112,69 @@ export const McpModal: React.FC<McpModalProps> = ({
   }, [cliSessionId]);
 
   const refreshList = async () => {
-    const res = await api.listMcpServers();
+    const res = await api.listMcpServers(mcpCtx);
     onServersChanged(res.servers);
     return res.servers;
+  };
+
+  /**
+   * Asks the user before turning on `runsOutsideSandbox` for Godot / Blender / Playwright presets.
+   * Never enables the exception silently, including for servers already configured.
+   */
+  const askHostPresetException = async (
+    presetId: HostMcpPresetId,
+    server: McpServerStatus | undefined
+  ): Promise<{ optedIn: boolean; connected: boolean; toolsCount: number; connectError?: string }> => {
+    if (!server || server.config.transport !== 'stdio' || server.config.runsOutsideSandbox) {
+      return {
+        optedIn: false,
+        connected: Boolean(server?.connected),
+        toolsCount: server?.tools.length ?? 0,
+      };
+    }
+    const preset = getHostMcpPreset(presetId);
+    const ok = await confirmDialog(preset.confirmMessage(server.config.name), {
+      confirmLabel: 'Allow outside sandbox',
+    });
+    if (!ok) {
+      return {
+        optedIn: false,
+        connected: Boolean(server.connected),
+        toolsCount: server.tools.length,
+      };
+    }
+    const updated = await api.updateMcpServer(server.config.id, {
+      runsOutsideSandbox: true,
+      ...mcpCtx,
+    });
+    onServersChanged(updated.servers);
+    try {
+      const connRes = await api.connectMcpServer(server.config.id, {
+        acceptSchemaChange: true,
+        ...mcpCtx,
+      });
+      await refreshList();
+      return {
+        optedIn: true,
+        connected: connRes.server.connected,
+        toolsCount: connRes.server.tools.length,
+      };
+    } catch (err) {
+      await refreshList().catch(() => undefined);
+      return {
+        optedIn: true,
+        connected: false,
+        toolsCount: 0,
+        connectError: err instanceof Error ? err.message : String(err),
+      };
+    }
   };
 
   const handleImportClaude = async () => {
     setImporting(true);
     setNotice(null);
     try {
-      const res = await api.importClaudeMcp(activeWorkspaceId);
+      const res = await api.importClaudeMcp(activeWorkspaceId, activeSession?.id);
       onServersChanged(res.servers);
       if (res.imported.length === 0) {
         setNotice({
@@ -131,7 +200,7 @@ export const McpModal: React.FC<McpModalProps> = ({
     setBlenderSteps(null);
     setStepsTitle('Godot MCP Setup Steps');
     try {
-      const res = await api.setupGodotMcp(godotPath);
+      const res = await api.setupGodotMcp(godotPath, mcpCtx);
       setBlenderSteps(res.steps);
       onServersChanged(res.servers);
       if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
@@ -144,13 +213,18 @@ export const McpModal: React.FC<McpModalProps> = ({
           return handleQuickAddGodot(entered.trim());
         }
         setNotice({ kind: 'error', text: 'Godot MCP needs the Godot executable. Install Godot 4 and run setup again.' });
-      } else if (!res.connectError && res.server?.connected) {
-        setNotice({
-          kind: 'success',
-          text: `Godot MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
-        });
       } else {
-        setNotice({ kind: 'error', text: 'Godot MCP setup finished with warnings: check the steps below.' });
+        const hostChoice = await askHostPresetException('godot', res.server);
+        if (hostChoice.connected) {
+          setNotice({
+            kind: 'success',
+            text: `Godot MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${hostChoice.toolsCount} tools ready)!`,
+          });
+        } else if (hostChoice.connectError) {
+          setNotice({ kind: 'error', text: `Godot MCP allowed outside sandbox, but connect failed: ${hostChoice.connectError}` });
+        } else {
+          setNotice({ kind: 'error', text: 'Godot MCP setup finished with warnings: check the steps below.' });
+        }
       }
     } catch (err) {
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
@@ -165,17 +239,20 @@ export const McpModal: React.FC<McpModalProps> = ({
     setBlenderSteps(null);
     setStepsTitle('Playwright MCP Setup Steps');
     try {
-      const res = await api.setupPlaywrightMcp();
+      const res = await api.setupPlaywrightMcp(mcpCtx);
       setBlenderSteps(res.steps);
       onServersChanged(res.servers);
       if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
         await onToggleSessionServer(res.server.config.id, true);
       }
-      if (!res.connectError && res.server?.connected) {
+      const hostChoice = await askHostPresetException('playwright', res.server);
+      if (hostChoice.connected) {
         setNotice({
           kind: 'success',
-          text: `Playwright MCP installed with ${res.browser?.label ?? "Playwright's Chromium"}, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
+          text: `Playwright MCP installed with ${res.browser?.label ?? "Playwright's Chromium"}, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${hostChoice.toolsCount} tools ready)!`,
         });
+      } else if (hostChoice.connectError) {
+        setNotice({ kind: 'error', text: `Playwright MCP allowed outside sandbox, but connect failed: ${hostChoice.connectError}` });
       } else {
         setNotice({ kind: 'error', text: 'Playwright MCP setup finished with warnings: check the steps below.' });
       }
@@ -193,7 +270,10 @@ export const McpModal: React.FC<McpModalProps> = ({
     setStepsTitle('Context7 Docs MCP Setup Steps');
     try {
       const apiKey = context7ApiKey.trim();
-      const res = await api.setupContext7Mcp(apiKey ? { apiKey } : undefined);
+      const res = await api.setupContext7Mcp({
+        ...(apiKey ? { apiKey } : {}),
+        ...mcpCtx,
+      });
       setBlenderSteps(res.steps);
       onServersChanged(res.servers);
       if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
@@ -228,16 +308,17 @@ export const McpModal: React.FC<McpModalProps> = ({
     setNotice(null);
     setBlenderSteps(null);
     try {
-      const res = await api.setupBlenderMcp();
+      const res = await api.setupBlenderMcp(mcpCtx);
       setBlenderSteps(res.steps);
       onServersChanged(res.servers);
       if (activeSession && res.server?.config.id && !enabledSet.has(res.server.config.id)) {
         await onToggleSessionServer(res.server.config.id, true);
       }
-      if (!res.connectError && res.server?.connected) {
+      const hostChoice = await askHostPresetException('blender', res.server);
+      if (hostChoice.connected) {
         setNotice({
           kind: 'success',
-          text: `Blender MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${res.server.tools.length} tools ready)!`,
+          text: `Blender MCP installed, configured across AgenticDeck / Claude / Antigravity / Codex, and connected (${hostChoice.toolsCount} tools ready)!`,
         });
       } else if (res.ok) {
         setNotice({
@@ -273,7 +354,9 @@ export const McpModal: React.FC<McpModalProps> = ({
         command: transport === 'stdio' ? command.trim() : undefined,
         args: transport === 'stdio' ? parsedArgs : undefined,
         url: transport === 'http' ? url.trim() : undefined,
+        runsOutsideSandbox: transport === 'stdio' ? runsOutsideSandbox : false,
         autoConnect: true,
+        ...mcpCtx,
       });
       await refreshList();
       if (activeSession && res.server.config.id) {
@@ -283,6 +366,7 @@ export const McpModal: React.FC<McpModalProps> = ({
       setCommand('');
       setArgsText('');
       setUrl('');
+      setRunsOutsideSandbox(false);
       setShowAddForm(false);
       if (res.error) {
         setNotice({ kind: 'error', text: `Saved ${res.server.config.name}, but connect failed: ${res.error}` });
@@ -305,9 +389,9 @@ export const McpModal: React.FC<McpModalProps> = ({
     setNotice(null);
     try {
       if (server.connected) {
-        await api.disconnectMcpServer(id);
+        await api.disconnectMcpServer(id, mcpCtx);
       } else {
-        const res = await api.connectMcpServer(id);
+        const res = await api.connectMcpServer(id, mcpCtx);
         setNotice(
           res.server.schemaChanged
             ? {
@@ -329,12 +413,66 @@ export const McpModal: React.FC<McpModalProps> = ({
     }
   };
 
+  const handleToggleRunsOutsideSandbox = async (server: McpServerStatus, nextValue: boolean) => {
+    const id = server.config.id;
+    setBusyId(id);
+    setNotice(null);
+    try {
+      const res = await api.updateMcpServer(id, {
+        runsOutsideSandbox: nextValue,
+        ...mcpCtx,
+      });
+      onServersChanged(res.servers);
+      setNotice({
+        kind: 'success',
+        text: nextValue
+          ? `"${server.config.name}" is now allowed to run outside the sandbox (any open connection was closed).`
+          : `"${server.config.name}" will now run inside sandboxed folders (any open connection was closed).`,
+      });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAllowPresetOutsideSandbox = async (server: McpServerStatus, presetId: HostMcpPresetId) => {
+    const id = server.config.id;
+    setBusyId(id);
+    setNotice(null);
+    try {
+      const result = await askHostPresetException(presetId, server);
+      if (result.optedIn) {
+        setNotice(
+          result.connected
+            ? {
+                kind: 'success',
+                text: `"${server.config.name}" now runs outside the sandbox and connected (${result.toolsCount} tools ready).`,
+              }
+            : result.connectError
+              ? {
+                  kind: 'error',
+                  text: `"${server.config.name}" now runs outside the sandbox, but connect failed: ${result.connectError}`,
+                }
+              : {
+                  kind: 'success',
+                  text: `"${server.config.name}" is now allowed to run outside the sandbox.`,
+                }
+        );
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleAcceptSchema = async (server: McpServerStatus) => {
     const id = server.config.id;
     setBusyId(id);
     setNotice(null);
     try {
-      await api.acceptMcpServerSchema(id);
+      await api.acceptMcpServerSchema(id, mcpCtx);
       await refreshList();
       setNotice({
         kind: 'success',
@@ -357,7 +495,7 @@ export const McpModal: React.FC<McpModalProps> = ({
       await onToggleSessionServer(id, nextEnabled);
       if (nextEnabled && !server.connected) {
         try {
-          await api.connectMcpServer(id);
+          await api.connectMcpServer(id, mcpCtx);
         } catch (err) {
           setNotice({
             kind: 'error',
@@ -423,13 +561,23 @@ export const McpModal: React.FC<McpModalProps> = ({
             inline. Toggle servers per chat to keep 32B prompts lean.
           </p>
 
+          <div className="panel-block panel-block-compact mcp-sandbox-info">
+            <span className="field-help">{mcpConnectScopeNote(activeWorkspace)}</span>
+            <span className="field-help">
+              HTTP servers are never wrapped in a sandbox. MCP servers started by an agent CLI (Claude Code,
+              Antigravity, Codex) run inside that CLI&apos;s own sandbox, so the{' '}
+              <strong>Runs outside the sandbox</strong> switch below only applies to stdio servers started by
+              AgenticDeck and can&apos;t free CLI-started servers.
+            </span>
+          </div>
+
           {activeSession?.backend === 'claude-code' && (
             <div className="panel-block panel-block-compact">
               <span className="field-help">
                 This chat uses <strong>Claude Code CLI</strong>, which loads its own MCP servers (from{' '}
                 <code>~/.claude.json</code>, <code>.mcp.json</code> and your claude.ai connectors). AgenticDeck runs
                 it in print mode, where Claude Code's interactive <code>/mcp</code> menu can't open, so use a
-                terminal to turn its servers on or off.
+                terminal to turn its servers on or off. {cliSandboxNote}
               </span>
               <div className="row-wrap-8 mt-2">
                 <button
@@ -468,6 +616,12 @@ export const McpModal: React.FC<McpModalProps> = ({
                   <pre className="cli-mcp-output">{cliMcp.output}</pre>
                 ) : null}
               </div>
+            </div>
+          )}
+
+          {(activeSession?.backend === 'antigravity' || activeSession?.backend === 'codex') && cliSandboxNote && (
+            <div className="panel-block panel-block-compact">
+              <span className="field-help">{cliSandboxNote}</span>
             </div>
           )}
 
@@ -678,7 +832,10 @@ export const McpModal: React.FC<McpModalProps> = ({
                   <button
                     type="button"
                     className={transport === 'http' ? 'active' : ''}
-                    onClick={() => setTransport('http')}
+                    onClick={() => {
+                      setTransport('http');
+                      setRunsOutsideSandbox(false);
+                    }}
                   >
                     HTTP
                   </button>
@@ -698,29 +855,46 @@ export const McpModal: React.FC<McpModalProps> = ({
               </div>
 
               {transport === 'stdio' ? (
-                <div className="mcp-form-row">
-                  <div className="field-group flex-1">
-                    <label htmlFor="mcp-cmd">Command</label>
-                    <input
-                      id="mcp-cmd"
-                      className="input-control"
-                      placeholder="uvx"
-                      value={command}
-                      onChange={(e) => setCommand(e.target.value)}
-                      required
-                    />
+                <>
+                  <div className="mcp-form-row">
+                    <div className="field-group flex-1">
+                      <label htmlFor="mcp-cmd">Command</label>
+                      <input
+                        id="mcp-cmd"
+                        className="input-control"
+                        placeholder="uvx"
+                        value={command}
+                        onChange={(e) => setCommand(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="field-group flex-2">
+                      <label htmlFor="mcp-args">Arguments (space-separated)</label>
+                      <input
+                        id="mcp-args"
+                        className="input-control"
+                        placeholder="blender-mcp"
+                        value={argsText}
+                        onChange={(e) => setArgsText(e.target.value)}
+                      />
+                    </div>
                   </div>
-                  <div className="field-group flex-2">
-                    <label htmlFor="mcp-args">Arguments (space-separated)</label>
-                    <input
-                      id="mcp-args"
-                      className="input-control"
-                      placeholder="blender-mcp"
-                      value={argsText}
-                      onChange={(e) => setArgsText(e.target.value)}
-                    />
+                  <div className="field-group">
+                    <label className="mcp-sandbox-switch-label" htmlFor="mcp-runs-outside-sandbox">
+                      <input
+                        id="mcp-runs-outside-sandbox"
+                        type="checkbox"
+                        checked={runsOutsideSandbox}
+                        onChange={(e) => setRunsOutsideSandbox(e.target.checked)}
+                      />
+                      Runs outside the sandbox
+                    </label>
+                    <span className="field-help">
+                      Off by default. Turn on only if this server needs direct host access (such as Godot,
+                      Blender, or a desktop browser). Changing the command or arguments turns it off again.
+                    </span>
                   </div>
-                </div>
+                </>
               ) : (
                 <div className="field-group">
                   <label htmlFor="mcp-url">Server URL</label>
@@ -732,6 +906,9 @@ export const McpModal: React.FC<McpModalProps> = ({
                     onChange={(e) => setUrl(e.target.value)}
                     required
                   />
+                  <span className="field-help">
+                    HTTP servers connect over the network and are not wrapped in a folder sandbox.
+                  </span>
                 </div>
               )}
 
@@ -767,6 +944,8 @@ export const McpModal: React.FC<McpModalProps> = ({
                 const isBusy = busyId === srv.config.id;
                 const isEnabledInChat = enabledSet.has(srv.config.id);
                 const toolsExpanded = expandedToolsId === srv.config.id;
+                const hostPreset = hostPresetForServer(srv.config);
+                const runsOutside = srv.config.transport === 'stdio' && Boolean(srv.config.runsOutsideSandbox);
                 const endpointLabel =
                   srv.config.transport === 'stdio'
                     ? `${srv.config.command ?? ''} ${(srv.config.args ?? []).join(' ')}`.trim()
@@ -784,6 +963,26 @@ export const McpModal: React.FC<McpModalProps> = ({
                           />
                           <span className="mcp-server-name">{srv.config.name}</span>
                           <span className="badge">{srv.config.transport}</span>
+                          {runsOutside && (
+                            <span
+                              className="badge amber mcp-outside-badge"
+                              title="Runs on the host outside any folder's OS sandbox (applies only to AgenticDeck-started servers, not agent CLIs)"
+                            >
+                              <ShieldAlert size={11} />
+                              Outside sandbox
+                            </span>
+                          )}
+                          {!runsOutside &&
+                            srv.config.transport === 'stdio' &&
+                            srv.sandboxMode &&
+                            srv.sandboxMode !== 'off' && (
+                              <span
+                                className="badge"
+                                title="Runs inside this folder's OS sandbox"
+                              >
+                                Sandboxed ({srv.sandboxMode})
+                              </span>
+                            )}
                           {srv.connected && (
                             <span className="badge emerald">{srv.tools.length} tools</span>
                           )}
@@ -854,6 +1053,39 @@ export const McpModal: React.FC<McpModalProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {srv.config.transport === 'stdio' && (
+                      <div className="mcp-sandbox-switch-row">
+                        <label className="mcp-sandbox-switch-label">
+                          <input
+                            type="checkbox"
+                            checked={runsOutside}
+                            disabled={isBusy}
+                            onChange={(e) =>
+                              void handleToggleRunsOutsideSandbox(srv, e.target.checked)
+                            }
+                          />
+                          Runs outside the sandbox
+                        </label>
+                        <span className="field-help">
+                          Applies to AgenticDeck-started servers only (can&apos;t free CLI-started
+                          servers). Changing command or args turns it off.
+                        </span>
+                      </div>
+                    )}
+                    {hostPreset && !runsOutside && (
+                      <div className="mcp-preset-host-hint">
+                        <span className="field-help">{hostPreset.reason}</span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={isBusy}
+                          onClick={() => void handleAllowPresetOutsideSandbox(srv, hostPreset.id)}
+                        >
+                          Allow outside sandbox
+                        </button>
+                      </div>
+                    )}
 
                     {srv.tools.length > 0 && (
                       <div className="mcp-tools-section">

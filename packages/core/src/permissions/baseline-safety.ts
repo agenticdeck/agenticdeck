@@ -120,6 +120,35 @@ function isGitHooksPath(candidate: string, workspacePath: string, platform: Node
   return false;
 }
 
+function getHostSecretDirs(homeDir: string): Array<{ id: string; pattern: string; dir: string }> {
+  return [
+    { id: 'baseline:path:ssh', pattern: '~/.ssh/**', dir: path.join(homeDir, '.ssh') },
+    { id: 'baseline:path:aws', pattern: '~/.aws/**', dir: path.join(homeDir, '.aws') },
+    { id: 'baseline:path:gnupg', pattern: '~/.gnupg/**', dir: path.join(homeDir, '.gnupg') },
+    { id: 'baseline:path:gh-config', pattern: '~/.config/gh/**', dir: path.join(homeDir, '.config', 'gh') },
+  ];
+}
+
+function getAppDataRoots(homeDir: string, localCodeHome: string, platform: NodeJS.Platform): string[] {
+  const defaultDotLocalCode = path.join(homeDir, '.local_code');
+  const roots = [localCodeHome];
+  if (normalizeCompare(defaultDotLocalCode, platform) !== normalizeCompare(localCodeHome, platform)) {
+    roots.push(defaultDotLocalCode);
+  }
+  return roots;
+}
+
+function isFilesystemRoot(p: string, platform: NodeJS.Platform): boolean {
+  const normalized = normalizeCompare(p, platform);
+  if (normalized === '/') return true;
+  if (platform === 'win32' && /^[a-z]:$/.test(normalized)) return true;
+  return false;
+}
+
+function isAbsoluteForPlatform(p: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? path.win32.isAbsolute(p) : path.isAbsolute(p);
+}
+
 /**
  * Checks whether `inputPath` targets a built-in sensitive host path or repo hook directory.
  * Returns the matching deny PermissionRule, or null if allowed by baseline safety.
@@ -136,7 +165,6 @@ export function matchBaselinePathDeny(
   const platform = options.platform ?? process.platform;
   const homeDir = path.resolve(options.homeDir ?? os.homedir());
   const localCodeHome = path.resolve(options.localCodeHome ?? getLocalCodeHome());
-  const defaultDotLocalCode = path.join(homeDir, '.local_code');
   const resolvedWorkspace = path.resolve(workspacePath);
   const realWorkspace = realPathOfExisting(resolvedWorkspace);
 
@@ -156,12 +184,7 @@ export function matchBaselinePathDeny(
   }
 
   // 2. Sensitive host credential directories (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh)
-  const hostSecretDirs: Array<{ id: string; pattern: string; dir: string }> = [
-    { id: 'baseline:path:ssh', pattern: '~/.ssh/**', dir: path.join(homeDir, '.ssh') },
-    { id: 'baseline:path:aws', pattern: '~/.aws/**', dir: path.join(homeDir, '.aws') },
-    { id: 'baseline:path:gnupg', pattern: '~/.gnupg/**', dir: path.join(homeDir, '.gnupg') },
-    { id: 'baseline:path:gh-config', pattern: '~/.config/gh/**', dir: path.join(homeDir, '.config', 'gh') },
-  ];
+  const hostSecretDirs = getHostSecretDirs(homeDir);
 
   for (const secret of hostSecretDirs) {
     const realSecret = realPathOfExisting(secret.dir);
@@ -175,10 +198,7 @@ export function matchBaselinePathDeny(
   // 3. LOCAL_CODE_HOME/** (and ~/.local_code/**) outside the active workspace.
   // Worktree chats live under <LOCAL_CODE_HOME>/worktrees/<ws>/<sess>, so paths strictly inside
   // the active workspace are allowed while everything else in LOCAL_CODE_HOME is denied.
-  const appDataRoots = [localCodeHome];
-  if (normalizeCompare(defaultDotLocalCode, platform) !== normalizeCompare(localCodeHome, platform)) {
-    appDataRoots.push(defaultDotLocalCode);
-  }
+  const appDataRoots = getAppDataRoots(homeDir, localCodeHome, platform);
   for (const candidate of candidates) {
     const insideWorkspace =
       isSameOrInside(candidate, resolvedWorkspace, platform) ||
@@ -193,6 +213,148 @@ export function matchBaselinePathDeny(
   }
 
   return null;
+}
+
+/**
+ * Validates a single read-only tool folder path for the OS sandbox.
+ * Refuses relative paths, missing/non-directory paths, filesystem root, the home folder itself,
+ * the app's data folder, and baseline-safety sensitive paths — including through symlinks and
+ * when the chosen folder contains one of those protected locations.
+ */
+export function validateSandboxExtraReadOnlyPath(
+  rawPath: string,
+  options: Omit<BaselineSafetyOptions, 'enabled'> = {}
+): { ok: true; path: string } | { ok: false; error: string } {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Folder path cannot be empty.' };
+  }
+
+  const platform = options.platform ?? process.platform;
+  if (!isAbsoluteForPlatform(trimmed, platform)) {
+    return { ok: false, error: `Read-only tool folder "${trimmed}" must be an absolute path.` };
+  }
+
+  const resolved = path.resolve(trimmed);
+  let realPath: string;
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isDirectory()) {
+      return { ok: false, error: `Read-only tool folder "${trimmed}" is not a directory.` };
+    }
+    realPath = fs.realpathSync(resolved);
+  } catch {
+    return { ok: false, error: `Read-only tool folder "${trimmed}" does not exist or cannot be accessed.` };
+  }
+
+  const homeDir = path.resolve(options.homeDir ?? os.homedir());
+  const realHomeDir = realPathOfExisting(homeDir);
+  const localCodeHome = path.resolve(options.localCodeHome ?? getLocalCodeHome());
+  const candidates = resolved === realPath ? [resolved] : [resolved, realPath];
+
+  // 1. Filesystem root
+  for (const candidate of candidates) {
+    if (isFilesystemRoot(candidate, platform)) {
+      return { ok: false, error: `Read-only tool folder "${trimmed}" cannot be the filesystem root.` };
+    }
+  }
+
+  // 2. Home folder itself
+  const normHome = normalizeCompare(homeDir, platform);
+  const normRealHome = normalizeCompare(realHomeDir, platform);
+  for (const candidate of candidates) {
+    const norm = normalizeCompare(candidate, platform);
+    if (norm === normHome || norm === normRealHome) {
+      return {
+        ok: false,
+        error: `Read-only tool folder "${trimmed}" cannot be the home folder itself. Pick a specific tool subfolder instead.`,
+      };
+    }
+  }
+
+  // 3. App data folder (exact, inside, or contains)
+  for (const dataRoot of getAppDataRoots(homeDir, localCodeHome, platform)) {
+    const realDataRoot = realPathOfExisting(dataRoot);
+    const dataTargets = dataRoot === realDataRoot ? [dataRoot] : [dataRoot, realDataRoot];
+    for (const candidate of candidates) {
+      for (const target of dataTargets) {
+        if (isSameOrInside(candidate, target, platform)) {
+          return {
+            ok: false,
+            error: `Read-only tool folder "${trimmed}" cannot be inside the AgenticDeck data folder.`,
+          };
+        }
+        if (isSameOrInside(target, candidate, platform)) {
+          return {
+            ok: false,
+            error: `Read-only tool folder "${trimmed}" cannot contain the AgenticDeck data folder.`,
+          };
+        }
+      }
+    }
+  }
+
+  // 4. Sensitive host directories from baseline safety (exact, inside, or contains)
+  for (const secret of getHostSecretDirs(homeDir)) {
+    const realSecret = realPathOfExisting(secret.dir);
+    const secretTargets = secret.dir === realSecret ? [secret.dir] : [secret.dir, realSecret];
+    for (const candidate of candidates) {
+      for (const target of secretTargets) {
+        if (isSameOrInside(candidate, target, platform)) {
+          return {
+            ok: false,
+            error: `Read-only tool folder "${trimmed}" is protected by baseline safety (${secret.pattern}).`,
+          };
+        }
+        if (isSameOrInside(target, candidate, platform)) {
+          return {
+            ok: false,
+            error: `Read-only tool folder "${trimmed}" cannot contain the sensitive folder ${secret.pattern}.`,
+          };
+        }
+      }
+    }
+  }
+
+  // 5. Repository git hooks directory
+  for (const candidate of candidates) {
+    const normalized = candidate.replace(/\\/g, '/');
+    if (/(?:^|\/)\.git\/hooks(?:\/|$)/i.test(normalized)) {
+      return {
+        ok: false,
+        error: `Read-only tool folder "${trimmed}" is protected by baseline safety (.git/hooks/**).`,
+      };
+    }
+  }
+
+  return { ok: true, path: resolved };
+}
+
+/**
+ * Validates and deduplicates an array of read-only tool folder paths for the OS sandbox.
+ */
+export function validateSandboxExtraReadOnlyPaths(
+  rawPaths: unknown,
+  options: Omit<BaselineSafetyOptions, 'enabled'> = {}
+): { ok: true; paths: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawPaths)) {
+    return { ok: false, error: 'sandboxExtraReadOnlyPaths must be an array of folder paths.' };
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawPaths) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: 'Each read-only tool folder must be a string path.' };
+    }
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const res = validateSandboxExtraReadOnlyPath(trimmed, options);
+    if (!res.ok) return res;
+    if (seen.has(res.path)) continue;
+    seen.add(res.path);
+    out.push(res.path);
+  }
+  return { ok: true, paths: out };
 }
 
 /**

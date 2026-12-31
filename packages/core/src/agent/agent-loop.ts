@@ -104,10 +104,12 @@ export interface AgentLoopOptions {
   getPermissionRules?: () => PermissionRule[];
   /** Built-in baseline safety deny rules (default: true). */
   baselineSafety?: boolean;
-  /** Child-process env secret stripping config for local tools. */
+  /** Child-process env secret stripping config for local tools and hooks. */
   envHygiene?: EnvHygieneOptions | boolean;
-  /** Optional OS-level sandbox config for shell command execution. */
+  /** Optional OS-level sandbox config for shell command and hook execution. */
   sandbox?: SandboxConfig;
+  /** Optional readiness probe run before starting sandboxed hooks. */
+  assertSandboxReady?: () => Promise<void>;
   /** Hash of the folder's hooks file the user trusted; hooks run only when it matches. */
   trustedHooksHash?: string | null;
   /** Language servers: errors are appended to edits and the `diagnostics` tool uses them. */
@@ -223,6 +225,9 @@ export async function runAgentTurn(options: AgentLoopOptions): Promise<{
     // Hooks run shell commands, so a read-only turn has none
     trustedHash: options.readOnly ? undefined : options.trustedHooksHash,
     signal,
+    sandbox: options.sandbox,
+    envHygiene: options.envHygiene,
+    assertSandboxReady: options.assertSandboxReady,
   });
 
   const codeSearch = registry.get('search_code') !== undefined;

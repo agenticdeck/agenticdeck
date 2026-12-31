@@ -47,13 +47,20 @@ export interface GitCommandOptions {
   maxBuffer?: number;
   /** Fails the command after this long. Default: only for commands that use the network. */
   timeoutMs?: number;
+  /** Redirects `core.hooksPath` to the null device so repository git hooks do not run on the host. */
+  disableHooks?: boolean;
 }
+
+const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 export function runGit(
   args: string[],
   options: GitCommandOptions
 ): Promise<{ stdout: string; stderr: string }> {
-  const running = execFileAsync('git', args, {
+  const finalArgs = options.disableHooks
+    ? ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, ...args]
+    : args;
+  const running = execFileAsync('git', finalArgs, {
     cwd: options.cwd,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env },
     maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
@@ -223,7 +230,7 @@ export class GitService {
 
   async getDiff(
     cwd: string,
-    options: { staged?: boolean; base?: string; filePath?: string } = {}
+    options: { staged?: boolean; base?: string; filePath?: string; disableHooks?: boolean } = {}
   ): Promise<string> {
     const args = ['diff'];
     if (options.staged) {
@@ -234,7 +241,7 @@ export class GitService {
     if (options.filePath) {
       args.push('--', options.filePath);
     }
-    const { stdout } = await runGit(args, { cwd });
+    const { stdout } = await runGit(args, { cwd, disableHooks: options.disableHooks });
     return stdout;
   }
 
@@ -295,28 +302,40 @@ export class GitService {
     }
   }
 
-  async createBranch(cwd: string, name: string, checkout = true): Promise<void> {
+  async createBranch(
+    cwd: string,
+    name: string,
+    checkout = true,
+    options: { disableHooks?: boolean } = {}
+  ): Promise<void> {
     const cleanName = name.trim();
     if (!cleanName || /\s/.test(cleanName)) {
       throw new Error(`Invalid branch name: "${name}"`);
     }
     assertNotGitOption(cleanName, 'branch name');
     if (checkout) {
-      await runGit(['checkout', '-b', cleanName], { cwd });
+      await runGit(['checkout', '-b', cleanName], { cwd, disableHooks: options.disableHooks });
     } else {
-      await runGit(['branch', cleanName], { cwd });
+      await runGit(['branch', cleanName], { cwd, disableHooks: options.disableHooks });
     }
   }
 
-  async checkoutBranch(cwd: string, name: string): Promise<void> {
+  async checkoutBranch(
+    cwd: string,
+    name: string,
+    options: { disableHooks?: boolean } = {}
+  ): Promise<void> {
     const clean = assertNotGitOption(name.trim().replace(/^origin\//, ''), 'branch name');
     try {
       // `--`: a name is never taken as a path (`checkout .` would throw away every change)
-      await runGit(['checkout', clean, '--'], { cwd });
+      await runGit(['checkout', clean, '--'], { cwd, disableHooks: options.disableHooks });
     } catch (err) {
       // If branch only exists on origin, create a local tracking branch automatically
       try {
-        await runGit(['checkout', '-b', clean, '--track', `origin/${clean}`], { cwd });
+        await runGit(['checkout', '-b', clean, '--track', `origin/${clean}`], {
+          cwd,
+          disableHooks: options.disableHooks,
+        });
       } catch {
         throw err;
       }
@@ -389,7 +408,8 @@ export class GitService {
   async stageAndCommit(
     cwd: string,
     message: string,
-    files?: string[]
+    files?: string[],
+    options: { disableHooks?: boolean } = {}
   ): Promise<{ commitSha: string; summary: string }> {
     const cleanMsg = message.trim();
     if (!cleanMsg) {
@@ -397,13 +417,13 @@ export class GitService {
     }
 
     if (files && files.length > 0) {
-      await runGit(['add', '--', ...files], { cwd });
+      await runGit(['add', '--', ...files], { cwd, disableHooks: options.disableHooks });
     } else {
-      await runGit(['add', '-A'], { cwd });
+      await runGit(['add', '-A'], { cwd, disableHooks: options.disableHooks });
     }
 
-    const { stdout } = await runGit(['commit', '-m', cleanMsg], { cwd });
-    const shaRes = await runGit(['rev-parse', 'HEAD'], { cwd });
+    const { stdout } = await runGit(['commit', '-m', cleanMsg], { cwd, disableHooks: options.disableHooks });
+    const shaRes = await runGit(['rev-parse', 'HEAD'], { cwd, disableHooks: options.disableHooks });
     return {
       commitSha: shaRes.stdout.trim(),
       summary: stdout.trim(),
@@ -417,7 +437,7 @@ export class GitService {
   async pushBranch(
     cwd: string,
     branch: string,
-    options: { token?: string; setUpstream?: boolean; remote?: string } = {}
+    options: { token?: string; setUpstream?: boolean; remote?: string; disableHooks?: boolean } = {}
   ): Promise<{ stdout: string; stderr: string }> {
     const remote = options.remote ?? 'origin';
     const args = ['push'];
@@ -427,7 +447,7 @@ export class GitService {
     args.push(remote, assertNotGitOption(branch, 'branch name'));
 
     return this.runWithAuthEnv(options.token, (authEnv) =>
-      runGit(args, { cwd, env: authEnv })
+      runGit(args, { cwd, env: authEnv, disableHooks: options.disableHooks })
     );
   }
 

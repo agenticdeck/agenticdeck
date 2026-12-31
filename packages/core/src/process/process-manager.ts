@@ -1,6 +1,12 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import type { ManagedProcessInfo } from '../types/index.js';
+import type { EnvHygieneOptions, ManagedProcessInfo, SandboxConfig } from '../types/index.js';
+import {
+  cleanupSandboxCommand,
+  sandboxProcessNetworkNote,
+  wrapShellCommandForSandbox,
+  type WrapShellCommandOptions,
+} from './sandbox.js';
 
 export type ProcessEvent =
   | { type: 'process_started'; process: ManagedProcessInfo }
@@ -12,6 +18,8 @@ interface InternalProcess {
   info: ManagedProcessInfo;
   child: ChildProcess;
   logs: string[];
+  detached: boolean;
+  containerCleanup?: () => Promise<void>;
 }
 
 const URL_REGEX = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d{2,5}(?:\/[^\s'"<>]*)?/i;
@@ -51,16 +59,35 @@ export class ProcessManager {
     command: string;
     name?: string;
     cwd?: string;
+    sandbox?: SandboxConfig;
+    envHygiene?: EnvHygieneOptions | boolean;
+    sandboxOptions?: Omit<WrapShellCommandOptions, 'baseEnv' | 'extraEnv' | 'envHygiene'>;
   }): ManagedProcessInfo {
     const id = `proc_${crypto.randomUUID().slice(0, 8)}`;
     const cwd = options.cwd ?? options.workspacePath;
-    const child = spawn(options.command, {
-      cwd,
-      shell: true,
-      env: { ...process.env, FORCE_COLOR: '0', BROWSER: 'none' },
-      windowsHide: true,
+    const prepared = wrapShellCommandForSandbox(options.command, cwd, options.sandbox, {
+      baseEnv: process.env,
+      extraEnv: { FORCE_COLOR: '0', BROWSER: 'none' },
+      envHygiene: options.envHygiene,
+      ...options.sandboxOptions,
     });
+    const detached = !prepared.shell && process.platform !== 'win32';
+    const child = prepared.shell
+      ? spawn(prepared.command, {
+          cwd: prepared.cwd,
+          shell: true,
+          env: prepared.env,
+          windowsHide: true,
+        })
+      : spawn(prepared.command, prepared.args, {
+          cwd: prepared.cwd,
+          shell: false,
+          env: prepared.env,
+          windowsHide: true,
+          detached,
+        });
 
+    const sandboxNote = sandboxProcessNetworkNote(options.sandbox);
     const info: ManagedProcessInfo = {
       id,
       workspacePath: options.workspacePath,
@@ -72,12 +99,15 @@ export class ProcessManager {
       detectedUrl: null,
       exitCode: null,
       startedAt: Date.now(),
+      ...(sandboxNote ? { sandboxNote } : {}),
     };
 
     const entry: InternalProcess = {
       info,
       child,
       logs: [],
+      detached,
+      containerCleanup: prepared.containerName ? () => cleanupSandboxCommand(prepared) : undefined,
     };
     this.processes.set(id, entry);
     this.emit({ type: 'process_started', process: { ...info } });
@@ -154,10 +184,14 @@ export class ProcessManager {
     if (!entry) return false;
     if (entry.info.status === 'running') {
       entry.info.status = 'stopped';
+      if (entry.containerCleanup) {
+        void entry.containerCleanup().catch(() => {});
+      }
       try {
-        if (process.platform === 'win32' && entry.child.pid) {
+        const pid = entry.child.pid;
+        if (process.platform === 'win32' && pid) {
           try {
-            execFileSync('taskkill', ['/pid', String(entry.child.pid), '/T', '/F'], {
+            execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
               windowsHide: true,
               stdio: 'ignore',
             });
@@ -165,10 +199,25 @@ export class ProcessManager {
             entry.child.kill();
           }
         } else {
+          if (entry.detached && pid) {
+            try {
+              process.kill(-pid, 'SIGTERM');
+            } catch {
+              // Group already exited
+            }
+          }
           entry.child.kill('SIGTERM');
           setTimeout(() => {
+            if (entry.child.exitCode !== null || entry.child.signalCode !== null) return;
+            if (entry.detached && pid) {
+              try {
+                process.kill(-pid, 'SIGKILL');
+              } catch {
+                // Already exited
+              }
+            }
             try {
-              if (!entry.child.killed) entry.child.kill('SIGKILL');
+              entry.child.kill('SIGKILL');
             } catch {
               // Already exited
             }

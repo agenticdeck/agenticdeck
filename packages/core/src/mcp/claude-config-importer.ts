@@ -35,6 +35,7 @@ function parseServerEntries(
           url: entry.url.trim(),
           headers: entry.headers,
           enabled: true,
+          runsOutsideSandbox: false,
         },
       });
     } else if (typeof entry.command === 'string' && entry.command.trim()) {
@@ -48,6 +49,7 @@ function parseServerEntries(
           args: Array.isArray(entry.args) ? entry.args.map(String) : [],
           env: entry.env,
           enabled: true,
+          runsOutsideSandbox: false,
         },
       });
     }

@@ -15,3 +15,15 @@ export function sandboxOptionLabel(mode: SandboxMode, availability: SandboxAvail
   const runtime = mode === 'container' && availability.container.runtime ? ` (${availability.container.runtime})` : '';
   return `${name}: detected${runtime}`;
 }
+
+/** Appends a trimmed folder path if non-empty and not already present. */
+export function addExtraReadOnlyPath(current: readonly string[], raw: string): string[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed || current.includes(trimmed)) return null;
+  return [...current, trimmed];
+}
+
+/** Removes a folder path from the read-only tool folders list. */
+export function removeExtraReadOnlyPath(current: readonly string[], target: string): string[] {
+  return current.filter((item) => item !== target);
+}

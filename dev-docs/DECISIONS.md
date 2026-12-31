@@ -2,6 +2,16 @@
 
 Read only when a change touches one of these. Each entry: date, choice, reason, what would make us change it.
 
+## 2026-12-30 — Job chains and schedules start in Auto-Edit; Auto-All is a per-folder opt-in
+- **Choice:** New job chains and schedules default to `approvalMode: 'auto-edit'`. They default to `'auto-all'` only in a trusted folder with **Allow autonomous Auto-All** on, and can't use it anywhere else. Replaces the 2026-12-29 decision to default chains to `'auto-all'`.
+- **Reason:** Auto-All turns off the CLIs' own permission prompts, so running it unattended should be a deliberate choice for each folder. The cost is that an Auto-Edit chain can stop and wait for an approval; one switch per folder brings hands-off runs back.
+- **Change if:** The sandbox is on by default and covers everything a chain runs (`docs/ROADMAP.md`, Phase 19), so that Auto-All is contained without the opt-in.
+
+## 2026-12-30 — One developer on their own machine; no team or enterprise features
+- **Choice:** AgenticDeck stays a local app for one developer running several agents. No shared accounts, RBAC, SSO, central secrets, multi-user server or hosted runtime. Teams are served through Pull Request delivery and the headless runner in their own CI. The effort goes to wider sandbox coverage and faster fixes when an agent CLI changes (`docs/ROADMAP.md`, Phase 19).
+- **Reason:** An outside review rated it a good personal cockpit but not a team control plane. Team features would need a server, accounts and support that contradict local-first, and they compete with established platforms. Sandbox gaps and CLI changes affect every current user.
+- **Change if:** Several real users ask for the same team feature and it can work without a server run by us.
+
 ## 2026-12-29 — Plans: a thin layer above job chains, continuing when the review is clean
 - **Choice:** A Plan is a Markdown file in the repo (goals, phases, checks, finished phases) plus live state in the app database. Each phase runs as a normal job chain whose jobs are written when the phase starts. By default the next phase starts by itself only after a clean review; each phase can also be set to always continue or to wait. Built in three steps: started by hand, then automatic review, then hands-off.
 - **Reason:** One huge chain would use job prompts that are out of date by the later phases, and testing only at the end lets later phases build on earlier bugs. A file travels between computers and any agent can read it.
@@ -82,11 +92,6 @@ Read only when a change touches one of these. Each entry: date, choice, reason, 
 - **Choice:** Before a load, the app estimates its memory from the GGUF header and compares it with the RAM free right now. On GPUs that share the RAM it lowers the context (default at most 32K under 32 GB) and refuses a model that doesn't fit at 8K, unless the user confirms. Elsewhere it only lowers the default.
 - **Reason:** On a Steam Deck the 70% default gave Qwen3.5 4B and 9B a 183,296-token context. The Vulkan driver accepted it, so the out-of-memory retry never ran; RAM and swap filled up and the system killed llama-server, parts of Steam and then AgenticDeck. The estimate matches a measured load: Qwen3.5 4B at 16K needed about 4 GB.
 - **Change if:** llama.cpp itself limits a load to the system's free RAM on shared-memory GPUs, or the estimate turns out far too high for sliding-window models (they count in full).
-
-## 2026-12-29 — Job Chains keep `approvalMode: 'auto-all'` by default
-- **Choice:** New Job Chains default to `approvalMode: 'auto-all'` instead of prompting before each tool call.
-- **Reason:** Autonomous end-to-end execution across queued and parallel jobs is the core product vision for chains; users who want step-by-step confirmation can switch the chain or chat to `ask`.
-- **Change if:** Accidental edits in unattended chains become common despite isolated worktrees and checkpoints, or users expect `ask` as the safer default.
 
 ## 2026-12-29 — Brainstormed external tools rejected
 - **Choice:** Do not bundle, require, or rewrite AgenticDeck around: `JuliusBrussee/caveman` CLI/proxy, `mksglu/context-mode`, `rtk-proxy`, `steveyegge/beads`, `oh-my-claudecode`, `Roo Code`, `pi-mono`/`opencode`, cloud phone relays, or heavy external binary/account setups.

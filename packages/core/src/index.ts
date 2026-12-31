@@ -19,6 +19,7 @@ export * from './github/gh-setup.js';
 export * from './github/github-login.js';
 export * from './providers/cli-models.js';
 export * from './providers/cli-updates.js';
+export * from './providers/cli-compat.js';
 export * from './providers/cli-install.js';
 export * from './providers/rtk-setup.js';
 export * from './context/system-prompts.js';

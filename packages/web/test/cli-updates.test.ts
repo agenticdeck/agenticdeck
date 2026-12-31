@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CliUpdateStatus, CliUpdatesState } from '../src/types';
-import { cliUpdateNotices, cliUpdateSummary } from '../src/utils/cli-updates';
+import {
+  cliCompatDisplay,
+  cliUpdateNotices,
+  cliUpdateSummary,
+  dismissCompatVersion,
+  loadDismissedCompatVersions,
+} from '../src/utils/cli-updates';
 
 const cli = (patch: Partial<CliUpdateStatus> = {}): CliUpdateStatus => ({
   provider: 'claude-code',
@@ -74,5 +80,68 @@ describe('CLI update notices', () => {
     expect(cliUpdateSummary(cli({ skipped: true }))).toBe('2.1.0 → 2.1.5 (skipped)');
     expect(cliUpdateSummary(cli({ updateAvailable: false, latestVersion: '2.1.0' }))).toBe('2.1.0 · up to date');
     expect(cliUpdateSummary(cli({ updateAvailable: false, checkError: 'offline' }))).toBe('2.1.0 · offline');
+  });
+
+  it('builds compatibility notices and persists per-version dismissal', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+
+    const newer = cli({
+      currentVersion: '2.2.0',
+      updateAvailable: false,
+      compat: {
+        testedVersion: '2.1.358',
+        versionState: 'newer',
+        missingFlags: [],
+        hiddenFlags: ['--permission-prompt-tool'],
+        checking: false,
+      },
+    });
+    const shown = cliCompatDisplay(newer, loadDismissedCompatVersions(storage));
+    expect(shown.testedLabel).toBe('tested 2.1.358');
+    expect(shown.newerNotice).toContain('newer than the last tested version');
+    expect(shown.hiddenNote).toContain('--permission-prompt-tool');
+    expect(shown.missingNotice).toBeNull();
+    expect(shown.dismissibleVersion).toBe('2.2.0');
+
+    const dismissed = dismissCompatVersion('claude-code', '2.2.0', storage);
+    expect(cliCompatDisplay(newer, dismissed).newerNotice).toBeNull();
+    // A newer version re-enables the notice
+    const evenNewer = { ...newer, currentVersion: '2.3.0' };
+    expect(cliCompatDisplay(evenNewer, loadDismissedCompatVersions(storage)).newerNotice).toContain('2.3.0');
+
+    const unset = cli({
+      provider: 'codex',
+      compat: {
+        testedVersion: null,
+        versionState: 'unknown',
+        missingFlags: [],
+        hiddenFlags: [],
+        checking: false,
+      },
+    });
+    expect(cliCompatDisplay(unset)).toMatchObject({ testedLabel: 'not set yet', newerNotice: null, missingNotice: null });
+
+    const missing = state({
+      updateAvailable: false,
+      compat: {
+        testedVersion: '2.1.358',
+        versionState: 'newer',
+        missingFlags: ['--effort'],
+        hiddenFlags: [],
+        checking: false,
+      },
+    });
+    expect(cliCompatDisplay(missing.clis[0]).missingNotice).toBe('A flag AgenticDeck uses is missing: --effort');
+    expect(cliUpdateNotices(missing)[0]).toMatchObject({
+      kind: 'warning',
+      title: 'Claude Code: compatibility issue',
+      detail: 'A flag AgenticDeck uses is missing: --effort',
+    });
   });
 });

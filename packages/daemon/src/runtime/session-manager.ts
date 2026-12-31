@@ -14,6 +14,7 @@ import {
   detectAvailableSandboxes,
   detectClaudeCli,
   SandboxUnavailableError,
+  validateSandboxExtraReadOnlyPaths,
   type EnvHygieneOptions,
   type SandboxAvailability,
   type SandboxConfig,
@@ -23,6 +24,7 @@ import {
   LMStudioClient,
   lspSymbolTools,
   McpManager,
+  type McpConnectionContext,
   ProcessManager,
   readProjectMemory,
   runAgentTurn,
@@ -102,7 +104,13 @@ import { TurnQueue, mergeQueuedBatch, queuedBatch, type QueuedTurn } from './tur
 import { repoWorkspaceIds } from './repo-group.js';
 import { RunSampleRecorder, type UsageSnapshot } from './run-samples.js';
 import { buildForecast, type ForecastRun } from './forecast.js';
-import { CHAIN_WORKTREE_PREFIX, JobChainRunner, type TurnSettled } from './job-chains.js';
+import {
+  CHAIN_WORKTREE_PREFIX,
+  JobChainRunner,
+  type CreateChainInput,
+  type JobChain,
+  type TurnSettled,
+} from './job-chains.js';
 import {
   ChainDeliveryError,
   pushChainBranch,
@@ -459,12 +467,12 @@ export class SessionManager {
 
   /**
    * Planned work, when it should finish and whether it runs out of quota (`GET /api/forecast`).
-   * Reads only; no model calls.
+   * Reads only; no model calls. `preview` is a chain that isn't started yet, planned after the others.
    */
-  async forecast() {
+  async forecast(preview?: JobChain) {
+    const chains = [...this.chains.list(), ...(preview ? [preview] : [])];
     const candidates = new Set<SessionBackend>(
-      this.chains
-        .list()
+      chains
         .filter((c) => c.allowAgentFallback && c.status !== 'done' && c.status !== 'cancelled')
         .flatMap((c) =>
           c.fallbackAgents.length
@@ -490,7 +498,7 @@ export class SessionManager {
     return buildForecast({
       db: this.db,
       runs,
-      chains: this.chains.list(),
+      chains,
       queue: this.queue.list(),
       schedules: this.schedules.list(),
       blockedReason: (session) => this.terminals.blockedReason(session) || null,
@@ -498,6 +506,12 @@ export class SessionManager {
       available: available.filter((b): b is SessionBackend => b !== null),
       exhaustedBackends: (id) => this.chains.exhaustedBackends(id),
     });
+  }
+
+  /** The forecast with an unsaved chain in it (`POST /api/job-chains/preview`); nothing is stored. */
+  async previewChain(input: CreateChainInput) {
+    const chain = this.chains.preview(input);
+    return { chainId: chain.id, forecast: await this.forecast(chain) };
   }
 
   private settled(sessionId: string, turnId: string, push: TurnSettled['push']): void {
@@ -532,7 +546,18 @@ export class SessionManager {
     worktreePath: string
   ): Promise<WorktreeSetupRunResult> {
     const trustedHash = this.db.getWorktreeSetupTrustHash(workspaceId);
-    return runWorktreeSetup({ repoRoot, worktreePath, trustedHash });
+    const workspace = this.db.getWorkspace(workspaceId);
+    const runtimeSafety = workspace ? this.workspaceRuntimeSafety(workspace) : undefined;
+    return runWorktreeSetup({
+      repoRoot,
+      worktreePath,
+      trustedHash,
+      sandbox: runtimeSafety?.sandbox,
+      envHygiene: runtimeSafety?.sandbox ? runtimeSafety.envHygiene : undefined,
+      assertSandboxReady: runtimeSafety?.sandbox
+        ? () => this.assertSandboxReady(runtimeSafety.sandbox)
+        : undefined,
+    });
   }
 
   /** `ChainHost.openChainPullRequest`: pushes the chain's commits and creates or updates its PR. */
@@ -575,7 +600,7 @@ export class SessionManager {
     const wtDir = path.join(getLocalCodeHome(), 'worktrees', workspace.id, sessionId);
     const created = await this.withGitLock(workspace.path, () => this.git.createWorktree(workspace.path, branchName, wtDir));
     const setup = await this.runWorktreeSetupForWorkspace(workspace.id, workspace.path, created.path);
-    if (setup.ran && !setup.ok) {
+    if (!setup.ok && (setup.ran || setup.skippedReason === 'sandbox_unavailable')) {
       console.warn(`[worktree-setup] Setup failed in ${created.path}: ${setup.error ?? 'unknown error'}`);
     }
     return created;
@@ -2327,8 +2352,17 @@ export class SessionManager {
     const enabledMcpIds = workspace.trusted
       ? rawEnabledMcpIds
       : await this.filterUntrustedRepoMcpIds(rawEnabledMcpIds, workspace, effectiveWorkspacePath);
+    const mcpContext: McpConnectionContext = {
+      workspaceId: workspace.id,
+      workspacePath: effectiveWorkspacePath,
+      sandbox: runtimeSafety.sandbox,
+      envHygiene: runtimeSafety.envHygiene,
+      assertSandboxReady: runtimeSafety.sandbox
+        ? () => this.assertSandboxReady(runtimeSafety.sandbox)
+        : undefined,
+    };
     const mcpTools =
-      enabledMcpIds.length > 0 ? await this.mcp.buildAgentToolsForServers(enabledMcpIds) : [];
+      enabledMcpIds.length > 0 ? await this.mcp.buildAgentToolsForServers(enabledMcpIds, mcpContext) : [];
 
     // Search by meaning: offered only once this folder's index is ready
     const searchCode = await this.codeSearch.forTurn(session.workspaceId, effectiveWorkspacePath).catch(() => null);
@@ -2400,6 +2434,9 @@ export class SessionManager {
       baselineSafety: runtimeSafety.baselineSafety,
       envHygiene: runtimeSafety.envHygiene,
       sandbox: runtimeSafety.sandbox,
+      assertSandboxReady: runtimeSafety.sandbox
+        ? () => this.assertSandboxReady(runtimeSafety.sandbox)
+        : undefined,
       trustedHooksHash: workspace.trusted ? this.db.getTrustedHooksHash(session.workspaceId) : null,
       diagnostics: this.lsp,
       searchCode: searchCode ?? undefined,
@@ -2429,11 +2466,13 @@ export class SessionManager {
     this.runSamples.disturb(session.backend);
     const workspace = this.db.getWorkspace(session.workspaceId);
     if (!workspace) throw new Error('Workspace not found.');
+    const runtimeSafety = this.workspaceRuntimeSafety(workspace);
     const cwd = session.worktreePath || workspace.path;
     const history = this.db.listMessages(sessionId, true);
     const framed = sideQuestionPrompt(question);
 
     if (session.backend === 'claude-code') {
+      await this.assertSandboxReady(runtimeSafety.sandbox);
       const answer = await askCliSideQuestion({
         provider: 'claude-code',
         prompt: withCliHistory(history, session.claudeSessionId, framed),
@@ -2447,12 +2486,15 @@ export class SessionManager {
               ? 'low'
               : session.thinkingMode,
         signal,
+        envHygiene: runtimeSafety.envHygiene,
+        sandbox: runtimeSafety.sandbox,
         ...this.sideQuestionTestHooks,
       });
       return { answer, via: session.claudeSessionId ? 'fork' : 'transcript' };
     }
 
     if (session.backend === 'antigravity') {
+      await this.assertSandboxReady(runtimeSafety.sandbox);
       // `agy` has no fork flag: send the recent transcript to a fresh call instead
       const answer = await askCliSideQuestion({
         provider: 'antigravity',
@@ -2461,12 +2503,15 @@ export class SessionManager {
         model: session.antigravityModel,
         effort: cappedEffort(session.thinkingMode) ?? null,
         signal,
+        envHygiene: runtimeSafety.envHygiene,
+        sandbox: runtimeSafety.sandbox,
         ...this.sideQuestionTestHooks,
       });
       return { answer, via: 'transcript' };
     }
 
     if (session.backend === 'codex') {
+      await this.assertSandboxReady(runtimeSafety.sandbox);
       // Forking would copy the session to disk: send the recent transcript to a fresh call instead
       const answer = await askCliSideQuestion({
         provider: 'codex',
@@ -2475,6 +2520,8 @@ export class SessionManager {
         model: session.codexModel,
         effort: codexEffort(session.thinkingMode),
         signal,
+        envHygiene: runtimeSafety.envHygiene,
+        sandbox: runtimeSafety.sandbox,
         ...this.sideQuestionTestHooks,
       });
       return { answer, via: 'transcript' };
@@ -2574,25 +2621,27 @@ export class SessionManager {
     return true;
   }
 
-  private workspaceRuntimeSafety(workspace: Workspace): {
+  workspaceRuntimeSafety(workspace: Workspace): {
     baselineSafety: boolean;
     envHygiene: EnvHygieneOptions | boolean;
     sandbox?: SandboxConfig;
   } {
     const baselineSafety = workspace.baselineSafetyEnabled !== false;
     const mode = workspace.sandboxMode ?? 'off';
+    const extraReadOnlyPaths = workspace.sandboxExtraReadOnlyPaths ?? [];
     const sandbox: SandboxConfig | undefined =
       mode !== 'off'
         ? {
             mode,
             allowNetwork: Boolean(workspace.sandboxAllowNetwork),
             ...(workspace.sandboxContainerImage ? { containerImage: workspace.sandboxContainerImage } : {}),
+            ...(extraReadOnlyPaths.length > 0 ? { extraReadOnlyPaths } : {}),
           }
         : undefined;
     return { baselineSafety, envHygiene: true, sandbox };
   }
 
-  private async assertSandboxReady(sandbox?: SandboxConfig): Promise<void> {
+  async assertSandboxReady(sandbox?: SandboxConfig): Promise<void> {
     if (!sandbox || sandbox.mode === 'off') return;
     const availability = await this.detectSandboxes();
     if (sandbox.mode === 'bwrap' && !availability.bwrap.available) {
@@ -2609,6 +2658,51 @@ export class SessionManager {
           'Container sandbox is configured for this workspace, but neither Docker nor Podman is available.'
       );
     }
+    if (sandbox.extraReadOnlyPaths && sandbox.extraReadOnlyPaths.length > 0) {
+      const check = validateSandboxExtraReadOnlyPaths(sandbox.extraReadOnlyPaths);
+      if (!check.ok) {
+        throw new SandboxUnavailableError(
+          sandbox.mode,
+          `${check.error} Remove or update it in Security & Sandbox settings.`
+        );
+      }
+    }
+  }
+
+  /** Resolves the workspace's sandbox config and verifies it is available (fail-closed). */
+  async getReadyWorkspaceSandbox(workspaceId: string): Promise<SandboxConfig | undefined> {
+    const workspace = this.db.getWorkspace(workspaceId);
+    if (!workspace) return undefined;
+    const { sandbox } = this.workspaceRuntimeSafety(workspace);
+    await this.assertSandboxReady(sandbox);
+    return sandbox;
+  }
+
+  /**
+   * Builds the per-folder MCP connection context (workspace path, sandbox, env hygiene,
+   * and fail-closed readiness check) for a session or workspace. Returns `undefined` when
+   * no folder is involved (Settings / host context).
+   */
+  mcpConnectionContext(
+    workspaceId?: string | null,
+    sessionId?: string | null
+  ): McpConnectionContext | undefined {
+    const session = sessionId ? this.db.getSession(sessionId) : null;
+    const resolvedWorkspaceId = session?.workspaceId ?? workspaceId ?? null;
+    if (!resolvedWorkspaceId) return undefined;
+    const workspace = this.db.getWorkspace(resolvedWorkspaceId);
+    if (!workspace) return undefined;
+    const effectivePath = (session?.workspaceId === workspace.id && session.worktreePath) || workspace.path;
+    const runtimeSafety = this.workspaceRuntimeSafety(workspace);
+    return {
+      workspaceId: workspace.id,
+      workspacePath: effectivePath,
+      sandbox: runtimeSafety.sandbox,
+      envHygiene: runtimeSafety.envHygiene,
+      assertSandboxReady: runtimeSafety.sandbox
+        ? () => this.assertSandboxReady(runtimeSafety.sandbox)
+        : undefined,
+    };
   }
 
   /**

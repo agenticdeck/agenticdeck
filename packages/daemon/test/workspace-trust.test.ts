@@ -116,6 +116,7 @@ describe('workspace security profile', () => {
       sandboxMode: 'off',
       sandboxAllowNetwork: false,
       sandboxContainerImage: null,
+      sandboxExtraReadOnlyPaths: [],
     });
     first.close();
 
@@ -127,6 +128,7 @@ describe('workspace security profile', () => {
       'sandbox_mode',
       'sandbox_allow_network',
       'sandbox_container_image',
+      'sandbox_extra_read_only_paths',
     ]) {
       raw.exec(`ALTER TABLE workspaces DROP COLUMN ${col}`);
     }
@@ -157,6 +159,7 @@ describe('workspace security profile', () => {
       sandboxMode: 'container',
       sandboxAllowNetwork: true,
       sandboxContainerImage: 'node:22',
+      sandboxExtraReadOnlyPaths: [],
     });
     again.close();
 

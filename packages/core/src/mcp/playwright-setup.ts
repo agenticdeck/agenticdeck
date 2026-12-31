@@ -228,5 +228,6 @@ function playwrightConfig(entry: PlaywrightMcpEntry): McpServerConfig {
     args: entry.args,
     env: entry.env,
     enabled: true,
+    runsOutsideSandbox: false,
   };
 }

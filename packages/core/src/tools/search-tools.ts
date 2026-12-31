@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { truncateToolOutput } from '../context/context-manager.js';
 import type { AgentTool } from './types.js';
-import { resolveWorkspacePath } from './types.js';
+import { isPathInsideWorkspace, readWorkspaceFile, resolveWorkspacePath } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,9 +48,12 @@ export const grepTool: AgentTool = {
     if (!query) {
       return { toolCallId, name: this.name, isError: true, content: 'query is required.' };
     }
-    const { absPath } = resolveWorkspacePath(ctx.workspacePath, String(args.path ?? '.'));
+    const { realPath } = resolveWorkspacePath(ctx.workspacePath, String(args.path ?? '.'));
+    const realRoot = resolveWorkspacePath(ctx.workspacePath, '.').realPath;
 
     const rgArgs = [
+      '--no-config',
+      '--no-follow',
       '--line-number',
       '--no-heading',
       '--color=never',
@@ -63,11 +66,11 @@ export const grepTool: AgentTool = {
     if (typeof args.glob === 'string' && args.glob.trim()) {
       rgArgs.push('--glob', args.glob.trim());
     }
-    rgArgs.push('--', query, absPath);
+    rgArgs.push('--', query, realPath);
 
     try {
       const { stdout } = await execFileAsync('rg', rgArgs, {
-        cwd: ctx.workspacePath,
+        cwd: realRoot,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
       });
@@ -75,7 +78,7 @@ export const grepTool: AgentTool = {
         .split(/\r?\n/)
         .filter(Boolean)
         .slice(0, 120)
-        .map((line) => line.replace(ctx.workspacePath + path.sep, ''))
+        .map((line) => line.replace(realRoot + path.sep, '').replace(ctx.workspacePath + path.sep, ''))
         .join('\n');
 
       const out = await truncateToolOutput(normalized || 'No matches found.', 10_000, ctx.overflowDir, 'grep');
@@ -88,7 +91,7 @@ export const grepTool: AgentTool = {
       }
       // Fallback pure-Node search if `rg` is not installed
       if (e.code === 'ENOENT') {
-        const matches = await fallbackNodeGrep(ctx.workspacePath, absPath, query, Boolean(args.fixed_strings));
+        const matches = await fallbackNodeGrep(realRoot, realPath, query, Boolean(args.fixed_strings));
         return {
           toolCallId,
           name: this.name,
@@ -116,7 +119,8 @@ async function fallbackNodeGrep(
 
   async function walk(dir: string) {
     if (results.length >= 100) return;
-    const stat = await fs.stat(dir);
+    const stat = await fs.lstat(dir);
+    if (stat.isSymbolicLink()) return;
     if (stat.isFile()) {
       await scanFile(dir);
       return;
@@ -137,7 +141,7 @@ async function fallbackNodeGrep(
 
   async function scanFile(filePath: string) {
     try {
-      const text = await fs.readFile(filePath, 'utf8');
+      const { content: text } = await readWorkspaceFile(workspaceRoot, filePath, 'utf8');
       if (text.includes('\0')) return;
       const lines = text.split(/\r?\n/);
       const rel = path.relative(workspaceRoot, filePath);
@@ -178,7 +182,8 @@ export const globTool: AgentTool = {
   describeAction: (args) => `Find files matching "${String(args.pattern ?? '*')}"`,
   async execute(args, ctx, toolCallId) {
     const pattern = String(args.pattern ?? '**/*');
-    const { absPath } = resolveWorkspacePath(ctx.workspacePath, String(args.path ?? '.'));
+    const { realPath } = resolveWorkspacePath(ctx.workspacePath, String(args.path ?? '.'));
+    const realRoot = resolveWorkspacePath(ctx.workspacePath, '.').realPath;
     const regex = globToRegex(pattern.replace(/\\/g, '/'));
     const matches: string[] = [];
 
@@ -189,18 +194,19 @@ export const globTool: AgentTool = {
         if (matches.length >= 200) break;
         if (SKIP_DIRS.has(entry.name)) continue;
         const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink() && !isPathInsideWorkspace(realRoot, full)) continue;
         if (entry.isDirectory()) {
           await walk(full);
         } else {
-          const rel = path.relative(absPath, full).replace(/\\/g, '/');
+          const rel = path.relative(realPath, full).replace(/\\/g, '/');
           if (regex.test(rel)) {
-            matches.push(path.relative(ctx.workspacePath, full).replace(/\\/g, '/'));
+            matches.push(path.relative(realRoot, full).replace(/\\/g, '/'));
           }
         }
       }
     }
 
-    await walk(absPath);
+    await walk(realPath);
     matches.sort();
 
     return {

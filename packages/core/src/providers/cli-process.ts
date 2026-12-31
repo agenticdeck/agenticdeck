@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { stderrTail } from '../agent/turn-failure.js';
 import { sanitizeChildEnv } from '../process/env-hygiene.js';
 import { spawnIsolatedProcess } from '../process/process-isolation.js';
-import { wrapCommandForSandbox } from '../process/sandbox.js';
+import { cleanupSandboxCommand, wrapCommandForSandbox } from '../process/sandbox.js';
 import type { EnvHygieneOptions, SandboxConfig, TurnFailureDetails } from '../types/index.js';
 
 /** Output kept for error reports. */
@@ -60,6 +60,7 @@ export async function runCliProcess(options: CliProcessOptions): Promise<CliProc
   let spawnArgs = options.args;
   let spawnCwd = options.cwd;
   let spawnEnv = sanitizedEnv;
+  let containerCleanup: (() => Promise<void>) | undefined;
 
   if (options.sandbox && options.sandbox.mode !== 'off') {
     const wrapped = wrapCommandForSandbox(options.binary, options.args, options.cwd, options.sandbox, {
@@ -71,6 +72,9 @@ export async function runCliProcess(options: CliProcessOptions): Promise<CliProc
     if (wrapped.envOverrides) {
       spawnEnv = { ...sanitizedEnv, ...wrapped.envOverrides };
     }
+    if (wrapped.containerName) {
+      containerCleanup = () => cleanupSandboxCommand(wrapped);
+    }
   }
 
   const isolated = await spawnIsolatedProcess(spawnBinary, spawnArgs, {
@@ -79,6 +83,7 @@ export async function runCliProcess(options: CliProcessOptions): Promise<CliProc
     stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     label: 'AgenticDeck agent turn',
     scopePrefix: 'turn',
+    onTerminate: containerCleanup,
   });
   const { child } = isolated;
 

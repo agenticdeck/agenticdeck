@@ -4,7 +4,7 @@
 
 # AgenticDeck
 
-### Local-first agentic coding studio
+### Your agents write the code. AgenticDeck gets the job finished.
 
 [![Latest release](https://img.shields.io/github/v/release/agenticdeck/agenticdeck?label=latest%20release)](https://github.com/agenticdeck/agenticdeck/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue)
@@ -16,24 +16,46 @@
 
 **[Visit the landing page →](https://agenticdeck.dev/)**
 
-<img src="docs/assets/hero.png" alt="Illustration: a chat is handed over from a local model to Claude Code, with the conversation, branch and changed files" width="900">
+<img src="docs/assets/forecast.png" alt="The Dashboard showing five planned chain jobs with finish ranges, a timeline, and a quota warning that Claude Code's 5-hour limit is likely during Job 3 and will move to Codex." width="900">
 
 </div>
 
 ---
 
-**A desktop app for coding with AI agents, local or cloud.** AgenticDeck puts local models, Claude Code, Codex and Antigravity in one app for Windows and Linux—tested on the Steam Deck, in Desktop Mode and Gaming Mode. Build what you want, and when one agent hits its limit, another carries on in the same chat. It downloads local models for you and runs them natively, with no third-party app required.
+**Give it a list of jobs. It runs them across Claude Code, Codex, Antigravity and local models, warns you before a usage limit, and can switch agents, run your tests and open the PR. All from your own Windows or Linux computer.**
 
 > See it in action: [videos and screenshots on the landing page](https://agenticdeck.dev/).
 
 ## Why AgenticDeck
 
-- **Local models, ready out of the box.** Pick a model and go—AgenticDeck downloads both the local model and the llama.cpp engine for you and runs them natively, with no third-party app required.
+- **Work that outlasts usage limits.** Job chains run prompts sequentially or in parallel git worktrees and merge them back. At a usage limit, they wait for the reset or let up to three backup agents take over. AgenticDeck has to stay open while a chain or schedule runs.
+- **Usage forecast before you run out.** The Dashboard estimates finish ranges and quota burn from your past runs (with no extra model calls), warning which job is likely to hit a 5-hour or weekly limit.
+- **Checks, safety rails and PR delivery.** Add an optional test gate before a worktree merges (off by default), pause automatically on sensitive files, run a read-only AI code review, and deliver a finished chain as a Pull Request with CI check watching.
 - **One chat, zero lock-in.** Hand a chat over mid-task with the conversation, branch, changed files and recent commits—or click **Continue in terminal** to drop back into the native CLI anytime.
-- **Work that outlasts usage limits.** Job chains run prompts in parallel git worktrees and merge them back. At a usage limit, they wait for the reset or let another agent take over.
-- **Tested on Steam Deck & Linux.** Portable single-file AppImage that never touches immutable SteamOS system files, with offline whisper.cpp voice input and one-click Godot, Blender and Playwright setups.
-- **PC, Deck and phone.** Encrypted chat sync goes through your own GitHub repository, and your phone connects over your home network with no cloud relay.
-- **Local-first, zero telemetry.** Local SQLite database, AES-256-GCM encrypted tokens, `127.0.0.1`-only daemon and no AgenticDeck account.
+- **Local models, ready out of the box.** Pick a model and go—AgenticDeck downloads both the local model and the llama.cpp engine for you and runs them natively, with no third-party app required.
+- **Tested on Steam Deck & Linux.** Portable single-file AppImage that never touches immutable SteamOS system files, with offline whisper.cpp voice input, encrypted GitHub chat sync and optional LAN/Tailscale phone remote.
+
+## Agent CLI vs AgenticDeck
+
+| Task | Agent CLI | AgenticDeck |
+|---|---|---|
+| **Single chat** | One terminal session with one vendor's CLI | Runs the official CLI underneath, with git checkpoints, hunk review and Continue in terminal |
+| **Multi-step work** | You wait for each turn and send the next prompt by hand | Job chains run ordered or parallel worktree jobs, each in a fresh chat, and merge them back |
+| **Usage limits** | Stops mid-task until you notice and restart | Predicts run-out on the Dashboard, then waits for the reset or hands off to up to 3 backup agents |
+| **Switching agents** | Copy-paste context into another tool | One-click handover with conversation, branch, changed files and commits—including local models |
+| **Checks & delivery** | Run tests, review diffs and open PRs manually | Optional test gate before merge, pause on sensitive files, read-only AI review and PR delivery with CI wait |
+| **Devices** | Tied to one terminal on one machine | Encrypted GitHub chat sync between PC and Steam Deck, plus optional LAN/Tailscale phone remote |
+
+## Who it's for
+
+**A good fit if** you are one developer who uses several coding agents or local models on your own Windows or Linux computer, and wants chats, job chains and code review in one place.
+
+**Not the right tool if** you need:
+- **A team server:** there are no shared accounts, roles (RBAC), single sign-on or central audit log. Each person runs their own copy.
+- **A hosted agent platform:** AgenticDeck runs coding agents on your computer. It isn't a framework or cloud service for building and hosting your own agents.
+- **Strong isolation out of the box:** agents run with your user's rights, and the optional sandbox is off by default. For code you don't trust, use a virtual machine, a container or a separate user account. [Security details](SECURITY.md).
+
+In a team, you can still deliver a chain's work as a Pull Request, or run chains in your own CI with the headless runner.
 
 ## Everything in AgenticDeck
 
@@ -215,6 +237,9 @@ gh attestation verify AgenticDeck-x86_64.AppImage --repo agenticdeck/agenticdeck
 The [notes of the latest release](https://github.com/agenticdeck/agenticdeck/releases/latest) link to the VirusTotal scan of each file, usually within an hour of the release. The code at the end of each link is the file's SHA-256, so you can compare it with `SHA256SUMS.txt`. If a version has no links, scan your download on [VirusTotal](https://www.virustotal.com/) yourself.
 
 ## FAQ
+
+**Is this just a wrapper around Claude Code?**
+For a single chat with Claude Code, yes—AgenticDeck runs the official `claude` CLI (and `codex` or `agy` for the others) using your own login and plan. The difference is everything around the chat: queuing ordered or parallel worktree job chains, forecasting quota run-out on the Dashboard, handing work over between cloud CLIs and native local models, running an optional test gate before merge, and opening a Pull Request when the chain finishes.
 
 **Is AgenticDeck open source?**
 Yes, under AGPL-3.0-or-later. You can use, study, change and share it. If you distribute a modified version, or let others use it over a network, you must offer them its source under the same license. Forks need [another name and logo](TRADEMARKS.md).

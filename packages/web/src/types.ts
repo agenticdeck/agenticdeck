@@ -178,6 +178,7 @@ export interface WorkspaceSecuritySettings {
   sandboxMode: SandboxMode;
   sandboxAllowNetwork: boolean;
   sandboxContainerImage: string | null;
+  sandboxExtraReadOnlyPaths: string[];
 }
 
 export interface Workspace {
@@ -198,6 +199,7 @@ export interface Workspace {
   sandboxMode?: SandboxMode;
   sandboxAllowNetwork?: boolean;
   sandboxContainerImage?: string | null;
+  sandboxExtraReadOnlyPaths?: string[];
   createdAt: number;
   lastOpenedAt: number;
 }
@@ -302,6 +304,7 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   enabled: boolean;
   repoWorkspaceId?: string;
+  runsOutsideSandbox?: boolean;
 }
 
 export interface McpToolInfo {
@@ -325,6 +328,8 @@ export interface McpServerStatus {
   acceptedSchemaHash?: string;
   /** True when the server reconnected with tool definitions differing from `acceptedSchemaHash`. */
   schemaChanged?: boolean;
+  /** Effective sandbox mode for this server in the requested folder context. */
+  sandboxMode?: SandboxMode;
 }
 
 export type CliAuthProvider = 'claude-code' | 'antigravity' | 'codex';
@@ -377,6 +382,8 @@ export interface ManagedProcessInfo {
   detectedUrl: string | null;
   exitCode: number | null;
   startedAt: number;
+  /** Short note when the sandbox prevents host access (network off or unpublished container ports). */
+  sandboxNote?: string | null;
 }
 
 /** A child agent loop started by the local model's `task` tool. */
@@ -795,6 +802,25 @@ export interface CliUpdateRun {
   toVersion?: string;
 }
 
+export type CliCompatVersionState = 'tested' | 'older' | 'newer' | 'unknown';
+
+export interface CliCompatStatus {
+  /** Last version AgenticDeck was manually tested against, or null ("not set yet"). */
+  testedVersion: string | null;
+  /** Installed version compared against `testedVersion`. */
+  versionState: CliCompatVersionState;
+  /** Flags/subcommands checked and missing from `--help` (excluding known hidden flags). */
+  missingFlags: string[];
+  /** Flags known to work even though the CLI hides them from `--help`. */
+  hiddenFlags: string[];
+  /** True while the background `--help` check is running for this version. */
+  checking: boolean;
+  /** True when the help check failed or timed out (stays quiet; never treated as missing flags). */
+  checkFailed?: boolean;
+  /** Timestamp (ms) when the help check last completed for this version. */
+  checkedAt?: number;
+}
+
 export interface CliUpdateStatus {
   provider: UpdatableCli;
   label: string;
@@ -816,6 +842,8 @@ export interface CliUpdateStatus {
   /** Why it can't be updated right now (a turn is running). */
   blocked?: string;
   run?: CliUpdateRun;
+  /** Compatibility against the last tested CLI version and `--help` flag check. */
+  compat?: CliCompatStatus;
 }
 
 export interface CliUpdatesState {
@@ -1586,7 +1614,7 @@ export interface WorktreeSetupTrustStatus {
 export interface WorktreeSetupRunResult {
   ran: boolean;
   ok: boolean;
-  skippedReason?: 'missing' | 'invalid' | 'no_commands' | 'untrusted' | 'aborted';
+  skippedReason?: 'missing' | 'invalid' | 'no_commands' | 'untrusted' | 'aborted' | 'sandbox_unavailable';
   output?: string;
   error?: string;
 }

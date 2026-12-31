@@ -7,6 +7,7 @@ import { findBinaryInPath, getAugmentedEnv } from '../config/env.js';
 import { getLocalCodeHome } from '../config/paths.js';
 import type { CliInstallMethod, CliUpdateRun, CliUpdateStatus, CliUpdatesState, UpdatableCli } from '../types/index.js';
 import { stripAnsi } from './cli-auth-manager.js';
+import { CliCompatCache, defaultHelpOutput } from './cli-compat.js';
 import { forgetProviderModels, listProviderModels } from './cli-models.js';
 import { findCodexBinary } from './codex-files.js';
 
@@ -112,6 +113,8 @@ export interface CliUpdateDeps {
   isWritable: (dir: string) => boolean;
   /** Output of `<binary> --version`. */
   versionOutput: (file: string) => Promise<string>;
+  /** Output of `<binary> ...args` (used for `--help` flag compatibility checks). */
+  helpOutput?: (file: string, args: string[]) => Promise<string>;
   /** Runs an update to the end (never killed); resolves with the exit code. */
   runCommand: (command: CliUpdateCommand, onOutput: (chunk: string) => void) => Promise<number | null>;
   fetch: typeof fetch;
@@ -163,6 +166,7 @@ export function defaultCliDeps(): CliUpdateDeps {
         : await execFileAsync(file, ['--version'], options);
       return String(stdout);
     },
+    helpOutput: (file, args) => defaultHelpOutput(file, args),
     runCommand: (command, onOutput) =>
       new Promise((resolve, reject) => {
         const child = spawn(command.file, command.args, {
@@ -512,6 +516,7 @@ export class CliUpdateService {
   private checkingForced = false;
   private readonly runs = new Map<UpdatableCli, CliUpdateRun>();
   private readonly listeners = new Set<() => void>();
+  private readonly compat = new CliCompatCache(() => this.notifyChanged());
   private timers: Array<ReturnType<typeof setTimeout>> = [];
 
   constructor(
@@ -525,6 +530,7 @@ export class CliUpdateService {
   setDeps(deps: Partial<CliUpdateDeps>): void {
     this.deps = { ...this.deps, ...deps };
     this.stored = null;
+    this.compat.reset();
   }
 
   subscribe(listener: () => void): () => void {
@@ -605,7 +611,8 @@ export class CliUpdateService {
         delete stored.clis[provider];
         return;
       }
-      const { install, currentVersion, channel } = found;
+      const { binary, install, currentVersion, channel } = found;
+      this.scheduleCompatCheck(provider, binary, currentVersion);
       const previous = stored.clis[provider];
       const age = previous ? this.deps.now() - previous.checkedAt : Infinity;
       const due =
@@ -689,6 +696,7 @@ export class CliUpdateService {
       const run = this.runs.get(provider);
       const warning = entry.sourceMoved ? movedWarning(CLIS[provider].label, entry.command) : null;
       const blocked = updateAvailable ? this.options.busyReason?.(provider) : null;
+      const compat = this.compat.status(provider, entry.currentVersion);
       clis.push({
         provider,
         label: CLIS[provider].label,
@@ -701,10 +709,14 @@ export class CliUpdateService {
         ...(entry.note ? { note: entry.note } : {}),
         ...(entry.checkError ? { checkError: entry.checkError } : {}),
         skipped,
-        notify: Boolean(run) || (enabled && !snoozed && ((updateAvailable && !skipped) || Boolean(warning))),
+        notify:
+          Boolean(run) ||
+          compat.missingFlags.length > 0 ||
+          (enabled && !snoozed && ((updateAvailable && !skipped) || Boolean(warning))),
         ...(warning ? { warning } : {}),
         ...(blocked ? { blocked } : {}),
         ...(run ? { run: { ...run } } : {}),
+        compat,
       });
     }
     return { enabled, checkedAt: stored.checkedAt, checking: this.checking !== null, clis };
@@ -823,6 +835,7 @@ export class CliUpdateService {
     if (entry && found) {
       entry.currentVersion = version;
       this.save();
+      this.scheduleCompatCheck(provider, found.binary, version);
     }
 
     if (failure === null) {
@@ -871,6 +884,14 @@ export class CliUpdateService {
     } catch {
       // The in-memory copy still works
     }
+  }
+
+  private scheduleCompatCheck(provider: UpdatableCli, binary: string, currentVersion: string | null): void {
+    const helpOutput = this.deps.helpOutput ?? ((file: string, args: string[]) => defaultHelpOutput(file, args));
+    void this.compat.scheduleCheck(provider, binary, currentVersion, {
+      helpOutput,
+      now: () => this.deps.now(),
+    });
   }
 
   private oldestCheck(): number {

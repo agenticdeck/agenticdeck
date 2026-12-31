@@ -18,6 +18,8 @@ export interface IsolatedSpawnOptions {
   platform?: NodeJS.Platform;
   /** Override systemd-run availability (for tests). */
   useSystemdScope?: boolean;
+  /** Optional cleanup hook invoked when the process tree is terminated (e.g. removing a sandbox container). */
+  onTerminate?: () => Promise<void> | void;
 }
 
 export interface TerminateOptions {
@@ -323,7 +325,17 @@ export async function spawnIsolatedProcess(
     }
   };
 
+  const runTerminateHook = (): Promise<void> => {
+    if (!options.onTerminate) return Promise.resolve();
+    try {
+      return Promise.resolve(options.onTerminate()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  };
+
   const signalTreeSync = (signal: 'SIGTERM' | 'SIGKILL'): void => {
+    void runTerminateHook();
     const pid = child.pid;
     if (platform === 'win32') {
       // shortcut: Windows uses taskkill /T /F because core has no native Win32 addon for Job Objects;
@@ -357,6 +369,7 @@ export async function spawnIsolatedProcess(
     const graceMs = opts.graceMs ?? 1500;
     const immediate = opts.immediate ?? false;
     const pid = child.pid;
+    const hookPromise = runTerminateHook();
 
     try {
       if (platform === 'win32') {
@@ -418,6 +431,7 @@ export async function spawnIsolatedProcess(
       for (const d of remaining) signalPid(d, 'SIGKILL');
       signalPid(pid, 'SIGKILL');
     } finally {
+      await hookPromise;
       unregister();
     }
   };

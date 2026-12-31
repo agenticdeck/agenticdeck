@@ -1,5 +1,13 @@
+import { sanitizeChildEnv } from '../process/env-hygiene.js';
 import { spawnIsolatedProcess } from '../process/process-isolation.js';
+import {
+  cleanupSandboxCommand,
+  SandboxUnavailableError,
+  wrapCommandForSandbox,
+  type WrapSandboxOptions,
+} from '../process/sandbox.js';
 import { findBinaryInPath, getAugmentedEnv } from '../config/env.js';
+import type { EnvHygieneOptions, EnvHygieneProfile, SandboxConfig } from '../types/index.js';
 import { antigravityModelHasEmbeddedEffort } from './antigravity-runner.js';
 import { resolveClaudeModel } from './cli-models.js';
 import { findCodexBinary } from './codex-files.js';
@@ -116,6 +124,44 @@ export function parseClaudeJsonResult(stdout: string): string {
   throw new Error(stdout.trim() ? `Unexpected Claude Code output: ${stdout.trim().slice(0, 300)}` : 'Claude Code returned no answer.');
 }
 
+const SANDBOX_CLI_NOT_VISIBLE_RE =
+  /(?:not found|no such file|enoent|execvp|executable file not found|command not found|exit(?:ed)? with code 127)/i;
+const SANDBOX_CLI_AUTH_RE =
+  /(?:not logged in|not authenticated|login required|please log in|sign in|unauthenticated|unauthorized|authentication|invalid api key|api key|credential|oauth|keychain|\b401\b)/i;
+
+/**
+ * Turns opaque CLI failures inside a sandbox into a clearer message when the CLI binary is
+ * missing from the sandbox or cannot see host credentials. Never falls back outside the sandbox.
+ */
+export function explainSandboxedCliError(cliName: string, err: unknown, sandbox?: SandboxConfig): Error {
+  if (!sandbox || sandbox.mode === 'off' || err instanceof SandboxUnavailableError) {
+    return err instanceof Error ? err : new Error(String(err));
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (SANDBOX_CLI_NOT_VISIBLE_RE.test(msg)) {
+    return new Error(
+      `\`${cliName}\` is not available inside the ${sandbox.mode} sandbox (${msg}). Make sure \`${cliName}\` is installed in the sandbox environment (or add its directory to sandbox read-only paths) and try again.`
+    );
+  }
+  if (SANDBOX_CLI_AUTH_RE.test(msg)) {
+    return new Error(
+      `\`${cliName}\` is not signed in inside the ${sandbox.mode} sandbox (${msg}). The sandbox isolates host credentials; sign in inside the sandbox or adjust sandbox settings.`
+    );
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+function resolveCliEnvHygiene(
+  profile: EnvHygieneProfile,
+  envHygiene?: EnvHygieneOptions | boolean,
+  sandbox?: SandboxConfig
+): EnvHygieneOptions | boolean | undefined {
+  if (envHygiene === true) return { profile };
+  if (typeof envHygiene === 'object') return { profile, ...envHygiene };
+  if (sandbox && sandbox.mode !== 'off') return { profile, enabled: true };
+  return envHygiene;
+}
+
 /** Runs a CLI once and returns stdout; rejects with stderr on a non-zero exit or after the timeout. */
 export async function runCliOnce(options: {
   binary: string;
@@ -126,13 +172,60 @@ export async function runCliOnce(options: {
   signal?: AbortSignal;
   /** Written to the process's stdin (otherwise it gets none). */
   input?: string;
+  /** Optional child-process env secret stripping config (off when omitted and unsandboxed). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config (default: mode 'off'). Fails closed if unavailable. */
+  sandbox?: SandboxConfig;
+  /** Optional sandbox readiness probe run before wrapping/spawning when sandboxed. */
+  assertSandboxReady?: () => Promise<void>;
+  /** Optional overrides passed through to `wrapCommandForSandbox` (primarily for tests). */
+  sandboxOptions?: WrapSandboxOptions;
 }): Promise<string> {
-  const isolated = await spawnIsolatedProcess(options.binary, options.args, {
-    cwd: options.cwd,
-    env: options.env,
+  const sandboxActive = Boolean(options.sandbox && options.sandbox.mode !== 'off');
+  const applyHygiene =
+    sandboxActive ||
+    Boolean(options.envHygiene && (options.envHygiene === true || options.envHygiene.enabled !== false));
+
+  const baseEnv = options.env ?? process.env;
+  const sanitizedEnv = applyHygiene
+    ? sanitizeChildEnv(
+        baseEnv,
+        typeof options.envHygiene === 'object' ? { ...options.envHygiene, enabled: true } : {}
+      )
+    : options.env;
+
+  let spawnBinary = options.binary;
+  let spawnArgs = options.args;
+  let spawnCwd = options.cwd;
+  let spawnEnv = sanitizedEnv;
+  let containerCleanup: (() => Promise<void>) | undefined;
+
+  if (sandboxActive && options.sandbox) {
+    if (options.assertSandboxReady) {
+      await options.assertSandboxReady();
+    }
+    const wrapped = wrapCommandForSandbox(options.binary, options.args, options.cwd, options.sandbox, {
+      ...options.sandboxOptions,
+      env: options.sandboxOptions?.env ?? sanitizedEnv,
+    });
+    spawnBinary = wrapped.command;
+    spawnArgs = wrapped.args;
+    spawnCwd = wrapped.cwd;
+    if (wrapped.envOverrides) {
+      spawnEnv = { ...(sanitizedEnv ?? process.env), ...wrapped.envOverrides };
+    }
+    if (wrapped.containerName) {
+      containerCleanup = () => cleanupSandboxCommand(wrapped);
+    }
+  }
+
+  const isolated = await spawnIsolatedProcess(spawnBinary, spawnArgs, {
+    cwd: spawnCwd,
+    env: spawnEnv,
     stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     label: 'AgenticDeck side question',
     scopePrefix: 'sideq',
+    onTerminate: containerCleanup,
   });
   const { child } = isolated;
   return new Promise((resolve, reject) => {
@@ -183,18 +276,34 @@ export interface CliSideQuestionOptions {
   model?: string | null;
   effort?: string | null;
   signal?: AbortSignal;
+  /** Child-process env secret stripping config (matches the main CLI turns). */
+  envHygiene?: EnvHygieneOptions | boolean;
+  /** Optional OS-level sandbox config (default: mode 'off'). Fails closed if unavailable. */
+  sandbox?: SandboxConfig;
+  /** Optional sandbox readiness probe run before starting when sandboxed. */
+  assertSandboxReady?: () => Promise<void>;
+  /** Optional overrides passed through to `wrapCommandForSandbox` (primarily for tests). */
+  sandboxOptions?: WrapSandboxOptions;
   /** Test hooks */
   binaryOverride?: string;
   argsOverride?: string[];
 }
 
 export async function askCliSideQuestion(options: CliSideQuestionOptions): Promise<string> {
+  const sandboxActive = Boolean(options.sandbox && options.sandbox.mode !== 'off');
+  if (sandboxActive && options.assertSandboxReady) {
+    await options.assertSandboxReady();
+  }
   const env = { ...getAugmentedEnv() };
   delete env.CLAUDECODE;
   const name = { 'claude-code': 'claude', antigravity: 'agy', codex: 'codex' }[options.provider];
+  const profile: EnvHygieneProfile =
+    options.provider === 'claude-code' ? 'claude' : options.provider === 'codex' ? 'codex' : 'antigravity';
   const binary =
     options.binaryOverride ??
-    (options.provider === 'codex'
+    (options.sandbox?.mode === 'container'
+      ? name
+      : options.provider === 'codex'
         ? findCodexBinary(env)
         : findBinaryInPath(name, env));
   if (!binary) throw new Error(`\`${name}\` was not found in PATH.`);
@@ -206,20 +315,63 @@ export async function askCliSideQuestion(options: CliSideQuestionOptions): Promi
         ? buildCodexSideQuestionArgs(options)
         : buildAntigravitySideQuestionArgs(options));
   const input = options.provider === 'codex' ? options.prompt : undefined;
-  const stdout = await runCliOnce({ binary, args, cwd: options.cwd, env, signal: options.signal, input });
-  if (options.provider === 'codex') return parseCodexSideAnswer(stdout);
-  if (options.provider === 'claude-code') return parseClaudeJsonResult(stdout);
-  const answer = stdout.trim();
-  if (!answer) throw new Error('Antigravity returned no answer.');
-  return answer;
+  try {
+    const stdout = await runCliOnce({
+      binary,
+      args,
+      cwd: options.cwd,
+      env,
+      signal: options.signal,
+      input,
+      envHygiene: resolveCliEnvHygiene(profile, options.envHygiene, options.sandbox),
+      sandbox: options.sandbox,
+      sandboxOptions: options.sandboxOptions,
+    });
+    if (options.provider === 'codex') return parseCodexSideAnswer(stdout);
+    if (options.provider === 'claude-code') return parseClaudeJsonResult(stdout);
+    const answer = stdout.trim();
+    if (!answer) throw new Error('Antigravity returned no answer.');
+    return answer;
+  } catch (err) {
+    throw explainSandboxedCliError(name, err, options.sandbox);
+  }
+}
+
+export interface ListClaudeCliMcpOptions {
+  envHygiene?: EnvHygieneOptions | boolean;
+  sandbox?: SandboxConfig;
+  assertSandboxReady?: () => Promise<void>;
+  sandboxOptions?: WrapSandboxOptions;
 }
 
 /** `claude mcp list` in the chat's folder: the MCP servers the CLI itself loads, with their status. */
-export async function listClaudeCliMcpServers(cwd: string, binaryOverride?: string): Promise<string> {
+export async function listClaudeCliMcpServers(
+  cwd: string,
+  binaryOverride?: string,
+  options: ListClaudeCliMcpOptions = {}
+): Promise<string> {
+  const sandboxActive = Boolean(options.sandbox && options.sandbox.mode !== 'off');
+  if (sandboxActive && options.assertSandboxReady) {
+    await options.assertSandboxReady();
+  }
   const env = { ...getAugmentedEnv() };
   delete env.CLAUDECODE;
-  const binary = binaryOverride ?? findBinaryInPath('claude', env);
+  const binary =
+    binaryOverride ?? (options.sandbox?.mode === 'container' ? 'claude' : findBinaryInPath('claude', env));
   if (!binary) throw new Error('`claude` was not found in PATH.');
-  const out = await runCliOnce({ binary, args: ['mcp', 'list'], cwd, env, timeoutMs: 60_000 });
-  return out.trim() || 'No MCP servers configured.';
+  try {
+    const out = await runCliOnce({
+      binary,
+      args: ['mcp', 'list'],
+      cwd,
+      env,
+      timeoutMs: 60_000,
+      envHygiene: resolveCliEnvHygiene('claude', options.envHygiene, options.sandbox),
+      sandbox: options.sandbox,
+      sandboxOptions: options.sandboxOptions,
+    });
+    return out.trim() || 'No MCP servers configured.';
+  } catch (err) {
+    throw explainSandboxedCliError('claude', err, options.sandbox);
+  }
 }
