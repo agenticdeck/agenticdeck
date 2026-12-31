@@ -667,6 +667,8 @@ export type AgentEvent =
   /** A job chain changed (sent to every window); `note` when a summary note was added to the source chat. */
   | { type: 'job_chain_updated'; sessionId?: undefined; chain: JobChain; note?: StoredMessage }
   | { type: 'job_chain_deleted'; sessionId?: undefined; chainId: string }
+  /** A plan file or the state of one of its phases changed (every window). */
+  | (import('../../core/src/plans/views').ProjectPlanChangedEvent & { sessionId?: undefined })
   /** A schedule changed or was deleted (every window); `ended` when a run finished, paused or was skipped. */
   | { type: 'schedule_updated'; sessionId?: undefined; id: string; schedule: Schedule | null; ended?: boolean }
   /** Tokens (and cost, when the agent reports it) used by one turn; sent just before the turn ends. */
@@ -1464,11 +1466,20 @@ export interface ChainFallbackAgent {
   model: string | null;
 }
 
+/** Mirrors the daemon's `ChainPlanLink`. */
+export interface ChainPlanLink {
+  slug: string;
+  phaseId: string;
+  planTitle: string;
+}
+
 export interface JobChain {
   id: string;
   workspaceId: string;
   sourceSessionId: string | null;
   title: string;
+  /** The plan phase the chain was started from; absent for ordinary chains. */
+  planLink?: ChainPlanLink;
   status: JobChainStatus;
   pauseReason: ChainPauseReason | null;
   pauseMessage: string | null;

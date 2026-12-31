@@ -3,6 +3,7 @@ import { CalendarClock, FolderPlus, ListChecks, LogIn, MessageSquare } from 'luc
 import type { JobChain } from '../types';
 import { folderChains, type AgentState } from '../utils/start-screen';
 import { ChainPill } from './JobChainUi';
+import { PlanBadge } from './PlanBadge';
 import '../styles/start-screen.css';
 
 export interface StarterCard {
@@ -104,6 +105,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ onboardingCard, folder
                     <button type="button" className="start-screen-chain-title" onClick={() => folder.onOpenChain(chain.id)}>
                       {chain.title}
                     </button>
+                    <PlanBadge link={chain.planLink} workspaceId={chain.workspaceId} />
                     <ChainPill chain={chain} onClick={() => folder.onOpenChain(chain.id)} />
                   </li>
                 ))}

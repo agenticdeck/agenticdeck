@@ -86,7 +86,7 @@ async function ensureLocalAuthCookie(): Promise<void> {
   await localAuthCookieReady;
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = await buildApiHeaders(init?.headers, 'application/json');
   const res = await fetch(url, {
     ...init,
@@ -1053,6 +1053,7 @@ export const api = {
     waitForCiChecks?: boolean;
     /** Chain ids to wait for; the chain stays `queued` until then. */
     startAfter?: string[];
+    planLink?: import('./types').ChainPlanLink;
     jobs: Array<
       Partial<import('./types').ChainJobSettings> & {
         id?: string;

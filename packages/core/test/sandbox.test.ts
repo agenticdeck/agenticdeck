@@ -256,7 +256,7 @@ describe('wrapCommandForSandbox (mode: container)', () => {
         uid: 1001,
         gid: 1001,
         resolveBinary: (bin) => (bin === 'podman' ? '/usr/bin/podman' : null),
-        pathExists: (p) => p === path.resolve('/opt/tools'),
+        pathExists: (p) => p === '/opt/tools',
       }
     );
 
@@ -265,7 +265,7 @@ describe('wrapCommandForSandbox (mode: container)', () => {
     expect(wrapped.args).toContain('--userns=keep-id');
     expect(wrapped.args).not.toContain('--network=none');
     expect(wrapped.args).toContain(`${mainGitDir}:${mainGitDir}`);
-    expect(wrapped.args).toContain(`${path.resolve('/opt/tools')}:${path.resolve('/opt/tools')}:ro`);
+    expect(wrapped.args).toContain('/opt/tools:/opt/tools:ro');
     expect(wrapped.args.slice(-3)).toEqual(['alpine:3.20', 'git', 'diff']);
   });
 

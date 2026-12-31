@@ -154,10 +154,11 @@ describe('Shell output filter', () => {
   it('saves raw output to ctx.overflowDir and appends a pointer when significant noise is filtered', async () => {
     const { overflowDir, ctx } = await makeTempCtx();
     const script = [
+      'const esc = String.fromCharCode(27);',
       'for (let i = 0; i < 20; i++) {',
-      '  console.log("\\x1b[32m ✓ suite-" + i + ".test.ts (3 tests) 10ms\\x1b[0m");',
+      "  console.log(esc + '[32m ✓ suite-' + i + '.test.ts (3 tests) 10ms' + esc + '[0m');",
       '}',
-      'console.log("Test Files  20 passed (20)");',
+      "console.log('Test Files  20 passed (20)');",
     ].join(' ');
 
     const res = await runCommandTool.execute(

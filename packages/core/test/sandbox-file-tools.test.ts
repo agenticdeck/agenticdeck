@@ -156,6 +156,24 @@ describe('resolveWorkspacePath and file tools across target kinds', () => {
     const res = await readFileTool.execute({ path: '..notes.txt' }, makeCtx({ sandbox: SANDBOX_ON }), 'r');
     expect(res.content).toContain('dotdot file');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'handles workspaces reached via a symlinked alias (same shape as Windows 8.3 / macOS /var paths)',
+    async () => {
+      const wsAlias = path.join(root, 'ws-alias');
+      await fs.symlink(ws, wsAlias);
+      const ctx = makeCtx({ workspacePath: wsAlias, sandbox: SANDBOX_ON });
+
+      // Write creating nested folders + read via relative, alias-absolute, and real-absolute paths
+      expect((await writeFileTool.execute({ path: 'nested/sub/a.txt', content: 'from-alias\n' }, ctx, 'w1')).isError).toBeFalsy();
+      expect((await readFileTool.execute({ path: 'nested/sub/a.txt' }, ctx, 'r1')).content).toContain('from-alias');
+      expect((await readFileTool.execute({ path: path.join(ws, 'nested', 'sub', 'a.txt') }, ctx, 'r2')).content).toContain('from-alias');
+
+      // Outside paths and escaping links remain blocked
+      await expect(readFileTool.execute({ path: outsideSecret }, ctx, 'r_out')).rejects.toThrow(/boundary/);
+      await expect(writeFileTool.execute({ path: '../outside/pwn.txt', content: 'no' }, ctx, 'w_out')).rejects.toThrow(/boundary/);
+    }
+  );
 });
 
 describe('Gap: search_code tool and code-index.ts', () => {

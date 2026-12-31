@@ -56,6 +56,7 @@ import { ChatMessage, CodeBlockActionsContext } from './components/ChatMessage';
 import { ChatLinkContext } from './components/ChatLink';
 import { LocalImageLightbox, type LocalImagePreview } from './components/LocalImageLightbox';
 import { ActivityModal } from './components/ActivityModal';
+import { SavePlanButton, usePlanChat } from './components/PlanChatActions';
 import { SidebarMoreMenu } from './components/SidebarMoreMenu';
 import type { ActivityTab } from './utils/sidebar-menu';
 import { SidebarNavControls } from './components/SidebarNavControls';
@@ -205,6 +206,8 @@ import { RulesetSetupModal } from './components/RulesetSetupModal';
 import { rulesetStatusFromHealth, summarizeManagedPlanStatus } from './utils/ruleset-setup';
 import type { RulesetPlanResponse } from './types';
 import { ChainNoteCard, ChainPill, DeleteJobChainDialog, JobChainPanel, RunAsChainDialog } from './components/JobChainUi';
+import { PlanBadge } from './components/PlanBadge';
+import { notifyPlanChanged, onOpenPlanRequest } from './utils/plan-nav';
 import { UntrustedWorkspaceBanner } from './components/UntrustedWorkspaceBanner';
 import {
   COLLAPSED_CHAINS_STORAGE_KEY,
@@ -219,7 +222,7 @@ import {
   toggleCollapsedChain,
   type SidebarItem,
 } from './utils/job-chains';
-import type { ParsedJob } from './utils/job-blocks';
+import { parseJobBlocks, type ParsedJob } from './utils/job-blocks';
 import {
   BUILTIN_RULESET_ID,
   buildLegacyRulesCleanupPrompt,
@@ -1089,6 +1092,10 @@ export const App: React.FC = () => {
             setMessages((prev) => (prev.some((m) => m.id === note.id) ? prev : [...prev, note]));
           }
           void refreshSessionList();
+          return;
+        }
+        if (evt.type === 'project_plan_changed') {
+          notifyPlanChanged(evt);
           return;
         }
         if (evt.type === 'job_chain_deleted') {
@@ -2559,6 +2566,23 @@ export const App: React.FC = () => {
     return map;
   }, [checkpoints]);
 
+  // Plan chats: "Save as plan" under the reply with the plan, "Review jobs" under a job list
+  const planChat = usePlanChat(activeSession?.id, running, messages.length);
+  const planReplyTurnId = planChat?.draft ? messages.find((m) => m.id === planChat.draft!.messageId)?.turnId : undefined;
+  const handleReviewJobs = async (jobList: { sessionId: string; messageId: string }) => {
+    const source = sessions.find((s) => s.id === jobList.sessionId);
+    if (!source) throw new Error('The job-list chat is not available any more.');
+    const data = await api.getSessionMessages(source.id);
+    const turnId = data.messages.find((m) => m.id === jobList.messageId)?.turnId;
+    // The same text "Run as chain" under the reply reads
+    const text = data.messages
+      .filter((m) => m.turnId === turnId && m.role === 'assistant' && m.content.trim())
+      .map((m) => m.content.trim())
+      .join('\n\n');
+    const jobs = parseJobBlocks(text);
+    if (jobs.length === 0) throw new Error('That reply has no readable job list any more.');
+    setChainDialog({ jobs, source });
+  };
   const usageByTurn = useMemo(() => new Map(turnUsage.map((u) => [u.turnId, u])), [turnUsage]);
   const chatUsageTotal = useMemo(() => (turnUsage.length > 0 ? sumTurnUsage(turnUsage) : null), [turnUsage]);
   const lastTurnUsage = turnUsage.length > 0 ? turnUsage[turnUsage.length - 1] : null;
@@ -2567,6 +2591,8 @@ export const App: React.FC = () => {
     setMobileSidebarOpen(false);
     setActivityTab(tab);
   };
+  // A plan badge was clicked somewhere
+  useEffect(() => onOpenPlanRequest(() => openActivityWindow('plans')), []);
   const runningChatCount = sessions.filter((s) => s.running).length;
   const waitingChatCount = sessions.filter((s) => s.running && s.waitingForApproval).length;
 
@@ -3172,7 +3198,10 @@ export const App: React.FC = () => {
           >
             {chainCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             <ListOrdered size={12} />
-            <span className="chain-group-title">{chain.title}</span>
+            <span className="chain-group-name">
+              <span className="chain-group-title">{chain.title}</span>
+              <PlanBadge link={chain.planLink} workspaceId={chain.workspaceId} />
+            </span>
             {chainCollapsed && childSessions.length > 0 && (
               <span className="chain-group-count" title={`${childSessions.length} hidden chats`}>
                 {childSessions.length}
@@ -4188,6 +4217,19 @@ export const App: React.FC = () => {
                         onDelete={handleDeleteMessage}
                         onRerun={handleRerunMessage}
                         onRunAsChain={msg.role === 'assistant' ? openRunAsChain : undefined}
+                        planJobList={planChat?.kind === 'jobs'}
+                        extraActions={
+                          planChat &&
+                          msg.role === 'assistant' &&
+                          msg.turnId === planReplyTurnId &&
+                          lastAssistantIdByTurn.get(msg.turnId) === msg.id ? (
+                            <SavePlanButton
+                              chat={planChat}
+                              disabled={running}
+                              onNotice={(kind, text) => setBanner({ kind, text })}
+                            />
+                          ) : undefined
+                        }
                         turnUsage={
                           msg.role === 'assistant' && lastAssistantIdByTurn.get(msg.turnId) === msg.id
                             ? usageByTurn.get(msg.turnId)
@@ -4967,6 +5009,12 @@ export const App: React.FC = () => {
             if (sess) void handleSelectSession(sess);
           }}
           onClose={() => setActivityTab(null)}
+          onOpenChain={setChainPanelId}
+          onPlanChatStarted={(session) => {
+            // The turn already started: take the chat with its running state from the daemon
+            void refreshSessionList().then(() => handleSelectSession(session));
+          }}
+          onReviewJobs={handleReviewJobs}
         />
       )}
 

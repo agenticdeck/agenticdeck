@@ -1,6 +1,7 @@
 import React from 'react';
 import { GitBranch, ListChecks, ListOrdered, Loader2, MessageSquare, PauseCircle, ShieldAlert, TriangleAlert } from 'lucide-react';
 import type { JobChain } from '../types';
+import { PlanBadge } from './PlanBadge';
 import {
   CONFIDENCE_LABELS,
   attentionCards,
@@ -163,6 +164,14 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
                     <span className="activity-state">{CARD_ICONS[card.kind]}</span>
                     <span className="activity-main">
                       <span className="activity-title">{card.title}</span>
+                      <PlanBadge
+                        link={card.kind === 'blocked' ? card.planLink : card.chain?.planLink}
+                        workspaceId={
+                          card.kind === 'blocked'
+                            ? jobChains.find((c) => c.planLink === card.planLink)?.workspaceId
+                            : card.chain?.workspaceId
+                        }
+                      />
                       <span className="attention-detail">
                         {card.detail}
                         {card.kind !== 'blocked' && card.behind > 0 ? ` · ${card.behind} blocked behind it` : ''}
@@ -235,6 +244,8 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
                       <span className="activity-elapsed">{formatElapsed(now - e.startedAt)}</span>
                     </span>
                   </button>
+                  {/* Outside the row button, so the badge can be a button of its own */}
+                  <PlanBadge link={chainJob?.chain.planLink} workspaceId={chainJob?.chain.workspaceId} />
                 </li>
               );
             })}

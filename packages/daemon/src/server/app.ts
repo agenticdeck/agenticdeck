@@ -125,6 +125,7 @@ import { TerminalHandoffError } from '../runtime/terminal-handoff.js';
 import { PlanApprovalError } from '../runtime/plan-first.js';
 import { readLocalImage } from './local-image.js';
 import { registerAuditRoutes } from './audit-routes.js';
+import { registerProjectPlanRoutes } from './project-plan-routes.js';
 import {
   applyRulesetForWorkspace,
   buildRulesetPlanResponse,
@@ -1594,6 +1595,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   app.get('/api/activity', (c) => c.json({ entries: sessions.activity() }));
 
   registerAuditRoutes(app, db);
+  registerProjectPlanRoutes(app, sessions.projectPlans);
 
   // Planned work, finish times and predicted quota use (no model calls)
   app.get('/api/forecast', async (c) => c.json(await sessions.forecast()));
@@ -1742,11 +1744,13 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
         sessions.queue.removeSession(id);
         await sessions.native.deleteSessionSlots(id).catch(() => {});
         sessions.chains.onSessionDeleted(id);
+        sessions.projectPlans.refreshKnown();
         return c.json({ deleted: ok, undoable: ok });
       }
     }
     const ok = await deleteSessionById(id);
     sessions.chains.onSessionDeleted(id);
+    sessions.projectPlans.refreshKnown();
     return c.json({ deleted: ok, undoable: false });
   });
 
@@ -1754,6 +1758,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
     const id = c.req.param('id');
     const session = db.restoreSession(id);
     if (!session) return c.json({ error: 'Session not found or not deleted' }, 404);
+    sessions.projectPlans.refreshKnown();
     return c.json({ session });
   });
 
@@ -1913,6 +1918,7 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       maxVerifyRetries: body.maxVerifyRetries,
       allowSensitiveEdits: body.allowSensitiveEdits === true,
       deliveryMode: body.deliveryMode,
+      planLink: body.planLink,
       prBaseBranch: body.prBaseBranch,
       prDraft: body.prDraft,
       waitForCiChecks: body.waitForCiChecks,
@@ -1922,6 +1928,8 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
   };
   app.post('/api/job-chains', async (c) => {
     const input = await chainInput(c);
+    // A chain made from a phase's job-list chat belongs to that phase
+    input.planLink ??= sessions.projectPlans.chainLink(input.sourceSessionId);
     return chainRoute(c, () => sessions.chains.create(input), 201);
   });
   // Read-only: the forecast if this unsaved chain started now (no model calls, nothing stored)

@@ -31,6 +31,7 @@ async function initTempRepo(): Promise<{ repoRoot: string; worktreeDir: string }
   const worktreeDir = path.join(base, 'wt');
   await fs.mkdir(repoRoot, { recursive: true });
   await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoRoot });
+  await execFileAsync('git', ['config', 'core.autocrlf', 'false'], { cwd: repoRoot });
   await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
   await execFileAsync('git', ['config', 'user.name', 'Test User'], { cwd: repoRoot });
   await fs.writeFile(path.join(repoRoot, 'README.md'), '# Test\n', 'utf8');
@@ -270,7 +271,8 @@ describe('runWorktreeSetup', () => {
     expect(okRes.ok).toBe(true);
     expect(okRes.output).toContain('step2 ok');
     const content = await fs.readFile(path.join(worktreePath, 'order.txt'), 'utf8');
-    expect(content.trimEnd().split('\n')).toEqual([await fs.realpath(worktreePath), '1', '2']);
+    const lines = content.trimEnd().split(/\r?\n/);
+    expect([await fs.realpath(lines[0]!), ...lines.slice(1)]).toEqual([await fs.realpath(worktreePath), '1', '2']);
 
     // Failure stops remaining commands
     const failRaw = JSON.stringify({

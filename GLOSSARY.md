@@ -40,92 +40,95 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 | Feature | Section | Lines |
 | --- | --- | --- |
-| Local-model agent loop | Chat & agent backends | L135-L182 |
-| Repo map (workspace outline for local models) | Chat & agent backends | L184-L200 |
-| Import graph (`code_impact` tool for local models) | Chat & agent backends | L202-L219 |
-| Local model runner: built-in engine, LM Studio or OpenAI-compatible endpoint | Chat & agent backends | L221-L243 |
-| Built-in engine ("native models", lightweight LM Studio) | Chat & agent backends | L245-L278 |
-| Helper model (built-in engine) | Chat & agent backends | L280-L296 |
-| Claude Code CLI backend | Chat & agent backends | L298-L336 |
-| Antigravity CLI backend (`agy`) | Chat & agent backends | L338-L374 |
-| Codex CLI backend | Chat & agent backends | L376-L433 |
-| Turn outcomes & failed turns | Chat & agent backends | L435-L465 |
-| CLI history import | Chat & agent backends | L467-L475 |
-| Continue in terminal (Claude Code, Antigravity, Codex chats) | Chat & agent backends | L477-L499 |
-| Tools available to local models | Chat & agent backends | L501-L525 |
-| Subagents (local) | Chat & agent backends | L527-L558 |
-| Skills (local) | Chat & agent backends | L560-L576 |
-| Hooks (local) | Chat & agent backends | L578-L599 |
-| Code diagnostics (language servers for local models) | Chat & agent backends | L601-L619 |
-| Search by meaning (embeddings index for local models) | Chat & agent backends | L621-L639 |
-| Permission rules (per-folder allow / deny) | Chat & agent backends | L641-L666 |
-| Chats, rename, delete, groups | Chat features | L672-L694 |
-| Chat navigation & notifications (sidebar header Back / Forward & Bell) | Chat features | L696-L712 |
-| Resizable sidebar | Chat features | L714-L725 |
-| New Chat button & default folder | Chat features | L727-L731 |
-| First-run onboarding card | Chat features | L733-L742 |
-| Start screen (empty states) | Chat features | L744-L756 |
-| Message actions (copy / edit / retry / delete) | Chat features | L758-L772 |
-| Per-chat settings (⚙ next to the rename pencil) | Chat features | L774-L788 |
-| Settings dialog | Chat features | L790-L810 |
-| System prompt presets & project instructions | Chat features | L812-L821 |
-| Project rulesets (Settings box + top-bar ⋯ menu Ruleset picker) | Chat features | L823-L838 |
-| Thinking control | Chat features | L840-L846 |
-| Model pickers | Chat features | L848-L858 |
-| Agent handover (switching agents mid-chat) | Chat features | L860-L877 |
-| Attachments | Chat features | L879-L884 |
-| Usage meter (bottom right) | Chat features | L886-L897 |
-| Per-turn tokens & cost | Chat features | L899-L915 |
-| Audit log & audit bundles | Chat features | L917-L931 |
-| Activity board | Chat features | L933-L964 |
-| Live activity restore (coming back to a running chat) | Chat features | L966-L986 |
-| Top bar overflow menu | Chat features | L988-L1001 |
-| Agent menu (top bar) | Chat features | L1003-L1021 |
-| Chat scrolling | Chat features | L1023-L1027 |
-| Slash commands (`/btw`, `/mcp`, `/model`, `/effort`, `/compact`, `/clear`, `/undo`) | Chat features | L1029-L1060 |
-| Saved prompts (reusable `/` prompts per folder) | Chat features | L1062-L1076 |
-| `@` mentions (`@file`, `@folder/`, `@diff`, `@process`) | Chat features | L1078-L1096 |
-| Live plan checklist (above the composer) | Chat features | L1098-L1115 |
-| Plan first (per-chat switch in the composer) | Chat features | L1117-L1136 |
-| In-app dialogs (confirm / prompt) | Chat features | L1138-L1152 |
-| Composer | Chat features | L1154-L1182 |
-| Voice input (local speech-to-text, whisper.cpp) | Chat features | L1184-L1205 |
-| Job chains (job prompts run sequentially or in parallel worktrees, each in a new chat) | Chat features | L1209-L1259 |
-| Headless chain runner (`local_code run-chain`) | Chat features | L1261-L1269 |
-| Schedules (prompts or job chains that start by themselves) | Chat features | L1271-L1291 |
-| Forecast (planned work & finish times) | Chat features | L1293-L1321 |
-| Quota run-out prediction | Chat features | L1323-L1340 |
-| Code review (read-only review of a branch, PR or turn) | Git & GitHub | L1344-L1368 |
-| Checkpoints / Undo turn | Git & GitHub | L1370-L1379 |
-| Change review (per-hunk Accept / Reject) | Git & GitHub | L1381-L1392 |
-| Isolated worktree chats | Git & GitHub | L1394-L1410 |
-| Always push (auto commit & push on a work branch) | Git & GitHub | L1412-L1436 |
-| Turn file tracking (per-folder registry of running turns) | Git & GitHub | L1438-L1463 |
-| Git panel (right drawer) | Git & GitHub | L1465-L1493 |
-| Chat sync (format, encryption, merge planner, git branch, daemon API, recap, UI) | Git & GitHub | L1495-L1523 |
-| GitHub sign-in & tools setup | Git & GitHub | L1525-L1544 |
-| Agent CLI install | Git & GitHub | L1546-L1561 |
-| Shell output compression (rtk-oss) | Git & GitHub | L1563-L1578 |
-| Agent CLI updates | Git & GitHub | L1580-L1601 |
-| MCP servers & Blender MCP | Integrations & tools | L1607-L1623 |
-| Godot MCP | Integrations & tools | L1625-L1641 |
-| Godot visual check ("Check game visually") | Integrations & tools | L1643-L1657 |
-| Dev processes & preview | Integrations & tools | L1659-L1668 |
-| Browser testing | Integrations & tools | L1670-L1685 |
-| Phone remote (pairing) | Phone remote & security | L1691-L1711 |
-| Origin protection (local API) | Phone remote & security | L1713-L1725 |
-| Verified downloads | Phone remote & security | L1727-L1738 |
-| Workspace Trust & security profile | Phone remote & security | L1740-L1759 |
-| Baseline safety, env hygiene & OS sandbox (core) | Phone remote & security | L1761-L1781 |
-| Local daemon auth | Phone remote & security | L1783-L1791 |
-| App self-update | App shell & builds | L1810-L1821 |
-| About & license files | App shell & builds | L1823-L1835 |
-| Media rig (landing page screenshots and videos) | App shell & builds | L1837-L1862 |
-| Public source export | App shell & builds | L1864-L1877 |
-| Public release | App shell & builds | L1879-L1894 |
-| VirusTotal scans | App shell & builds | L1896-L1908 |
-| Public docs and third-party notices | App shell & builds | L1910-L1923 |
-| Local eval harness | App shell & builds | L1925-L1932 |
+| Local-model agent loop | Chat & agent backends | L138-L185 |
+| Repo map (workspace outline for local models) | Chat & agent backends | L187-L203 |
+| Import graph (`code_impact` tool for local models) | Chat & agent backends | L205-L222 |
+| Local model runner: built-in engine, LM Studio or OpenAI-compatible endpoint | Chat & agent backends | L224-L246 |
+| Built-in engine ("native models", lightweight LM Studio) | Chat & agent backends | L248-L281 |
+| Helper model (built-in engine) | Chat & agent backends | L283-L299 |
+| Claude Code CLI backend | Chat & agent backends | L301-L339 |
+| Antigravity CLI backend (`agy`) | Chat & agent backends | L341-L377 |
+| Codex CLI backend | Chat & agent backends | L379-L436 |
+| Turn outcomes & failed turns | Chat & agent backends | L438-L468 |
+| CLI history import | Chat & agent backends | L470-L478 |
+| Continue in terminal (Claude Code, Antigravity, Codex chats) | Chat & agent backends | L480-L502 |
+| Tools available to local models | Chat & agent backends | L504-L528 |
+| Subagents (local) | Chat & agent backends | L530-L561 |
+| Skills (local) | Chat & agent backends | L563-L579 |
+| Hooks (local) | Chat & agent backends | L581-L602 |
+| Code diagnostics (language servers for local models) | Chat & agent backends | L604-L622 |
+| Search by meaning (embeddings index for local models) | Chat & agent backends | L624-L642 |
+| Permission rules (per-folder allow / deny) | Chat & agent backends | L644-L669 |
+| Chats, rename, delete, groups | Chat features | L675-L698 |
+| Chat navigation & notifications (sidebar header Back / Forward & Bell) | Chat features | L700-L716 |
+| Resizable sidebar | Chat features | L718-L729 |
+| New Chat button & default folder | Chat features | L731-L735 |
+| First-run onboarding card | Chat features | L737-L746 |
+| Start screen (empty states) | Chat features | L748-L760 |
+| Message actions (copy / edit / retry / delete) | Chat features | L762-L779 |
+| Per-chat settings (⚙ next to the rename pencil) | Chat features | L781-L795 |
+| Settings dialog | Chat features | L797-L817 |
+| System prompt presets & project instructions | Chat features | L819-L828 |
+| Project rulesets (Settings box + top-bar ⋯ menu Ruleset picker) | Chat features | L830-L845 |
+| Thinking control | Chat features | L847-L853 |
+| Model pickers | Chat features | L855-L865 |
+| Agent handover (switching agents mid-chat) | Chat features | L867-L884 |
+| Attachments | Chat features | L886-L891 |
+| Usage meter (bottom right) | Chat features | L893-L904 |
+| Per-turn tokens & cost | Chat features | L906-L922 |
+| Audit log & audit bundles | Chat features | L924-L938 |
+| Activity board | Chat features | L940-L973 |
+| Live activity restore (coming back to a running chat) | Chat features | L975-L995 |
+| Top bar overflow menu | Chat features | L997-L1010 |
+| Agent menu (top bar) | Chat features | L1012-L1030 |
+| Chat scrolling | Chat features | L1032-L1036 |
+| Slash commands (`/btw`, `/mcp`, `/model`, `/effort`, `/compact`, `/clear`, `/undo`) | Chat features | L1038-L1069 |
+| Saved prompts (reusable `/` prompts per folder) | Chat features | L1071-L1085 |
+| `@` mentions (`@file`, `@folder/`, `@diff`, `@process`) | Chat features | L1087-L1105 |
+| Live plan checklist (above the composer) | Chat features | L1107-L1124 |
+| Plan first (per-chat switch in the composer) | Chat features | L1126-L1146 |
+| In-app dialogs (confirm / prompt) | Chat features | L1148-L1162 |
+| Composer | Chat features | L1164-L1192 |
+| Voice input (local speech-to-text, whisper.cpp) | Chat features | L1194-L1215 |
+| Job chains (job prompts run sequentially or in parallel worktrees, each in a new chat) | Chat features | L1219-L1273 |
+| Plan file format (ProjectPlan, `docs/plans/<slug>.md`) | Chat features | L1275-L1282 |
+| Plan service (ProjectPlan, daemon) | Chat features | L1284-L1300 |
+| Plans tab | Chat features | L1302-L1316 |
+| Headless chain runner (`local_code run-chain`) | Chat features | L1318-L1326 |
+| Schedules (prompts or job chains that start by themselves) | Chat features | L1328-L1348 |
+| Forecast (planned work & finish times) | Chat features | L1350-L1378 |
+| Quota run-out prediction | Chat features | L1380-L1397 |
+| Code review (read-only review of a branch, PR or turn) | Git & GitHub | L1401-L1425 |
+| Checkpoints / Undo turn | Git & GitHub | L1427-L1436 |
+| Change review (per-hunk Accept / Reject) | Git & GitHub | L1438-L1449 |
+| Isolated worktree chats | Git & GitHub | L1451-L1467 |
+| Always push (auto commit & push on a work branch) | Git & GitHub | L1469-L1494 |
+| Turn file tracking (per-folder registry of running turns) | Git & GitHub | L1496-L1522 |
+| Git panel (right drawer) | Git & GitHub | L1524-L1553 |
+| Chat sync (format, encryption, merge planner, git branch, daemon API, recap, UI) | Git & GitHub | L1555-L1583 |
+| GitHub sign-in & tools setup | Git & GitHub | L1585-L1604 |
+| Agent CLI install | Git & GitHub | L1606-L1621 |
+| Shell output compression (rtk-oss) | Git & GitHub | L1623-L1638 |
+| Agent CLI updates | Git & GitHub | L1640-L1661 |
+| MCP servers & Blender MCP | Integrations & tools | L1667-L1683 |
+| Godot MCP | Integrations & tools | L1685-L1701 |
+| Godot visual check ("Check game visually") | Integrations & tools | L1703-L1717 |
+| Dev processes & preview | Integrations & tools | L1719-L1728 |
+| Browser testing | Integrations & tools | L1730-L1745 |
+| Phone remote (pairing) | Phone remote & security | L1751-L1771 |
+| Origin protection (local API) | Phone remote & security | L1773-L1785 |
+| Verified downloads | Phone remote & security | L1787-L1798 |
+| Workspace Trust & security profile | Phone remote & security | L1800-L1819 |
+| Baseline safety, env hygiene & OS sandbox (core) | Phone remote & security | L1821-L1841 |
+| Local daemon auth | Phone remote & security | L1843-L1851 |
+| App self-update | App shell & builds | L1870-L1881 |
+| About & license files | App shell & builds | L1883-L1895 |
+| Media rig (landing page screenshots and videos) | App shell & builds | L1897-L1922 |
+| Public source export | App shell & builds | L1924-L1937 |
+| Public release | App shell & builds | L1939-L1954 |
+| VirusTotal scans | App shell & builds | L1956-L1968 |
+| Public docs and third-party notices | App shell & builds | L1970-L1983 |
+| Local eval harness | App shell & builds | L1985-L1992 |
 <!-- glossary-index:end -->
 
 ---
@@ -750,24 +753,27 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Agent menu (top bar)** (`ProviderAuthModal`, `antigravityLocked`, `lockedLoginText`)
   - **Composer** (composer focus, per-chat drafts, starter prompts)
   - **First-run onboarding card** (`onboardingCard` replaces the start screen while shown)
-  - **Job chains** (`jobChains`, `ChainPill`, `JobChainPanel`)
+  - **Job chains** (`jobChains`, `ChainPill`, `JobChainPanel`, plan badge)
   - **Plan first** (`handlePlanAndRun` enables `planFirst` and prefills a chain-format prompt)
   - **Schedules** (Schedule action opens the Schedules tab)
 - **Used by:** none
 - **Tests:** `web/test/start-screen.test.ts`.
 
 ### Message actions (copy / edit / retry / delete)
-- **What:** Under prompts: copy, edit (resend from there), retry (resend unchanged from there, after an "Are you sure?" confirm), delete (whole turn). Under replies: copy (all text of the turn), retry, delete (reply only). Each code block in a reply has its own copy button (`CodeBlock`), which copies only that block, and a **New chat** button beside it: it opens a chat in the same folder with the same agent, local model, Claude/Antigravity model, effort, approval mode and MCP servers, and puts the block's text in that chat's composer draft (not sent). The button only shows inside the chat view (`CodeBlockActionsContext`, provided in `App.tsx`; `handleNewChatWithText`, settings from `web/src/utils/new-chat-from.ts`). **Run as chain** shows under a reply whose turn text holds two or more numbered job blocks (bold title + code block, `parseJobBlocks` in `web/src/utils/job-blocks.ts`); it opens the Run as chain dialog (see **Job chains**).
-- **Where:** `web/src/components/ChatMessage.tsx` (`MessageActions`), `App.tsx` (`handleDeleteMessage`, `handleRerunMessage`), `SessionManager.deleteMessage` / `rerunFrom`, routes `DELETE /api/sessions/:id/messages/:mid`, `POST .../rerun`.
+- **What:** Under prompts: copy, edit (resend from there), retry (resend unchanged from there, after an "Are you sure?" confirm), delete (whole turn). Under replies: copy (all text of the turn), retry, delete (reply only). Each code block in a reply has its own copy button (`CodeBlock`), which copies only that block, and a **New chat** button beside it: it opens a chat in the same folder with the same agent, local model, Claude/Antigravity model, effort, approval mode and MCP servers, and puts the block's text in that chat's composer draft (not sent). The button only shows inside the chat view (`CodeBlockActionsContext`, provided in `App.tsx`; `handleNewChatWithText`, settings from `web/src/utils/new-chat-from.ts`). **Run as chain** shows under a reply whose turn text holds two or more numbered job blocks (bold title + code block, `parseJobBlocks` in `web/src/utils/job-blocks.ts`); it opens the Run as chain dialog (see **Job chains**). In a plan's drafting chat the reply with the plan also has **Save as plan** (then **Update plan**, which shows the difference first, or **Saved as plan**, which opens the plan). In a job-list chat **Run as chain** reads **Review jobs** and shows for a single job too.
+- **Where:** `web/src/components/ChatMessage.tsx` (`MessageActions`), `App.tsx` (`handleDeleteMessage`, `handleRerunMessage`), `SessionManager.deleteMessage` / `rerunFrom`, routes `DELETE /api/sessions/:id/messages/:mid`, `POST .../rerun`. Plan chats: `web/src/components/PlanChatActions.tsx` (`usePlanChat`, `SavePlanButton`); `ChatMessage` props `planJobList`, `extraActions`.
 - **Depends on:** The New chat button also depends on `POST /api/sessions`, `PATCH /api/sessions/:id` (see **Chats, rename, delete, groups**) and the per-chat drafts of **Composer**.
   - CLI session ids: edits **detach** the native CLI session, and the next turn replays the transcript (`withCliHistory`)
   - **In-app dialogs** (delete, retry)
   - **Job chains**
+  - **Plan service (ProjectPlan, daemon)**
+  - **Plans tab**
   - stored attachments (images re-read from `savedPath`)
   - **Turn outcomes & failed turns**
 - **Used by:**
   - **Continue in terminal**
   - **Job chains** (same settings rules in `jobSettingsFrom` and the web `jobDefaultsFrom`, except `approvalMode` defaults to `auto-edit`, or `auto-all` in a trusted folder that allows autonomous Auto-All; keep in sync; the Run as chain button lives here)
+  - **Plans tab**
   - **Project rulesets** (sync-all chats copy the open chat's settings)
   - **Turn outcomes & failed turns**
 - **Tests:** `daemon/test/message-actions.test.ts`, `web/test/new-chat-from.test.ts`, `web/test/job-blocks.test.ts`.
@@ -933,9 +939,10 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 
 ### Activity board
 - **What:** the sidebar row next to New Chat has **Activity** (`#btn-activity-board`, pulse icon), **Dashboard** (`#btn-dashboard`) and a ⋯ menu (`#btn-sidebar-more`, holds **Import & resume CLI chats**, see **CLI history import**); the icon buttons wrap under New Chat on a narrow sidebar. Activity and Dashboard open the same window on their own tab, and switching tabs keeps it open. The Activity button shows a badge with the number of running chats (amber when one waits for approval).
-  - **Activity tab** (summary, actionable): four cards (active now; planned work still to start and blocked; estimated finish as time from now and clock time, with confidence; quota outlook = highest 5-hour and weekly plan windows per agent with compact reset countdowns like `95% / 3d`, current values only); **Needs attention** (chats waiting for approval, then paused or pausing job chains, then other blocked work; work blocked behind a listed chain or chat is counted on its card) with **Open chat**, **Pause chain** / **Resume chain**, **Auto-resume** and **Agent fallback**; **Running chats** across workspaces: title, workspace, agent, branch, plan progress (`3/5 steps`, when the chat has a plan), chain title and `job 2/4`, state ("Running" / "Waiting for approval: <tool>") and elapsed time. Waiting chats come first; clicking a row opens that chat.
+  - **Activity tab** (summary, actionable): four cards (active now; planned work still to start and blocked; estimated finish as time from now and clock time, with confidence; quota outlook = highest 5-hour and weekly plan windows per agent (or per quota group when an agent has multiple groups, such as Antigravity's Gemini vs Claude/GPT pools) with compact reset countdowns like `95% / 3d`, current values only); **Needs attention** (chats waiting for approval, then paused or pausing job chains, then other blocked work; work blocked behind a listed chain or chat is counted on its card) with **Open chat**, **Pause chain** / **Resume chain**, **Auto-resume** and **Agent fallback**; **Running chats** across workspaces: title, workspace, agent, branch, plan progress (`3/5 steps`, when the chat has a plan), chain title and `job 2/4`, state ("Running" / "Waiting for approval: <tool>") and elapsed time. Waiting chats come first; clicking a row opens that chat.
   - **Dashboard tab** (full report): planned work grouped **By workspace** (and chain / queued messages / schedules / chats) or **By agent**, including queued turns and schedules due in 24 h, each with its time left, start / end and basis ("based on 24 past runs" / "rough estimate"), blocked work with its reason; a timeline with one lane per workspace (parallel work stacks in sub-rows), a "now" line, running (solid) and planned (dashed) blocks, replaced by a list on phones; quota per agent (current % per window, headroom, reset countdown, planned and blocked jobs; local models show "No quota"). Loading, empty and error states. Both tabs also show the predicted quota use (see **Quota run-out prediction**).
   - **Schedules tab**: hosts `SchedulesPanel` (create, edit, enable, run now, delete schedules).
+  - **Plans tab** (beside Activity, Dashboard and Schedules; `ACTIVITY_TABS` in `web/src/utils/sidebar-menu.ts`): see **Plans tab**.
   - Both Activity and Dashboard tabs refresh on `session_status` and job chain updates, with a 30 s safety poll, only while the window is open. Antigravity quotas are asked for only when the window opens and on the Dashboard's Refresh button, never with `refresh=1`, so the daemon's 60 s cache decides whether `agy usage` runs.
 - **Where:** `SessionManager.activity()` (adds `planProgress` from the session's plan) / `isWaitingForApproval()` (tracks `tool_approval_required` / `_resolved` events per running chat in `waitingApprovals`, cleared in `startRun` / `endRun`) and `session_status { waitingForApproval }` sent to every window; `GET /api/activity`; `GET /api/sessions` adds `waitingForApproval`; UI `web/src/components/ActivityModal.tsx` (tabs: Activity, Dashboard, Schedules; shares one `useActivityData.ts` hook: activity, forecast, usage), `ActivityBoard.tsx` (Activity tab), `DashboardPanel.tsx` (Dashboard tab), `SchedulesPanel.tsx` (Schedules tab), `ChainQuickActions.tsx`, pure helpers `web/src/utils/dashboard.ts` (formatting, attention cards, grouping, timeline layout, quota, chain actions; `fallbackPatch` is also used by the chain panel), `SidebarMoreMenu.tsx`, `web/src/utils/sidebar-menu.ts` (tab ids, arrow-key moves), buttons in `App.tsx`.
 - **Depends on:** Type `ActivityEntry` duplicated in core and web.
@@ -944,7 +951,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **CLI history import** (its menu entry)
   - **Codex CLI backend**
   - **Forecast (planned work & finish times)** (planned and blocked work, estimates)
-  - **Job chains** (chain labels, pause / resume / toggles through its API, `job_chain_updated`)
+  - **Job chains** (chain labels, pause / resume / toggles through its API, `job_chain_updated`, plan badge)
   - **Live plan checklist (above the composer)** (plan progress)
   - **Local-model agent loop**
   - **Quota run-out prediction**
@@ -959,6 +966,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Forecast (planned work & finish times)**
   - **Job chains** (`fallbackPatch` in the chain panel)
   - **Media rig** (`activity` and `job-chain` scenes)
+  - **Plans tab**
   - **Quota run-out prediction**
   - **Start screen (empty states)** (Schedule action opens the Schedules tab)
   - **Subagents (local)**
@@ -1133,6 +1141,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Used by:**
   - **Composer**
   - **Forecast**
+  - **Plan service (ProjectPlan, daemon)** (drafting and job-list chats use the same read-only turns)
   - **Start screen (empty states)** (Plan and run enables Plan first)
 - **Tests:** `daemon/test/plan-first.test.ts`, `daemon/test/plan-approve-handover.test.ts`, `web/test/plan-first.test.ts`.
 
@@ -1208,10 +1217,10 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 ---
 
 ### Job chains (job prompts run sequentially or in parallel worktrees, each in a new chat)
-- **What:** A chain is a workspace plus ordered jobs (title, prompt, `dependsOn` job IDs, agent, local / Claude / Antigravity model, effort, approval mode, MCP servers); defaults are copied from the source chat (`jobSettingsFrom`, same rules as the **New chat** button in `new-chat-from.ts`, except `approvalMode` defaults to `auto-edit`, or `auto-all` in a trusted folder that allows autonomous Auto-All). The daemon starts each job in a new chat named after its title and sends the prompt with a footer for the model only (`jobFooter`, through `startTurn(…, { modelNote })`; the stored message stays as typed): finish, commit/push per `AGENTS.md` (or commit on the temporary worktree branch without switching/pushing when running in parallel), skip the local build unless it's the last job, end with `JOB DONE` or `JOB BLOCKED: <reason>`. The next job starts only when the turn completed, the turn-end push didn't report `error`, and the reply's last line is `JOB DONE` (`parseJobMarker`). Otherwise the chain pauses with a reason: `blocked`, `error`, `stopped`, `step_limit`, `push_conflict`, `merge_conflict`, `verify_failed`, `usage_limit`, `missing_marker`, `ci_failed` (or `user` from the API). **Verification gate (`verifyCommand`, `maxVerifyRetries` 0..2, default off):** optional shell command run in the job's working directory (worktree or main checkout) after `JOB DONE` and before merging/advancing; pre-filled as an opt-in checkbox in **Run as chain** when the workspace has a configured check command (**Code diagnostics**). On failure, sends a bounded follow-up turn with output filtered via `filterShellOutput` (`verifyRetryPrompt`), capped at 2 retries (`MAX_VERIFY_RETRIES`); when exhausted, pauses with `verify_failed` (surfaced in `JobChainPanel`) without merging the worktree. `runVerifyCommand` runs through the workspace's sandbox (also when running in a worktree) and fails closed: if the sandbox is unavailable, the chain pauses with `error` and that reason without counting as `verify_failed` or triggering a retry turn. **Parallel execution (`allowParallel`, `maxParallel` 1..6, default 3):** when enabled, ready jobs whose `dependsOn` prerequisites are all `done`/`skipped` run concurrently (up to `maxParallel`) in temporary **Isolated worktree chats** (`agenticdeck-chain/<chain>-<job>` via `ChainHost.createJobWorktree`); when each finishes, `ChainHost.mergeJobWorktree` commits any dirty files in the worktree, merges the branch back into the main checkout (cleaning up the worktree and branch, and pushing if **Always push** is on). **Merge conflicts:** the merge is aborted (the main checkout stays clean, the git lock is released) and the worktree kept; the job goes back to `pending` and its own chat gets a new turn in the worktree with `conflictPrompt` (conflicting files, the main checkout's local branch: merge it in, keep both sides' intent, rerun affected tests, commit, don't push / switch branches / discard a side, end with the markers). After `JOB DONE` the merge is retried; `mergeJobWorktree(…, { conflictFiles })` first refuses an unfinished merge, unmerged files or conflict markers left in those files (`job-worktree-merge.ts`). At most `MAX_MERGE_ATTEMPTS` (2) automatic tries per job (`mergeAttempts`, stored with the job; the current conflict in `mergeConflict`), then the chain pauses with `merge_conflict`; `JOB BLOCKED` during a resolution also pauses with `merge_conflict`. Other running jobs continue, dependents wait until the merge succeeds. Pause, cancel, usage limits, agent fallback and restarts work as for any job turn: a continued resolution gets `conflictPrompt` again without using a try. Resume of a `merge_conflict` job resolves again with fresh tries (also for chains stored without `mergeConflict`); if the branch is already in the main checkout (`ChainHost.isJobBranchMerged`: merged by hand, or the branch is gone) the job becomes `done` without a turn, even when its worktree is gone. The chain UI shows "resolving merge conflict" meanwhile (`isResolvingConflict`, `jobStatusLabel`, pill title). Push conflicts are not resolved this way (if the merge already succeeded and removed the worktree before the push failed, `worktreePath` is cleared and `commitSha` kept so resuming never targets the deleted folder). When resuming a job whose worktree folder disappeared on disk, `startJob` recreates it from its branch (pruning stale git worktree records first) if unmerged commits remain or isolation is needed, or clears `worktreePath` (detaching folder-bound CLI session IDs) and continues in the main checkout. Worktrees are used only when the workspace has **Always push** on (otherwise nothing commits a job's changes): without it ready jobs run one at a time in the main checkout in dependency order, and a paused job pauses the chain. Dependencies come from the title notes (`parseJobBlocks`): ranges are expanded, "the previous job" is the one before, and a note that can't be read, or a missing note in a list that has notes, waits for all earlier jobs. If only one job is ready and the main checkout is free (or the folder is not a git repo), it runs directly in the main checkout. If one parallel job pauses while siblings are still running, the chain lets running siblings finish before pausing; clicking **Pause** (`POST /api/job-chains/:id/pause`) immediately aborts any running job turns (keeping their chats and worktrees intact) and pauses the chain with reason `user` so `resume` continues them in their own chats while keeping already-`done` siblings intact. Cyclic `dependsOn` graphs are rejected. Usage limit: a turn error matching `isQuotaError`, or a completed turn whose reply is only a limit notice (`isLimitReply`: the Claude CLI ends the turn normally with "You've hit your 5-hour limit · resets 1am (America/Sao_Paulo)" when the limit hits mid-turn). `resumeAt` from the text (`resetFromError`: `|<unix s>`, ISO date, or wall-clock "resets 1am (zone)"), else the usage windows (`usageResetAt`: Claude `meta:claudeUsage`, `agy usage`, windows past their reset seen as reset via `expireUsageWindows`), else in one hour (`USAGE_RETRY_MS`); with `autoResume` a timer resumes then. With `allowAgentFallback`, a usage limit records the exhausted backend until its reset time and automatically hands the paused job (in the same chat, clearing CLI session IDs so **Agent handover** replays context) and subsequent pending jobs to the next available non-exhausted agent. The user picks who may take over (`fallbackAgents`: up to 3, in priority order, each with an optional model; `parseFallbackAgents`; `FallbackAgentsPicker` under the toggle in the Run as chain dialog and the chain panel; default from `defaultFallbackAgents`: two other cloud CLIs, then the local model). Chains with no list use `fallbackOrder` (cloud CLIs before local model). Availability: `ChainHost.isBackendAvailable`, skipping agents whose usage windows are already full; the chain pauses with the earliest reset time only when no available agent remains. On start, chains stored as `missing_marker` whose reply was a limit notice become `usage_limit` (`reclassifyLimitPause`). A pending approval sets the chain to `waiting`. In sequential mode (`allowParallel: false`), one chain job runs at a time per workspace, and only once no other chat has a tracked turn in the folder. While a chain can't start its next job for that reason, `waitingForChat` is set (`setWaitingForChat`, not kept across restarts) and `JobChainPanel` shows "Waiting for independent job in another chat to finish." Resume continues a paused job in its own chat (`continuePrompt`, syncing any agent/model changes the user made in that chat) unless `fresh` or `fromJobId` picks another job (earlier unfinished jobs become `skipped`; in parallel mode, `fromJobId` resets that job and its transitive dependents while keeping independent `done` jobs); starting a normal turn manually inside a paused job's chat also resumes that job and chain (`resumeJobForManualTurn`, attaching `jobFooter`) so the sidebar and chain state update while running and settle when the turn ends. On a restart, jobs that were running continue in their chats (or count as done/blocked if their stored replies say so, merging finished worktrees); shutting down never pauses a chain. When a chain ends or pauses, a summary note (each job, its chat, commit, status) is stored in the source chat as a `system` message: no turn, no model call (models skip `system` messages: `storedMessagesToLLM`, `withCliHistory`). The chat shows it as a static snapshot (`ChainNoteCard`: "snapshot at <time>", no live pill); when the live chain has moved on (`chainMovedOnSinceNote`: running/waiting again, or updated after the note) a muted line under it gives the current state. Deleting a chat notifies `JobChainRunner.onSessionDeleted`: if a `paused` chain has neither its source chat nor any child job chat left, it is automatically deleted (the same orphan cleanup also runs on daemon start). Chains can also be deleted directly via `DELETE /api/job-chains/:id` (`deleteChats: true` also deletes child job chats; `false` leaves them as independent chats). A sensitive-path circuit breaker pauses the chain (`sensitive_changes`) before merging or going on when a job changed CI workflows, hooks or `package.json` scripts (`runtime/chain-sensitive-paths.ts`; per-chain opt-out `allowSensitiveEdits`; tests `daemon/test/job-chain-safety.test.ts`). Chains need a trusted folder; jobs default to `auto-edit` unless the folder opted into autonomous Auto-All.
+- **What:** A chain is a workspace plus ordered jobs (title, prompt, `dependsOn` job IDs, agent, local / Claude / Antigravity model, effort, approval mode, MCP servers); defaults are copied from the source chat (`jobSettingsFrom`, same rules as the **New chat** button in `new-chat-from.ts`, except `approvalMode` defaults to `auto-edit`, or `auto-all` in a trusted folder that allows autonomous Auto-All). The daemon starts each job in a new chat named after its title and sends the prompt with a footer for the model only (`jobFooter`, through `startTurn(…, { modelNote })`; the stored message stays as typed): finish, commit/push per `AGENTS.md` (or commit on the temporary worktree branch without switching/pushing when running in parallel), skip the local build unless it's the last job, end with `JOB DONE` or `JOB BLOCKED: <reason>`. The next job starts only when the turn completed, the turn-end push didn't report `error`, and the reply's last line is `JOB DONE` (`parseJobMarker`). Otherwise the chain pauses with a reason: `blocked`, `error`, `stopped`, `step_limit`, `push_conflict`, `merge_conflict`, `verify_failed`, `usage_limit`, `missing_marker`, `ci_failed` (or `user` from the API). **Verification gate (`verifyCommand`, `maxVerifyRetries` 0..2, default off):** optional shell command run in the job's working directory (worktree or main checkout) after `JOB DONE` and before merging/advancing; pre-filled as an opt-in checkbox in **Run as chain** when the workspace has a configured check command (**Code diagnostics**). On failure, sends a bounded follow-up turn with output filtered via `filterShellOutput` (`verifyRetryPrompt`), capped at 2 retries (`MAX_VERIFY_RETRIES`); when exhausted, pauses with `verify_failed` (surfaced in `JobChainPanel`) without merging the worktree. `runVerifyCommand` runs through the workspace's sandbox (also when running in a worktree) and fails closed: if the sandbox is unavailable, the chain pauses with `error` and that reason without counting as `verify_failed` or triggering a retry turn. **Parallel execution (`allowParallel`, `maxParallel` 1..6, default 3):** when enabled, ready jobs whose `dependsOn` prerequisites are all `done`/`skipped` run concurrently (up to `maxParallel`) in temporary **Isolated worktree chats** (`agenticdeck-chain/<chain>-<job>` via `ChainHost.createJobWorktree`); when each finishes, `ChainHost.mergeJobWorktree` commits any dirty files in the worktree, merges the branch back into the main checkout (cleaning up the worktree and branch, and pushing if **Always push** is on). **Merge conflicts:** the merge is aborted (the main checkout stays clean, the git lock is released) and the worktree kept; the job goes back to `pending` and its own chat gets a new turn in the worktree with `conflictPrompt` (conflicting files, the main checkout's local branch: merge it in, keep both sides' intent, rerun affected tests, commit, don't push / switch branches / discard a side, end with the markers). After `JOB DONE` the merge is retried; `mergeJobWorktree(…, { conflictFiles })` first refuses an unfinished merge, unmerged files or conflict markers left in those files (`job-worktree-merge.ts`). At most `MAX_MERGE_ATTEMPTS` (2) automatic tries per job (`mergeAttempts`, stored with the job; the current conflict in `mergeConflict`), then the chain pauses with `merge_conflict`; `JOB BLOCKED` during a resolution also pauses with `merge_conflict`. Other running jobs continue, dependents wait until the merge succeeds. Pause, cancel, usage limits, agent fallback and restarts work as for any job turn: a continued resolution gets `conflictPrompt` again without using a try. Resume of a `merge_conflict` job resolves again with fresh tries (also for chains stored without `mergeConflict`); if the branch is already in the main checkout (`ChainHost.isJobBranchMerged`: merged by hand, or the branch is gone) the job becomes `done` without a turn, even when its worktree is gone. The chain UI shows "resolving merge conflict" meanwhile (`isResolvingConflict`, `jobStatusLabel`, pill title). Push conflicts are not resolved this way (if the merge already succeeded and removed the worktree before the push failed, `worktreePath` is cleared and `commitSha` kept so resuming never targets the deleted folder). When resuming a job whose worktree folder disappeared on disk, `startJob` recreates it from its branch (pruning stale git worktree records first) if unmerged commits remain or isolation is needed, or clears `worktreePath` (detaching folder-bound CLI session IDs) and continues in the main checkout. Worktrees are used only when the workspace has **Always push** on (otherwise nothing commits a job's changes): without it ready jobs run one at a time in the main checkout in dependency order, and a paused job pauses the chain. Dependencies come from the title notes (`parseJobBlocks`): ranges are expanded, "the previous job" is the one before, and a note that can't be read, or a missing note in a list that has notes, waits for all earlier jobs. If only one job is ready and the main checkout is free (or the folder is not a git repo), it runs directly in the main checkout. If one parallel job pauses while siblings are still running, the chain lets running siblings finish before pausing; clicking **Pause** (`POST /api/job-chains/:id/pause`) immediately aborts any running job turns (keeping their chats and worktrees intact) and pauses the chain with reason `user` so `resume` continues them in their own chats while keeping already-`done` siblings intact. Cyclic `dependsOn` graphs are rejected. Usage limit: a turn error matching `isQuotaError`, or a completed turn whose reply is only a limit notice (`isLimitReply`: the Claude CLI ends the turn normally with "You've hit your 5-hour limit · resets 1am (America/Sao_Paulo)" when the limit hits mid-turn). `resumeAt` from the text (`resetFromError`: `|<unix s>`, ISO date, or wall-clock "resets 1am (zone)"), else the usage windows (`usageResetAt`: Claude `meta:claudeUsage`, `agy usage`, windows past their reset seen as reset via `expireUsageWindows`), else in one hour (`USAGE_RETRY_MS`); with `autoResume` a timer resumes then. With `allowAgentFallback`, a usage limit records the exhausted backend until its reset time and automatically hands the paused job (in the same chat, clearing CLI session IDs so **Agent handover** replays context) and subsequent pending jobs to the next available non-exhausted agent. The user picks who may take over (`fallbackAgents`: up to 3, in priority order, each with an optional model; `parseFallbackAgents`; `FallbackAgentsPicker` under the toggle in the Run as chain dialog and the chain panel; default from `defaultFallbackAgents`: two other cloud CLIs, then the local model). Chains with no list use `fallbackOrder` (cloud CLIs before local model). Availability: `ChainHost.isBackendAvailable`, skipping agents whose usage windows are already full; the chain pauses with the earliest reset time only when no available agent remains. On start, chains stored as `missing_marker` whose reply was a limit notice become `usage_limit` (`reclassifyLimitPause`). A pending approval sets the chain to `waiting`. In sequential mode (`allowParallel: false`), one chain job runs at a time per workspace, and only once no other chat has a tracked turn in the folder. While a chain can't start its next job for that reason, `waitingForChat` is set (`setWaitingForChat`, not kept across restarts) and `JobChainPanel` shows "Waiting for independent job in another chat to finish." Resume continues a paused job in its own chat (`continuePrompt`, syncing any agent/model changes the user made in that chat) unless `fresh` or `fromJobId` picks another job (earlier unfinished jobs become `skipped`; in parallel mode, `fromJobId` resets that job and its transitive dependents while keeping independent `done` jobs); starting a normal turn manually inside a paused job's chat also resumes that job and chain (`resumeJobForManualTurn`, attaching `jobFooter`) so the sidebar and chain state update while running and settle when the turn ends. On a restart, jobs that were running continue in their chats (or count as done/blocked if their stored replies say so, merging finished worktrees); shutting down never pauses a chain. When a chain ends or pauses, a summary note (each job, its chat, commit, status) is stored in the source chat as a `system` message: no turn, no model call (models skip `system` messages: `storedMessagesToLLM`, `withCliHistory`). The chat shows it as a static snapshot (`ChainNoteCard`: "snapshot at <time>", no live pill); when the live chain has moved on (`chainMovedOnSinceNote`: running/waiting again, or updated after the note) a muted line under it gives the current state. Deleting a chat notifies `JobChainRunner.onSessionDeleted`: if a `paused` chain has neither its source chat nor any child job chat left, it is automatically deleted (the same orphan cleanup also runs on daemon start). Chains can also be deleted directly via `DELETE /api/job-chains/:id` (`deleteChats: true` also deletes child job chats; `false` leaves them as independent chats). A sensitive-path circuit breaker pauses the chain (`sensitive_changes`) before merging or going on when a job changed CI workflows, hooks or `package.json` scripts (`runtime/chain-sensitive-paths.ts`; per-chain opt-out `allowSensitiveEdits`; tests `daemon/test/job-chain-safety.test.ts`). Chains need a trusted folder; jobs default to `auto-edit` unless the folder opted into autonomous Auto-All. A chain can carry a plan link (`planLink: { slug, phaseId, planTitle }`, set on create), shown as a `<plan> · P1` badge wherever the chain is listed.
 - **Queued chains:** **Run as chain** offers **Start after other chains finish** (unfinished chains of the repo group, all ticked except those paused for good). Such a chain is `queued` with `startAfter` (chain ids; `POST /api/job-chains`, `PATCH` while queued, `[]` = **Start now**, circular waits rejected). `tick` releases it (`releaseQueued`) once those are done, cancelled or deleted (a paused one keeps it waiting) and `SessionManager.repoBusy` is false (no turn but chain jobs in the group, no waiting message ready to go). Deleting its source chat removes it; cancelling or deleting a chain it waits for warns that it will start.
 - **Delivery (`deliveryMode`, default `branch`):** a finished `pr` chain pushes its commits and creates or updates a Pull Request into `prBaseBranch` (default: the repo's default branch) with the chain and audit summary; with `waitForCiChecks` (15 s polls, 30 min limit, 5 min for a first check) it is `done` only once checks pass, else paused `ci_failed` (Resume pushes and checks again). It never forces or pushes to the base, `main`, `master` or the default branch: from one of those it pushes `agenticdeck-pr/<chainId>`.
-- **Where:** `core/src/index.ts` (exports `filterShellOutput`), `daemon/src/runtime/job-chains.ts` (`JobChainRunner`, `delete`, `onSessionDeleted`, `runVerifyCommand`, `verifyRetryPrompt`, `MAX_VERIFY_RETRIES`, `sanitizeVerifyCommand`, `clampVerifyRetries`, helpers), `daemon/src/runtime/job-worktree-merge.ts` (git steps of the worktree merge, shared with the tests), `SessionManager.chains`, `onTurnSettled` (fires after `finishAutoSync` or a local early exit, with the push result), `startTurn` `modelNote`, `runningTurns()` (adds chains), `stopAllTurns` (`chains.dispose()`), `endTracking` (`chains.schedule()`); table `job_chains` in `database.ts` (`saveJobChain`, `listJobChainRows`, `deleteJobChain`); routes `GET/POST /api/job-chains`, `GET/PATCH/DELETE /api/job-chains/:id`, `POST …/pause`, `POST …/resume` (`fromJobId`, `fresh`), `POST …/cancel`, `PUT …/pending-jobs`; WebSocket `job_chain_updated` and `job_chain_deleted` to every window (`start-server.ts`, with `note` when a summary was added); types copied in `web/src/types.ts`, `verify_failed` in `web/src/utils/job-chains.ts` and `web/src/utils/chat-nav.ts`, opt-in checkbox and panel status in `web/src/components/JobChainUi.tsx`, `daemon/src/runtime/job-chain-delivery.ts` (push, PR body, CI watch), `SessionManager.openChainPullRequest` / `getPrChecksStatus`, `web/src/components/ChainDelivery.tsx`. Pre-start forecast: `JobChainRunner.preview`, `SessionManager.previewChain`, route `POST /api/job-chains/preview`, `api.previewJobChain`, `web/src/components/ChainPreflightForecast.tsx`, `web/src/utils/chain-preflight.ts`.
+- **Where:** `core/src/index.ts` (exports `filterShellOutput`), `daemon/src/runtime/job-chains.ts` (`JobChainRunner`, `delete`, `onSessionDeleted`, `runVerifyCommand`, `verifyRetryPrompt`, `MAX_VERIFY_RETRIES`, `sanitizeVerifyCommand`, `clampVerifyRetries`, helpers), `daemon/src/runtime/job-worktree-merge.ts` (git steps of the worktree merge, shared with the tests), `SessionManager.chains`, `onTurnSettled` (fires after `finishAutoSync` or a local early exit, with the push result), `startTurn` `modelNote`, `runningTurns()` (adds chains), `stopAllTurns` (`chains.dispose()`), `endTracking` (`chains.schedule()`); table `job_chains` in `database.ts` (`saveJobChain`, `listJobChainRows`, `deleteJobChain`); routes `GET/POST /api/job-chains`, `GET/PATCH/DELETE /api/job-chains/:id`, `POST …/pause`, `POST …/resume` (`fromJobId`, `fresh`), `POST …/cancel`, `PUT …/pending-jobs`; WebSocket `job_chain_updated` and `job_chain_deleted` to every window (`start-server.ts`, with `note` when a summary was added); types copied in `web/src/types.ts`, `verify_failed` in `web/src/utils/job-chains.ts` and `web/src/utils/chat-nav.ts`, opt-in checkbox and panel status in `web/src/components/JobChainUi.tsx`, `daemon/src/runtime/job-chain-delivery.ts` (push, PR body, CI watch), `SessionManager.openChainPullRequest` / `getPrChecksStatus`, `web/src/components/ChainDelivery.tsx`. Pre-start forecast: `JobChainRunner.preview`, `SessionManager.previewChain`, route `POST /api/job-chains/preview`, `api.previewJobChain`, `web/src/components/ChainPreflightForecast.tsx`, `web/src/utils/chain-preflight.ts`. Plan link: `daemon/src/runtime/chain-plan-link.ts` (`ChainPlanLink`, `sanitizeChainPlanLink`, `planBadgeText`, `isPlanSlug`, the one slug rule, which refuses names Windows can't use; stored inside `chain_json`), `web/src/components/PlanBadge.tsx` (optional `onClick`; opens the plan when given the chain's `workspaceId`; not inside another `<button>`, so not clickable in the "Start after other chains" label), `web/src/utils/plan-badge.ts`. The job-list parser lives in `core/src/chains/job-blocks.ts` (no runtime imports, so the daemon can read job lists); `web/src/utils/job-blocks.ts` re-exports it. `RunAsChainDialog` says which plan phase the chain will be linked to (chats that wrote a job list); `JobSettingsEditor` has `hideApproval` for the plan start forms.
 - **UI:** `web/src/components/JobChainUi.tsx`. **Run as chain** (under a reply, see **Message actions**) parses the reply's job blocks (`parseJobBlocks` in `web/src/utils/job-blocks.ts`: a bold or heading title line with a number — `Job 2`, `2.`, `#2` — followed by a fenced code block; the title's `after Job N` / `after N` note becomes `after`, and optional `Model:` / `Effort:` notes or CLI flag lines like `` `claude --model … --effort …` `` — in the title or on a metadata line right before the fence — become `proposedModel` / `proposedEffort`) and opens `RunAsChainDialog`: tick/untick, reorder, edit title and prompt, per-job agent, model, effort and approval mode (defaults from the current chat via `jobDefaultsFrom`, then overridden by each job's proposed effort and model mapped to the running agent's equivalent tier via `resolveModelForBackend` in `web/src/utils/model-matching.ts` — e.g. a proposed Claude `Opus`/`Sonnet`/`Haiku` maps to the matching Google/Gemini tier and effort variant when running on Antigravity, and re-maps if the user switches a job's agent), auto-resume, allow-other-agents-on-quota (`allowAgentFallback`), warnings for the `ask` approval mode and for jobs placed before (or waiting for an unticked) job they wait for (`orderWarnings`). `RunAsChainDialog` also shows a live, debounced, read-only forecast (`ChainPreflightForecast`): the finish range, which job is likely to hit which plan limit and when, and what happens then (switch agent, wait for reset, or stop), or that there is too little data; it never blocks Start. `JobChainPanel` (from the sidebar pill or the note card) lists jobs with agent, status, reason, commit, jump-to-chat, Pause / Resume / Resume from here / restart in a new chat (`fresh`) / Cancel, the usage-limit reset time, and the auto-resume and agent-fallback toggles (`PATCH`). `DeleteJobChainDialog` (from the sidebar `.chain-delete-btn` trash icon) warns before deleting a chain, offering **Delete chain & chats**, **Delete chain only** (leaving child chats independent), or **Cancel**. Summary notes (`system` messages with turn id `note_<chainId>_…`, `noteChainId`) render as `ChainNoteCard` in the source chat. `App.tsx` keeps `jobChains` (loaded with the turn queue on (re)connect and focus, updated from `job_chain_updated` / `job_chain_deleted`, appending `note` to the open chat). Pure helpers in `web/src/utils/job-chains.ts` and `web/src/utils/model-matching.ts`. Editing pending jobs of a running chain (`PUT …/pending-jobs`) has no UI yet.
 - **Depends on:**
   - **Activity board** (`fallbackPatch`)
@@ -1232,13 +1241,15 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Local-model agent loop**
   - **Message actions** (`new-chat-from.ts` rules)
   - **Model pickers**
+  - **Plan service (ProjectPlan, daemon)** (link from a job-list chat)
+  - **Plans tab** (badge click)
   - **Quota run-out prediction** (pre-start chain limit preview)
   - **Turn file tracking** (waits for a free folder; queued chains wait for the repo group)
   - **Turn outcomes & failed turns**
   - **Usage meter** (reset times)
   - **Workspace Trust & security profile** (trust gate, default approval mode, workspace sandbox for verification commands via `getReadyWorkspaceSandbox`)
 - **Used by:**
-  - **Activity board** (needs attention, chain labels)
+  - **Activity board** (needs attention, chain labels, rows, attention cards, Dashboard groups: plan badge)
   - **Agent CLI updates** (a running chain counts as busy)
   - **Audit log & audit bundles**
   - **Chat navigation & notifications** (chain done/paused alerts, `chainJobOfSession`)
@@ -1251,13 +1262,58 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Media rig** (`git-check`, `job-chain` and `job-chain-wide` scenes)
   - **Message actions** (Run as chain)
   - **Phone remote (pairing)** (push alert triggers on pause, `merge_conflict`, `verify_failed`)
-  - **Quota run-out prediction**
-  - **Schedules** (chain runs, job validation, usage windows, agent picker)
-  - **Start screen (empty states)** (lists running, paused and recently finished chains for the folder)
+  - **Plan service (ProjectPlan, daemon)**
+  - **Plans tab**
+  - **Quota run-out prediction** (warning cards: plan badge)
+  - **Schedules** (chain runs, job validation, usage windows, agent picker, copy-a-chain list: plan badge)
+  - **Start screen (empty states)** (lists running, paused and recently finished chains for the folder, chain lists: plan badge)
   - **Taskbar alert** (chain updates and `isRunningJobChat`)
   - **Turn file tracking** (waiting messages are held by `blockingChains`)
-- **Tests:** `daemon/test/queued-chains.test.ts` (queued chains and repo-wide messages), `daemon/test/job-chains.test.ts` (merge-conflict resolution scenarios too), `daemon/test/job-chain-verify-gate.test.ts`, `daemon/test/sandbox-app-commands.test.ts`, `daemon/test/phase4-worktrees-processes.test.ts` (real `mergeJobWorktree` / `isJobBranchMerged`), `web/test/job-blocks.test.ts` (parser, model/effort notes), `web/test/model-matching.test.ts` (cross-provider tier & effort mapping), `web/test/job-chains.test.ts` (drafts, proposal resolution, warnings, progress pill, notes, sidebar grouping), `daemon/test/job-chain-pr-delivery.test.ts`, `web/test/chain-delivery.test.ts`. Also `daemon/test/chain-preflight.test.ts`, `web/test/chain-preflight.test.ts`.
+- **Tests:** `daemon/test/queued-chains.test.ts` (queued chains and repo-wide messages), `daemon/test/job-chains.test.ts` (merge-conflict resolution scenarios too), `daemon/test/job-chain-verify-gate.test.ts`, `daemon/test/sandbox-app-commands.test.ts`, `daemon/test/phase4-worktrees-processes.test.ts` (real `mergeJobWorktree` / `isJobBranchMerged`), `web/test/job-blocks.test.ts` (parser, model/effort notes), `web/test/model-matching.test.ts` (cross-provider tier & effort mapping), `web/test/job-chains.test.ts` (drafts, proposal resolution, warnings, progress pill, notes, sidebar grouping), `daemon/test/job-chain-pr-delivery.test.ts`, `web/test/chain-delivery.test.ts`. Also `daemon/test/chain-preflight.test.ts`, `web/test/chain-preflight.test.ts`. Also `daemon/test/chain-plan-link.test.ts`.
 - **Contract:** the job block shape (including optional `Model:` / `Effort:` proposals) is also written in the "Several big jobs" rule (`AGENTS.md`, `web/src/starter-prompts.ts`): change the parser and both rule texts together.
+
+### Plan file format (ProjectPlan, `docs/plans/<slug>.md`)
+- **What:** Parser, validator and one-line status writer for plan files (title, phases, checks); see `docs/PLANS.md`. Named `ProjectPlan` in code, unrelated to the **Live plan checklist** (`Session.plan`).
+- **Where:** `core/src/plans/` (`types.ts`; `parse.ts`: `parseProjectPlan`; `file.ts`: `readProjectPlanFile`, `applyProjectPlanPhaseStatus`, `setProjectPlanPhaseStatus`, `projectPlanDiff`, `ProjectPlanWriteError`), exported from `core/src/index.ts`. A plan with any `errors` must not start a phase (callers check this).
+- **Depends on:** none
+- **Used by:**
+  - **Plan service (ProjectPlan, daemon)**
+  - **Plans tab**
+- **Tests:** `core/test/project-plan.test.ts`.
+
+### Plan service (ProjectPlan, daemon)
+- **What:** Lists, reads, saves and updates `docs/plans/<slug>.md`, runs the drafting and job-list chats, and derives each phase's state from the file, its chats and its chains (never stored). Design in `docs/PLANS.md`.
+- **Read-only chats:** `SessionManager.launchTurn` asks `turnRules(sessionId)`: job-list chats are read-only on every turn, drafting chats until their plan is saved, whatever the **Plan first** switch says; **Approve plan** is refused there. The chat link is per computer (not synced), and "Continue in terminal" is not restricted, both as in **Plan first**.
+- **Saving:** always under the folder's git lock, refused (409, `code: 'stale'`) when the file changed since `revision`; a phase's status only changes through Mark as done / Skip / Reopen, so saved text keeps the statuses of the current file. With **Always push** on, only that file is committed and pushed; the response's `git` (`committed`, `pushed`, `message`) says what happened. A plan that a running turn also changed is left for that turn's commit.
+- **Paths:** slugs go through `isPlanSlug`; `docs`, `docs/plans` and the plan file must not be links; at most 512 KB.
+- **Where:** `daemon/src/runtime/project-plans.ts` (`ProjectPlanService`, `SessionManager.projectPlans`), `project-plan-views.ts` (list, detail, job list), `project-plan-state.ts` (`derivePhaseState`), `project-plan-files.ts` (paths, writing, `commitPlan`), `project-plan-prompts.ts` (chat notes, `extractPlanBlock`), `core/src/plans/views.ts` (view, state and event types shared with the web; types only), table `project_plan_chats` (`daemon/src/db/database.ts`), routes `daemon/src/server/project-plan-routes.ts`: `GET|POST /api/workspaces/:id/project-plans`, `POST …/draft`, `GET|PUT …/:slug`, `POST …/:slug/phases/:phaseId/status` (`action`: `done`, `skip`, `reopen`), `POST …/:slug/phases/:phaseId/jobs`, `GET /api/sessions/:id/project-plan` (`ProjectPlanChatView` with `planLink` and `diff`). A chain created from a job-list chat (`POST /api/job-chains`) gets that phase's `planLink` (`ProjectPlanService.chainLink`, unless the request has one). Event `project_plan_changed` (every window; `plan: null` when the file is gone). Files changed by hand or a pull are noticed when a turn in that folder ends or the list is refreshed.
+- **Depends on:**
+  - **Always push** (commits only the plan file)
+  - **Job chains** (plan link, chain states, job-list format)
+  - **Plan file format (ProjectPlan, `docs/plans/<slug>.md`)**
+  - **Plan first** (read-only plan turns)
+  - **Turn file tracking** (holds back a plan another running turn changed)
+- **Used by:**
+  - **Job chains** (link from a job-list chat)
+  - **Message actions (copy / edit / retry / delete)**
+  - **Plans tab**
+- **Tests:** `daemon/test/plan-flows.test.ts`, `daemon/test/project-plans.test.ts`.
+
+### Plans tab
+- **What:** Fourth tab of the Activity window: the plans of every folder, then one plan with its phases, checks, derived state, current chain, chats, parse errors by line, the file, and Mark as done / Skip / Reopen. **New plan** (folder, goal and/or a Markdown document, agent) opens the drafting chat; a phase offers **Start phase** (writes a job list), **Review jobs** once ready and **Start another chain** when to check. The app always waits for the user (`Continue` is not offered), and says when a saved plan file is left uncommitted.
+- **UI:** `#tab-plans`; clicking a `<plan> · P1` badge opens the plan at that phase. Updates live from `project_plan_changed`.
+- **Where:** `web/src/components/PlansPanel.tsx` (list), `PlanView.tsx`, `PlanPhaseCard.tsx`, `PlanStartForms.tsx` (`NewPlanForm`, `StartPhaseForm`), `web/src/styles/plans.css`, `web/src/utils/plan-nav.ts` (selected plan, open request, change signal), `project-plan-api.ts`, `project-plans.ts` (view logic, `phaseStart`), `App.tsx` `handleReviewJobs`.
+- **Depends on:**
+  - **Activity board** (window and tabs)
+  - **Git panel** (git status route, for the uncommitted warning)
+  - **Job chains** (live chain states, chain dialog, plan badge)
+  - **Message actions** (job-block parser for Review jobs)
+  - **Plan file format (ProjectPlan, `docs/plans/<slug>.md`)**
+  - **Plan service (ProjectPlan, daemon)**
+- **Used by:**
+  - **Job chains** (plan badge click)
+  - **Message actions** (Saved as plan opens the plan)
+- **Tests:** `web/test/project-plans.test.ts`.
 
 ### Headless chain runner (`local_code run-chain`)
 - **What:** Runs a JSON-described job chain in CI or a container without Electron, on a temporary data folder, then exports the audit bundle and exits with a fixed code. Spec, flags and exit codes: `docs/HEADLESS_RUNNER.md`.
@@ -1277,7 +1333,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Codex CLI backend** (`codexExec`)
   - **Continue in terminal**
   - **In-app dialogs** (delete schedule)
-  - **Job chains** (chain runs, `buildJob` validation, usage windows, `JobSettingsEditor`)
+  - **Job chains** (chain runs, `buildJob` validation, usage windows, `JobSettingsEditor`, plan badge)
   - **Local-model agent loop** and the CLI backends (turns, `onTurnSettled`)
   - **Saved prompts**
   - **Turn file tracking** (busy folder)
@@ -1330,7 +1386,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **Depends on:**
   - **Activity board** (both tabs, chain actions)
   - **Forecast (planned work & finish times)** (scheduler, run samples)
-  - **Job chains** (fallback selection, usage-limit pause, auto-resume, `allowAgentFallback`, `fallbackAgents`)
+  - **Job chains** (fallback selection, usage-limit pause, auto-resume, `allowAgentFallback`, `fallbackAgents`, plan badge)
   - **Schedules** (nearly-full skip, chain runs auto-resume)
   - **Usage meter** (plan windows)
 - **Used by:**
@@ -1346,7 +1402,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
 - **What:** **Code review** on a turn's checkpoint strip, **Review branch** (Git tab) and **Review** on a PR open a dialog to pick agent and model, then start a **read-only** turn in a new chat ("Review: …") with the diff and the project's `AGENTS.md`/`CLAUDE.md` rules. The diff and instructions are a model note (not stored in the visible message); Antigravity gets the diff as an attached file (its prompt is a command-line argument). **Requirements:** the reviewer also gets what was asked for, and reports missing, incomplete or wrongly implemented requirements next to bugs: the user's message of the turn (turn review), the prompts of the chain's `done` jobs (chain auto-review, `chainRequirements`: long prompts are cut evenly so every job stays in), or the dialog's optional **What was asked for** text (branch and PR). An agent's reply or summary is never passed. Capped by `requirementsLimit` (20,000 characters; 6,000 for local models and Antigravity). PR auto-reviews have no requirements. Branch = merge-base with the default branch (`origin/<base>` first), uncommitted files included for the checked-out branch; PR = `gh pr diff`; turn = checkpoint against the working tree. Findings come back as one JSON block (`file`, `line`, `severity`, `summary`; bad JSON is reported, never guessed; when the last findings block is broken or cut off, an earlier block is not used instead; `invalid` counts dropped entries and unknown severities) and show above the composer: click → that file's diff at the line; **Post to PR** (PR or branch with an open PR) sends one `COMMENT` review via `gh api` (inline on lines of the PR diff, the rest in the body); **Fix these** starts a normal turn in the reviewed chat (turn / worktree reviews) or the review chat. Per workspace, optional **auto-review** when AgenticDeck creates a PR (Git panel or `github_pr` tool) or a job chain finishes (reviews the branch). **Impact:** the reviewer also gets the unchanged files that import the changed ones (`reviewImpact`, from the reviewed checkout; at most 40 files and 4,000 characters, 1,500 for local models and Antigravity, always inline), checks whether they break, and may report findings in unchanged files the change breaks (**Post to PR** puts those in the body). No graph or no importers = no list. **Over-building** (duplicate helpers, unrequested options or abstractions, needless dependencies) is reported as minor or nit; a summary starting with `Over-building:` is lowered to minor when read, so it never keeps a fix loop going. Out of scope: a GitHub App / cloud bot, other people's repos you didn't open.
 - **Fix and re-review** (opt-in checkbox in the dialog, off by default, never used by auto-review): review → fix turn with the critical and major findings → new review in a fresh read-only chat, at most `MAX_REVIEW_ROUNDS` (3) reviews and so 2 fixes. Ends as `clean` (the only pass: no critical or major finding left), `max_rounds`, `repeated` (every blocking finding was already reported: same file and mostly the same words, `isSameFinding`), `no_changes` (the fix left the diff as it was, so no review is spent), `invalid_findings` (unreadable block, or any `invalid` entry), `usage_limit`, `error` (also a failed turn-end push, the step limit, or another branch checked out), `stopped` (loop Stop, or the turn's own Stop) or `interrupted`. The findings of the last readable review stay as `unresolved`. Fixes are normal turns: in the reviewed chat (turn and worktree reviews, with its agent and approval mode), else in one new "Fix review: …" chat with the review agent and the approval mode picked in the dialog. The reviewed branch must be checked out (and be the work branch with **Always push**); a PR loop needs the PR's latest commit locally and reviews the local branch against the PR's base, since fixes may not be pushed. One loop per folder; **Fix these** is refused while it runs. A daemon restart doesn't continue a loop: it is stored as ended (`interrupted`) with its last findings.
 - **Writes are denied in every mode** (`startTurn(…, { readOnly: true })`): local loop offers only `read` tools, no MCP, no hooks; Claude Code disallows the write tools, loads no MCP server and denies every prompt; Codex runs `-s read-only` with MCP servers off; Antigravity runs `--mode plan --sandbox` without skipping permissions (the weakest guarantee: it is `agy`'s own). A review turn does no pull, commit or push, takes no part in **Turn file tracking** and creates no checkpoint. Refusals say "read-only turn", since **Plan first** and **Godot visual check** use the same mechanism.
-- **Where:** `core/src/review/code-review.ts` (diffs, prompt, parsing, PR payload, `gh`), `core/src/review/review-impact.ts` (`reviewImpact`, `changedFiles`, `impactLimit`), `daemon/src/runtime/code-review-service.ts` (start, result, post, fix, auto-review), routes `POST /api/workspaces/:id/reviews`, `GET /api/sessions/:id/review`, `POST …/review/post|fix`, `GET/PUT /api/workspaces/:id/auto-review`, event `review_started`, `web/src/components/CodeReviewUi.tsx`, `web/src/utils/review.ts`. Stored in meta keys `review:<sessionId>` and `autoReview:<workspaceId>`. Types duplicated in `web/src/types.ts`. `ReviewLoop` types, `parseReviewFindings`, `isBlockingFinding` and `isSameFinding` in `core/src/review/code-review.ts`; the loop (`startLoop`, `drive`, `stopLoop`, `loopOf`, `endInterruptedLoops`) in `daemon/src/runtime/code-review-service.ts`; routes `GET /api/sessions/:id/review-loop` and `POST /api/review-loops/:id/stop`; event `review_loop_updated` (every window); `ReviewLoopPanel` in `web/src/components/CodeReviewUi.tsx` (round, Stop, result and unresolved findings, in the review chats and the chat with the fixes) and `reviewLoopText` in `web/src/utils/review.ts`. Stored in the meta key `reviewLoop:<loopId>` (`LocalCodeDatabase.listMeta`), deleted with the last of its review chats.
+- **Where:** `core/src/review/code-review.ts` (diffs, prompt, parsing, PR payload, `gh`), `core/src/review/review-impact.ts` (`reviewImpact`, `changedFiles`, `impactLimit`), `daemon/src/runtime/code-review-service.ts` (start, result, post, fix, auto-review), routes `POST /api/workspaces/:id/reviews`, `GET /api/sessions/:id/review`, `POST …/review/post|fix`, `GET/PUT /api/workspaces/:id/auto-review`, event `review_started`, `web/src/components/CodeReviewUi.tsx`, `web/src/utils/review.ts`. Stored in meta keys `review:<sessionId>` and `autoReview:<workspaceId>`. Types duplicated in `web/src/types.ts`. `ReviewLoop` types, `parseReviewFindings`, `isBlockingFinding` and `isSameFinding` in `core/src/review/code-review.ts`; the loop (`startLoop`, `drive`, `stopLoop`, `loopOf`, `endInterruptedLoops`) in `daemon/src/runtime/code-review-service.ts`; routes `GET /api/sessions/:id/review-loop` and `POST /api/review-loops/:id/stop`; event `review_loop_updated` (every window); `ReviewLoopPanel` in `web/src/components/CodeReviewUi.tsx` (round, Stop, result and unresolved findings, in the review chats and the chat with the fixes) and `reviewLoopText` in `web/src/utils/review.ts`. Stored in the meta key `reviewLoop:<loopId>` (`LocalCodeDatabase.listMeta`), deleted with the last of its review chats. Review and fix chats are created by `createAgentChat` in `daemon/src/runtime/agent-chat.ts` (shared with the plan service).
 - **Depends on:**
   - **Always push** (a loop checks the work branch and ends when a fix's push fails)
   - **Antigravity CLI backend**
@@ -1433,6 +1489,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Job chains** (a push `error` pauses the chain; the push commit is the job's commit, via `SessionManager.onTurnSettled`)
   - **Media rig** (scenes wait for its push events)
   - **Plan first**
+  - **Plan service (ProjectPlan, daemon)** (commits only the plan file)
 - **Default branch:** `GitService.fetchOrigin` also refreshes origin/HEAD (git 2.48+), which `getDefaultBaseBranch` reads for the protected branch, PR and review bases, and new rulesets. Branch names keep their slashes.
 - **Tests:** `core/test/default-branch.test.ts`, `core/test/git-timeout.test.ts`, `daemon/test/auto-push.test.ts`, `daemon/test/chat-sync.test.ts`, `daemon/test/handover.test.ts`, `daemon/test/turn-file-tracking.test.ts`.
 
@@ -1457,6 +1514,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Git panel → Change folder** (refuses while the group has tracked or queued turns; the queue waits during the move)
   - **Job chains** (a job starts only when the folder has no tracked turn; `endTracking` reschedules chains)
   - **Plan first**
+  - **Plan service (ProjectPlan, daemon)** (holds back a plan another running turn changed)
   - **Project rulesets** (sync-all chats go through the turn queue)
   - **Schedules**
   - **Subagents (local)** (child edits are recorded)
@@ -1492,6 +1550,7 @@ attachments, worktrees, `default-workspace/`, `engines/`, `models/`.
   - **Code review** (Review branch / Review buttons, PR creation trigger)
   - **Isolated worktree chats**
   - **Media rig** (`godot` scene)
+  - **Plans tab** (reads `GET /api/workspaces/:id/git/status`)
 
 ### Chat sync (format, encryption, merge planner, git branch, daemon API, recap, UI)
 - Syncs chats between computers per GitHub repo as encrypted files on the app-managed orphan branch `localcode-chats`. Full description: `dev-docs/CHAT_SYNC.md`.

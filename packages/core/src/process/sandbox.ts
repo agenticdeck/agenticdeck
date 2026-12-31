@@ -152,9 +152,23 @@ function defaultExecProbe(binary: string, args: string[]): Promise<boolean> {
   });
 }
 
+function resolveForPlatform(p: string, platform: NodeJS.Platform): string {
+  if (platform !== 'win32' && p.startsWith('/')) {
+    return path.posix.resolve(p);
+  }
+  return path.resolve(p);
+}
+
+function joinForPlatform(base: string, seg: string, platform: NodeJS.Platform): string {
+  if (platform !== 'win32' && base.startsWith('/')) {
+    return path.posix.join(base, seg);
+  }
+  return path.join(base, seg);
+}
+
 function isInsideDir(candidate: string, root: string, platform: NodeJS.Platform): boolean {
   const norm = (p: string) => {
-    const resolved = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+    const resolved = resolveForPlatform(p, platform).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
     return platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   const c = norm(candidate);
@@ -171,12 +185,13 @@ export function resolveWorktreeGitDirs(
   cwd: string,
   platform: NodeJS.Platform = process.platform
 ): string[] {
-  const resolvedCwd = path.resolve(cwd);
+  const resolvedCwd = resolveForPlatform(cwd, platform);
+  const pmod = platform !== 'win32' && resolvedCwd.startsWith('/') ? path.posix : path;
   let current = resolvedCwd;
 
   // Walk up to locate `.git` (file for a worktree, directory for a regular repo)
   for (;;) {
-    const dotGit = path.join(current, '.git');
+    const dotGit = pmod.join(current, '.git');
     try {
       const stat = fs.statSync(dotGit);
       if (stat.isDirectory()) {
@@ -187,14 +202,14 @@ export function resolveWorktreeGitDirs(
         const content = fs.readFileSync(dotGit, 'utf8');
         const match = /^gitdir:\s*(.+)$/m.exec(content);
         if (!match?.[1]) return [];
-        const gitDir = path.resolve(current, match[1].trim());
+        const gitDir = pmod.resolve(current, match[1].trim());
         const dirs: string[] = [];
 
         let commonDir: string | null = null;
         try {
-          const commonRel = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+          const commonRel = fs.readFileSync(pmod.join(gitDir, 'commondir'), 'utf8').trim();
           if (commonRel) {
-            commonDir = path.resolve(gitDir, commonRel);
+            commonDir = pmod.resolve(gitDir, commonRel);
           }
         } catch {
           // Not all worktrees/submodules have commondir
@@ -216,7 +231,7 @@ export function resolveWorktreeGitDirs(
       // No `.git` at this level; continue walking up
     }
 
-    const parent = path.dirname(current);
+    const parent = pmod.dirname(current);
     if (parent === current) return [];
     current = parent;
   }
@@ -275,13 +290,16 @@ export async function detectAvailableSandboxes(
   return { bwrap, container };
 }
 
-function normalizeExtraPaths(extraReadOnlyPaths: string[] | undefined): string[] {
+function normalizeExtraPaths(
+  extraReadOnlyPaths: string[] | undefined,
+  platform: NodeJS.Platform
+): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of extraReadOnlyPaths ?? []) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const resolved = path.resolve(trimmed);
+    const resolved = resolveForPlatform(trimmed, platform);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
     out.push(resolved);
@@ -315,7 +333,7 @@ function appendMissingToolDirsToPath(
 
   for (const roPath of extraRoPaths) {
     if (seen.has(normalize(roPath))) continue;
-    const binDir = path.join(roPath, 'bin');
+    const binDir = joinForPlatform(roPath, 'bin', platform);
     if (hasDir(binDir)) {
       const normBin = normalize(binDir);
       if (!seen.has(normBin)) {
@@ -345,7 +363,8 @@ export function wrapCommandForSandbox(
   config: SandboxConfig,
   options: WrapSandboxOptions = {}
 ): WrappedSandboxCommand {
-  const resolvedCwd = path.resolve(cwd);
+  const platform = options.platform ?? process.platform;
+  const resolvedCwd = resolveForPlatform(cwd, platform);
   if (!config || config.mode === 'off') {
     return {
       command: cmd,
@@ -355,14 +374,13 @@ export function wrapCommandForSandbox(
     };
   }
 
-  const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const resolveBin = options.resolveBinary ?? ((bin: string) => findBinaryOnPath(bin, env, platform));
   const pathExists = options.pathExists ?? ((p: string) => fs.existsSync(p));
   const dirExists = options.pathExists ?? isDirectoryOnDisk;
   const allowNetwork = config.allowNetwork === true;
   const worktreeGitDirs = resolveWorktreeGitDirs(resolvedCwd, platform);
-  const extraRoPaths = normalizeExtraPaths(config.extraReadOnlyPaths);
+  const extraRoPaths = normalizeExtraPaths(config.extraReadOnlyPaths, platform);
 
   for (const roPath of extraRoPaths) {
     if (!dirExists(roPath)) {
@@ -400,7 +418,7 @@ export function wrapCommandForSandbox(
     bwrapArgs.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp');
 
     // 3. Hide real $HOME secrets with a private tmpfs before mounting cwd on top
-    const homeDir = path.resolve(options.homeDir ?? os.homedir());
+    const homeDir = resolveForPlatform(options.homeDir ?? os.homedir(), platform);
     if (homeDir && homeDir !== '/') {
       bwrapArgs.push('--tmpfs', homeDir);
     }

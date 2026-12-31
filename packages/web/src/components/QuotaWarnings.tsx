@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { api } from '../api';
 import type { Forecast, ForecastLimit, JobChain } from '../types';
+import { PlanBadge } from './PlanBadge';
 import { runChainAction } from '../utils/dashboard';
 import { OUTSIDE_USAGE_NOTE, adjustedFinish, limitSentence, limitWarnings, warningActions } from '../utils/quota-forecast';
 
@@ -46,6 +47,7 @@ const Warning: React.FC<{
         </span>
         <span className="activity-main">
           <span className="attention-title">{limitSentence(limit, now)}</span>
+          <PlanBadge link={chain?.planLink} workspaceId={chain?.workspaceId} />
           <span className="attention-detail">{details.join(' ')}</span>
         </span>
       </div>

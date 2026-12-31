@@ -27,6 +27,7 @@ import {
   quotaWindowOf,
 } from '../utils/quota-forecast';
 import { AGENT_LABELS } from '../utils/job-chains';
+import { PlanBadge } from './PlanBadge';
 import { formatReset } from '../utils/usage-windows';
 import { ErrorState, type ActivityBoardProps } from './ActivityBoard';
 import type { ActivityData } from './useActivityData';
@@ -213,7 +214,9 @@ export const DashboardPanel: React.FC<Props> = ({ jobChains, sessionIds, workspa
         )}
         {groups.map((g) => (
           <div key={g.key} className="dash-group">
-            <div className="dash-group-title">{g.label}</div>
+            <div className="dash-group-title">
+                {g.label} <PlanBadge link={g.planLink} workspaceId={g.rows[0]?.workspaceId} />
+              </div>
             <ul className="activity-list">{g.rows.map(row)}</ul>
           </div>
         ))}

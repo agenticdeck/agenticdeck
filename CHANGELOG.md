@@ -2,6 +2,17 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.18.0
+
+No downloads were published for 0.15.0 to 0.17.0, so their changes (listed below under 0.17.0 and 0.16.1) arrive with this release too.
+
+### New
+- **Plans tab:** create, save and follow multi-phase project plans (`docs/plans/<name>.md`), start a phase directly into a chat or job chain, and jump between plans and their chats with clickable plan badges.
+- **Antigravity quota groups:** shows each Antigravity quota group separately on the usage meter and Activity board.
+
+### Fixed
+- **Windows workspace paths:** file tools, search and diagnostics now work cleanly in folders reached through Windows 8.3 short paths (such as `%TEMP%`) or aliased paths.
+
 ## 0.17.0
 
 No downloads were published for 0.15.0 to 0.16.1, so their changes (listed below under 0.16.1) arrive with this release too.

@@ -9,6 +9,7 @@ import type {
   ForecastItem,
   ForecastKind,
   ForecastRange,
+  ChainPlanLink,
   JobChain,
   SessionBackend,
   UsageResponse,
@@ -123,7 +124,7 @@ export type AttentionCard =
       chain: JobChain;
       behind: number;
     }
-  | { kind: 'blocked'; key: string; sessionId: string | null; title: string; detail: string };
+  | { kind: 'blocked'; key: string; sessionId: string | null; title: string; detail: string; planLink?: ChainPlanLink };
 
 /** The chat to open for a paused chain: the paused job's, else the one it was started from. */
 export function chainSessionId(chain: JobChain): string | null {
@@ -195,6 +196,7 @@ export function attentionCards(entries: ActivityEntry[], chains: JobChain[], blo
       sessionId: item.sessionId,
       title: item.title,
       detail: item.message || BLOCK_LABELS[item.reason],
+      planLink: chains.find((c) => c.id === item.chainId)?.planLink,
     });
   }
   return cards;
@@ -267,6 +269,8 @@ export interface PlanRow {
 export interface PlanGroup {
   key: string;
   label: string;
+  /** Set for the group of a chain that belongs to a plan phase. */
+  planLink?: ChainPlanLink;
   rows: PlanRow[];
 }
 
@@ -298,7 +302,8 @@ export function groupPlanned(
       key = `${row.workspaceId}|${part}`;
       label = `${workspaceName(workspaces, row.workspaceId)} · ${name}`;
     }
-    const group = groups.get(key) ?? { key, label, rows: [] };
+    const planLink = by === 'workspace' ? chains.find((c) => c.id === chainId)?.planLink : undefined;
+    const group = groups.get(key) ?? { key, label, rows: [], ...(planLink ? { planLink } : {}) };
     group.rows.push(row);
     groups.set(key, group);
   };
@@ -433,28 +438,49 @@ export function quotaByAgent(usage: UsageResponse | null, agents: ForecastAgentL
   });
 }
 
+function shortQuotaGroup(group: string): string {
+  return group
+    .replace(/\s+models\b/i, '')
+    .replace(/\s+and\s+/i, '/')
+    .replace(/\s*\/\s*/g, '/')
+    .trim();
+}
+
 /**
- * Lines for the Activity tab's Quota outlook card: per agent, the highest 5-hour
- * window (when present) and the highest remaining window (typically weekly).
+ * Lines for the Activity tab's Quota outlook card: per agent (and per quota group
+ * when an agent has multiple groups, such as Antigravity's Gemini vs Claude/GPT pools),
+ * the highest 5-hour window (when present) and the highest remaining window (typically weekly).
  */
 export function quotaOutlookLines(quota: AgentQuota[], now = Date.now()): QuotaOutlookLine[] {
   const lines: QuotaOutlookLine[] = [];
   for (const q of quota) {
     if (q.windows.length === 0) continue;
-    const fiveHour = highestWindow(q.windows.filter((w) => isFiveHourWindow(w.label)));
-    const other = highestWindow(q.windows.filter((w) => !isFiveHourWindow(w.label)));
-    const push = (suffix: string, window: UsageWindow) => {
-      const fullReset = formatReset(window, now);
-      lines.push({
-        key: `${q.backend}:${suffix || 'other'}`,
-        label: suffix ? `${q.label} ${suffix}` : q.label,
-        window,
-        reset: formatResetShort(window, now),
-        title: fullReset ? `${window.group} · ${window.label} · ${fullReset}` : `${window.group} · ${window.label}`,
-      });
-    };
-    if (fiveHour) push('5h', fiveHour);
-    if (other) push(isWeeklyWindow(other.label) ? '7d' : '', other);
+    const byGroup = new Map<string, UsageWindow[]>();
+    for (const w of q.windows) {
+      const list = byGroup.get(w.group);
+      if (list) list.push(w);
+      else byGroup.set(w.group, [w]);
+    }
+    const multiGroup = byGroup.size > 1;
+    const agentPrefix = multiGroup && q.backend === 'antigravity' ? 'AGY' : q.label;
+
+    for (const [group, windows] of byGroup) {
+      const fiveHour = highestWindow(windows.filter((w) => isFiveHourWindow(w.label)));
+      const other = highestWindow(windows.filter((w) => !isFiveHourWindow(w.label)));
+      const groupPrefix = multiGroup ? `${agentPrefix} ${shortQuotaGroup(group)}` : q.label;
+      const push = (suffix: string, window: UsageWindow) => {
+        const fullReset = formatReset(window, now);
+        lines.push({
+          key: `${q.backend}:${group}:${suffix || 'other'}`,
+          label: suffix ? `${groupPrefix} ${suffix}` : groupPrefix,
+          window,
+          reset: formatResetShort(window, now),
+          title: fullReset ? `${window.group} · ${window.label} · ${fullReset}` : `${window.group} · ${window.label}`,
+        });
+      };
+      if (fiveHour) push('5h', fiveHour);
+      if (other) push(isWeeklyWindow(other.label) ? '7d' : '', other);
+    }
   }
   return lines;
 }

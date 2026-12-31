@@ -28,6 +28,7 @@ import {
 } from '@local-code/core';
 import type { PrChecksStatus } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
+import { sanitizeChainPlanLink, type ChainPlanLink } from './chain-plan-link.js';
 import { expireUsageWindows } from './usage-windows.js';
 import type { JobMergeResult } from './job-worktree-merge.js';
 import { repoWorkspaceIds } from './repo-group.js';
@@ -53,6 +54,7 @@ import {
 } from './chain-sensitive-paths.js';
 
 export { detectSensitiveChanges, hasPackageJsonScriptsChanged, isPackageJsonPath, isSensitivePath };
+export type { ChainPlanLink };
 
 /**
  * Job chains: AgenticDeck runs a list of job prompts one after another, each in its own new chat,
@@ -175,6 +177,8 @@ export interface JobChain {
   workspaceId: string;
   sourceSessionId: string | null;
   title: string;
+  /** The plan phase the chain was started from; absent for ordinary chains. */
+  planLink?: ChainPlanLink;
   status: JobChainStatus;
   pauseReason: ChainPauseReason | null;
   pauseMessage: string | null;
@@ -326,12 +330,15 @@ export interface CreateChainInput {
   waitForCiChecks?: unknown;
   /** Chain ids to wait for; the chain stays `queued` until they are done or cancelled. */
   startAfter?: unknown;
+  /** Optional plan phase link (`ChainPlanLink`); rejected when incomplete. */
+  planLink?: unknown;
   jobs: JobInput[];
 }
 
 export interface RunningChainInfo {
   chainId: string;
   title: string;
+  planLink?: ChainPlanLink;
   jobNumber: number;
   jobCount: number;
   sessionId: string | null;
@@ -941,6 +948,7 @@ export class JobChainRunner {
       out.push({
         chainId: chain.id,
         title: chain.title,
+        ...(chain.planLink ? { planLink: chain.planLink } : {}),
         jobNumber: index + 1,
         jobCount: chain.jobs.length,
         sessionId: job.status === 'running' ? job.sessionId : chain.sourceSessionId,
@@ -1012,6 +1020,10 @@ export class JobChainRunner {
     if (input.deliveryMode === 'pr' && prBase && !sanitizeBaseBranch(prBase)) {
       throw new ChainError(`Not a branch name: "${prBase}"`);
     }
+    const planLink = sanitizeChainPlanLink(input.planLink);
+    if (input.planLink != null && !planLink) {
+      throw new ChainError('planLink needs a plan slug, a phase id like "P1" and the plan title.');
+    }
     resolveJobDependencies(input.jobs, jobs);
     const startAfter = this.waitList(input.startAfter, workspaceId);
     const now = Date.now();
@@ -1028,6 +1040,7 @@ export class JobChainRunner {
       workspaceId,
       sourceSessionId: source?.id ?? null,
       title,
+      ...(planLink ? { planLink } : {}),
       status: startAfter.length > 0 ? 'queued' : 'running',
       ...(startAfter.length > 0 ? { startAfter } : {}),
       pauseReason: null,
@@ -3173,6 +3186,7 @@ function sanitizeChain(raw: unknown): JobChain | null {
     });
   }
   if (jobs.length === 0) return null;
+  const planLink = sanitizeChainPlanLink(c.planLink);
   const exhaustedBackends: Partial<Record<SessionBackend, number>> = {};
   if (c.exhaustedBackends && typeof c.exhaustedBackends === 'object') {
     for (const b of BACKENDS) {
@@ -3185,6 +3199,7 @@ function sanitizeChain(raw: unknown): JobChain | null {
     workspaceId: c.workspaceId,
     sourceSessionId: c.sourceSessionId ?? null,
     title: typeof c.title === 'string' ? c.title : 'Job chain',
+    ...(planLink ? { planLink } : {}),
     status: statuses.includes(c.status as JobChainStatus) ? (c.status as JobChainStatus) : 'paused',
     pauseReason: c.pauseReason ?? null,
     pauseMessage: c.pauseMessage ?? null,

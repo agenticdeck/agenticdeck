@@ -111,6 +111,7 @@ import {
   type JobChain,
   type TurnSettled,
 } from './job-chains.js';
+import { planBadgeText } from './chain-plan-link.js';
 import {
   ChainDeliveryError,
   pushChainBranch,
@@ -124,6 +125,7 @@ import { runCodexChatTurn } from './codex-turn.js';
 import { PendingApprovals } from './pending-approvals.js';
 import { TerminalHandoffError, TerminalHandoffs } from './terminal-handoff.js';
 import { AuditRecorder } from './audit-recorder.js';
+import { ProjectPlanService } from './project-plans.js';
 import { CodeReviewService } from './code-review-service.js';
 import { ChatSyncService } from './chat-sync.js';
 import { buildWorkspaceState } from './git-state.js';
@@ -331,6 +333,8 @@ export class SessionManager {
   /** Job chains: job prompts run one after another, each in its own new chat */
   readonly chains: JobChainRunner;
   readonly schedules: ScheduleRunner;
+  /** Plan files, their chats and phase states (docs/PLANS.md). */
+  readonly projectPlans: ProjectPlanService;
   /** Duration and quota use of each turn, for the forecast. */
   readonly runSamples: RunSampleRecorder;
   /** Chats handed to a real terminal ("Continue in terminal"). */
@@ -380,6 +384,7 @@ export class SessionManager {
       testHooks: () => this.sideQuestionTestHooks,
     });
     this.schedules = new ScheduleRunner(this.db, this);
+    this.projectPlans = new ProjectPlanService(this.db, this);
     this.cliUpdates.subscribe(() => {
       if (this.queue.list().length > 0) this.scheduleQueueDrain();
     });
@@ -1459,7 +1464,8 @@ export class SessionManager {
       return { sessionId, title: session?.title ?? 'Chat', backend: session?.backend ?? 'lmstudio' };
     });
     for (const c of this.chains.runningChains()) {
-      const label = `Job chain "${c.title}" (job ${c.jobNumber} of ${c.jobCount})`;
+      const plan = c.planLink ? ` [${planBadgeText(c.planLink)}]` : '';
+      const label = `Job chain "${c.title}"${plan} (job ${c.jobNumber} of ${c.jobCount})`;
       const own = c.sessionId ? turns.find((t) => t.sessionId === c.sessionId) : undefined;
       if (own) {
         own.title = `${own.title}: ${label}`;
@@ -1768,6 +1774,9 @@ export class SessionManager {
     const session = this.db.getSession(sessionId);
     if (!session) throw new PlanApprovalError('Session not found.', 404);
     if (this.activeRuns.has(sessionId)) throw new PlanApprovalError('Wait for the reply to finish, then approve the plan.', 409);
+    if (this.projectPlans.turnRules(sessionId)?.readOnly) {
+      throw new PlanApprovalError('This chat only writes a plan or a job list, so it stays read-only.', 409);
+    }
     if (!session.planFirst || !session.planProposed) {
       throw new PlanApprovalError('There is no plan to approve in this chat yet.', 409);
     }
@@ -1978,7 +1987,9 @@ export class SessionManager {
       throw new Error("This chat's agent is being updated. Send again when the update finishes.");
     }
 
-    const planTurn = options.readOnly === undefined && session.planFirst === true;
+    // Chats that draft a plan or a job list are read-only like Plan first, whatever their switch says
+    const planChat = options.readOnly === true ? null : this.projectPlans.turnRules(sessionId);
+    const planTurn = planChat?.readOnly === true || (options.readOnly === undefined && session.planFirst === true);
     const readOnly = options.readOnly === true || planTurn;
 
     if (!readOnly && !workspace.trusted && session.approvalMode === 'auto-all') {
@@ -2028,7 +2039,8 @@ export class SessionManager {
       !readOnly && !options.modelNote
         ? await this.chains.resumeJobForManualTurn(session, effectiveWorkspacePath)
         : null;
-    const notes = [options.modelNote?.trim(), manualChainFooter?.trim(), planTurn ? PLAN_FIRST_NOTE : ''].filter(Boolean);
+    const planNote = planTurn && !planChat?.readOnly ? PLAN_FIRST_NOTE : '';
+    const notes = [options.modelNote?.trim(), manualChainFooter?.trim(), planNote, planChat?.note].filter(Boolean);
     const modelNote = notes.length > 0 ? `\n\n${notes.join('\n\n')}` : '';
     const cliPrompt =
       (mentions.length > 0 ? `${effectivePrompt}\n\n${mentionCliNote(mentions)}` : effectivePrompt) + modelNote;

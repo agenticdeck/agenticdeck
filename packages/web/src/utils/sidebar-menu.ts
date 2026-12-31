@@ -1,6 +1,6 @@
 /** Keyboard logic shared by the sidebar "more" menu and the Activity / Dashboard tabs. */
 
-export const ACTIVITY_TABS = ['activity', 'dashboard', 'schedules'] as const;
+export const ACTIVITY_TABS = ['activity', 'dashboard', 'schedules', 'plans'] as const;
 export type ActivityTab = (typeof ACTIVITY_TABS)[number];
 
 /**

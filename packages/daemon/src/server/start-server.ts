@@ -401,6 +401,15 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
   });
   void sessions.schedules.start();
 
+  // Plans: a plan file or the state of one of its phases changed
+  const unsubscribePlans = sessions.projectPlans.subscribe((event) => {
+    const payload = JSON.stringify(event);
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) continue;
+      client.ws.send(payload);
+    }
+  });
+
   // Agent CLI updates: every window reads the state again when it changes
   const unsubscribeCliUpdates = sessions.cliUpdates.subscribe(() => {
     const payload = JSON.stringify({ type: 'cli_updates_changed' });
@@ -448,6 +457,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
       unsubscribeQueue();
       unsubscribeChains();
       unsubscribeSchedules();
+      unsubscribePlans();
       // A running update is left to finish: the app never kills it
       sessions.cliUpdates.stop();
       unsubscribeCliUpdates();

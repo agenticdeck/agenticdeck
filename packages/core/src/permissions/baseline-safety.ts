@@ -61,13 +61,16 @@ function expandTilde(inputPath: string, homeDir: string): string {
   return inputPath;
 }
 
+const realpathNativeSync = (target: string): string =>
+  fs.realpathSync.native ? fs.realpathSync.native(target) : fs.realpathSync(target);
+
 function realPathOfExisting(target: string): string {
   const missing: string[] = [];
   let current = target;
   let links = 0;
   for (;;) {
     try {
-      return path.join(fs.realpathSync(current), ...missing);
+      return path.join(realpathNativeSync(current), ...missing);
     } catch {
       let link: string | null = null;
       try {
@@ -242,7 +245,7 @@ export function validateSandboxExtraReadOnlyPath(
     if (!stat.isDirectory()) {
       return { ok: false, error: `Read-only tool folder "${trimmed}" is not a directory.` };
     }
-    realPath = fs.realpathSync(resolved);
+    realPath = realpathNativeSync(resolved);
   } catch {
     return { ok: false, error: `Read-only tool folder "${trimmed}" does not exist or cannot be accessed.` };
   }

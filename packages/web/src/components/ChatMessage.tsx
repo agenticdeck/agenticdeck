@@ -53,6 +53,10 @@ interface ChatMessageProps {
   turnUsage?: TurnUsage;
   /** "Run as chain" under a reply with two or more numbered job blocks (parsed from `copyText`). */
   onRunAsChain?: (jobs: ParsedJob[]) => void;
+  /** A plan's job-list chat: one job is enough, and the button says "Review jobs". */
+  planJobList?: boolean;
+  /** Extra buttons after the reply's actions (Save as plan). */
+  extraActions?: React.ReactNode;
 }
 
 async function writeClipboard(text: string): Promise<void> {
@@ -138,7 +142,9 @@ const MessageActions: React.FC<{
   onDelete?: () => void;
   onRunAsChain?: () => void;
   jobCount?: number;
-}> = ({ message, copyText, disabled, onEdit, onRetry, onDelete, onRunAsChain, jobCount }) => {
+  planJobList?: boolean;
+  extraActions?: React.ReactNode;
+}> = ({ message, copyText, disabled, onEdit, onRetry, onDelete, onRunAsChain, jobCount, planJobList, extraActions }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     await writeClipboard(copyText);
@@ -191,12 +197,17 @@ const MessageActions: React.FC<{
           type="button"
           className="msg-action msg-action-chain"
           onClick={onRunAsChain}
-          title={`Run these ${jobCount ?? ''} jobs one after another, each in a new chat`}
+          title={
+            planJobList
+              ? 'Review the jobs in Run as chain; the chain is linked to the plan phase'
+              : `Run these ${jobCount ?? ''} jobs one after another, each in a new chat`
+          }
         >
           <ListOrdered size={14} />
-          <span>Run as chain</span>
+          <span>{planJobList ? 'Review jobs' : 'Run as chain'}</span>
         </button>
       )}
+      {extraActions}
     </div>
   );
 };
@@ -215,6 +226,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   onRerun,
   turnUsage,
   onRunAsChain,
+  planJobList,
+  extraActions,
 }) => {
   const hasImages = Boolean(message.images && message.images.length > 0);
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -552,8 +565,12 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           disabled={actionsDisabled}
           onRetry={onRerun ? () => onRerun(message) : undefined}
           onDelete={onDelete ? () => onDelete(message) : undefined}
-          onRunAsChain={onRunAsChain && chainJobs.length >= 2 ? () => onRunAsChain(chainJobs) : undefined}
+          onRunAsChain={
+            onRunAsChain && chainJobs.length >= (planJobList ? 1 : 2) ? () => onRunAsChain(chainJobs) : undefined
+          }
           jobCount={chainJobs.length}
+          planJobList={planJobList}
+          extraActions={extraActions}
         />
       )}
     </div>

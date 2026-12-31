@@ -60,6 +60,9 @@ export interface AgentTool {
   ) => Promise<ToolExecutionResult>;
 }
 
+const realpathNativeSync = (target: string): string =>
+  fs.realpathSync.native ? fs.realpathSync.native(target) : fs.realpathSync(target);
+
 /** The real path, following links; for a path that doesn't exist yet, its nearest existing parent is followed. */
 function realPathOfExisting(target: string): string {
   const missing: string[] = [];
@@ -67,7 +70,7 @@ function realPathOfExisting(target: string): string {
   let links = 0;
   for (;;) {
     try {
-      return path.join(fs.realpathSync(current), ...missing);
+      return path.join(realpathNativeSync(current), ...missing);
     } catch {
       // A link to something missing would be created outside by a write
       const link = readLink(current);
@@ -118,16 +121,17 @@ export function resolveWorkspacePath(workspacePath: string, inputPath: string): 
     ? path.resolve(inputPath)
     : path.resolve(root, inputPath);
 
-  if (!isInsideRoot(root, candidate)) {
+  const realRoot = realPathOfExisting(root);
+  const insideLexicalRoot = isInsideRoot(root, candidate);
+  if (!insideLexicalRoot && !isInsideRoot(realRoot, candidate)) {
     throw new Error(`Path "${inputPath}" escapes the active workspace boundary (${root}).`);
   }
   // A link inside the folder (a cloned repository can bring one) must not lead out of it
-  const realRoot = realPathOfExisting(root);
   const realPath = realPathOfExisting(candidate);
   if (!isInsideRoot(realRoot, realPath)) {
     throw new Error(`Path "${inputPath}" is a link that leaves the active workspace boundary (${root}).`);
   }
-  const rel = path.relative(root, candidate);
+  const rel = insideLexicalRoot ? path.relative(root, candidate) : path.relative(realRoot, candidate);
   return {
     absPath: candidate,
     relPath: rel || '.',

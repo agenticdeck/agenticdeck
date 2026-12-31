@@ -141,6 +141,17 @@ export function normalizeMcpServerConfig(
   return normalized;
 }
 
+/** Links a chat to the plan it drafts (`draft`) or the phase it writes the job list for (`jobs`). */
+export interface ProjectPlanChat {
+  sessionId: string;
+  workspaceId: string;
+  kind: 'draft' | 'jobs';
+  /** Null for a draft that was not saved yet. */
+  slug: string | null;
+  phaseId: string | null;
+  createdAt: number;
+}
+
 export class LocalCodeDatabase {
   private readonly db: NodeDatabaseSync;
 
@@ -271,6 +282,16 @@ export class LocalCodeDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_job_chains_workspace
         ON job_chains(workspace_id, created_at);
+
+      -- Chats that draft a plan or write a phase's job list (docs/PLANS.md). slug is NULL until the plan is saved
+      CREATE TABLE IF NOT EXISTS project_plan_chats (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        slug TEXT,
+        phase_id TEXT,
+        created_at INTEGER NOT NULL
+      );
 
       -- Run samples: how long each turn / chain job took and the quota it used (Forecast)
       CREATE TABLE IF NOT EXISTS run_samples (
@@ -1907,6 +1928,49 @@ export class LocalCodeDatabase {
       ref: String(r.ref),
       commitSha: String(r.commit_sha),
       summary: String(r.summary),
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  // ---- Project plan chats (per computer, never synced) ----
+
+  addProjectPlanChat(chat: ProjectPlanChat): void {
+    this.db
+      .prepare(
+        'INSERT INTO project_plan_chats (session_id, workspace_id, kind, slug, phase_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(chat.sessionId, chat.workspaceId, chat.kind, chat.slug, chat.phaseId, chat.createdAt);
+  }
+
+  setProjectPlanChatSlug(sessionId: string, slug: string): void {
+    this.db.prepare('UPDATE project_plan_chats SET slug = ? WHERE session_id = ?').run(slug, sessionId);
+  }
+
+  getProjectPlanChat(sessionId: string): ProjectPlanChat | null {
+    const row = this.db.prepare('SELECT * FROM project_plan_chats WHERE session_id = ?').get(sessionId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapProjectPlanChat(row) : null;
+  }
+
+  /** Newest first, without deleted chats. */
+  listProjectPlanChats(workspaceId: string): ProjectPlanChat[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.* FROM project_plan_chats c JOIN sessions s ON s.id = c.session_id
+         WHERE c.workspace_id = ? AND s.deleted_at IS NULL ORDER BY c.created_at DESC, c.rowid DESC`
+      )
+      .all(workspaceId) as Record<string, unknown>[];
+    return rows.map((row) => this.mapProjectPlanChat(row));
+  }
+
+  private mapProjectPlanChat(r: Record<string, unknown>): ProjectPlanChat {
+    return {
+      sessionId: String(r.session_id),
+      workspaceId: String(r.workspace_id),
+      kind: r.kind === 'jobs' ? 'jobs' : 'draft',
+      slug: r.slug == null ? null : String(r.slug),
+      phaseId: r.phase_id == null ? null : String(r.phase_id),
       createdAt: Number(r.created_at),
     };
   }

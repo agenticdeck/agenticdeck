@@ -113,3 +113,5 @@ export * from './native/systemd-scope.js';
 export * from './native/hf-hub.js';
 export * from './native/whisper.js';
 export * from './chat-sync/index.js';
+export * from './plans/index.js';
+export * from './chains/job-blocks.js';

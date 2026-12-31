@@ -41,6 +41,7 @@ import {
   type Workspace,
 } from '@local-code/core';
 import type { LocalCodeDatabase } from '../db/database.js';
+import { createAgentChat, type ChatAgent } from './agent-chat.js';
 import { isLimitReply, isQuotaError, resetFromError, type JobChain, type TurnSettled } from './job-chains.js';
 import type { SessionManager } from './session-manager.js';
 
@@ -54,11 +55,7 @@ export class ReviewError extends Error {
   }
 }
 
-export interface ReviewAgent {
-  backend: SessionBackend;
-  model?: string | null;
-  effort?: Session['thinkingMode'] | null;
-}
+export type ReviewAgent = ChatAgent;
 
 export interface AutoReviewSettings extends ReviewAgent {
   onPr: boolean;
@@ -295,29 +292,6 @@ export class CodeReviewService {
     return (await this.launch(workspace, input)).session;
   }
 
-  private createChat(workspaceId: string, agent: ReviewAgent, title: string, approvalMode: ApprovalMode): Session {
-    const model = agent.model?.trim() || null;
-    const created = this.db.createSession({
-      id: `sess_${crypto.randomUUID().slice(0, 10)}`,
-      workspaceId,
-      title: title.slice(0, 60),
-      backend: agent.backend,
-      approvalMode,
-      modelId: agent.backend === 'lmstudio' ? model : null,
-    });
-    const modelField = {
-      lmstudio: null,
-      'claude-code': 'claudeModel',
-      antigravity: 'antigravityModel',
-      codex: 'codexModel',
-    }[agent.backend];
-    this.db.updateSession(created.id, {
-      ...(modelField && model ? { [modelField]: model } : {}),
-      ...(agent.effort ? { thinkingMode: agent.effort } : {}),
-    });
-    return created;
-  }
-
   /** Starts one review: always a read-only turn in a new chat, also for each round of a loop. */
   private async launch(
     workspace: Workspace,
@@ -337,7 +311,7 @@ export class CodeReviewService {
     const requirements = run ? run.requirements : this.requirementsFor(input);
 
     const round = run ? ` (round ${run.loop.round})` : '';
-    const created = this.createChat(workspace.id, input, `Review${round}: ${label}`, 'ask');
+    const created = createAgentChat(this.db, workspace.id, input, `Review${round}: ${label}`, 'ask');
 
     const capped = capDiff(diff, input.backend === 'lmstudio' ? REVIEW_LOCAL_DIFF_LIMIT : undefined);
     // `agy` takes the prompt as a command-line argument, too short for a diff
@@ -569,7 +543,7 @@ export class CodeReviewService {
     let modelNote: string | undefined;
     if (!loop.fixSessionId) {
       const mode = APPROVAL_MODES.includes(input.fixApprovalMode!) ? input.fixApprovalMode! : 'ask';
-      loop.fixSessionId = this.createChat(workspace.id, input, `Fix review: ${loop.label}`, mode).id;
+      loop.fixSessionId = createAgentChat(this.db, workspace.id, input, `Fix review: ${loop.label}`, mode).id;
       // This chat didn't write the change, so it needs to know what was asked for
       if (run.requirements) modelNote = `The change was made for these original requirements:\n${run.requirements}`;
     }

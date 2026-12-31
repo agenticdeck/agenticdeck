@@ -4,6 +4,7 @@ import { api } from '../api';
 import { confirmDialog } from '../utils/app-dialog';
 import type { ChainJobSettings, JobChain, ModelInfo, SavedPrompt, Schedule, Session, Workspace } from '../types';
 import { AGENT_LABELS, autonomyWarnings, defaultAutonomousApproval, jobDefaultsFrom } from '../utils/job-chains';
+import { planBadgeText } from '../utils/plan-badge';
 import { SCHEDULES_CHANGED, ruleDraftFrom, ruleFromDraft, ruleLabel, type RuleDraft } from '../utils/schedules';
 import { JobSettingsEditor } from './JobChainUi';
 
@@ -336,6 +337,7 @@ export const SchedulesPanel: React.FC<SchedulesPanelProps> = ({ workspaces, sour
                     {chains.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.title}
+                        {c.planLink ? ` [${planBadgeText(c.planLink)}]` : ''}
                       </option>
                     ))}
                   </select>

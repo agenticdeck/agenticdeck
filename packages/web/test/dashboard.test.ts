@@ -306,9 +306,10 @@ describe('quota', () => {
       antigravity: {
         updatedAt: NOW,
         windows: [
-          { group: 'Gemini Pro', label: '5-hour limit', usedPercent: 30, resetsAt: new Date(NOW + 3 * HOUR).toISOString() },
-          { group: 'Claude / GPT', label: '5-hour limit', usedPercent: 60, resetsAt: new Date(NOW + 45 * MIN).toISOString() },
-          { group: 'Claude / GPT', label: 'Weekly limit', usedPercent: 75, resetsAt: new Date(NOW + 2 * DAY).toISOString() },
+          { group: 'Gemini Models', label: '5-hour limit', usedPercent: 30, resetsAt: new Date(NOW + 3 * HOUR).toISOString() },
+          { group: 'Gemini Models', label: 'Weekly limit', usedPercent: 19, resetsAt: new Date(NOW + 6 * DAY).toISOString() },
+          { group: 'Claude and GPT models', label: '5-hour limit', usedPercent: 60, resetsAt: new Date(NOW + 45 * MIN).toISOString() },
+          { group: 'Claude and GPT models', label: 'Weekly limit', usedPercent: 75, resetsAt: new Date(NOW + 2 * DAY).toISOString() },
         ],
       },
     };
@@ -318,8 +319,10 @@ describe('quota', () => {
       ['Claude Code 7d', 95, '3d'],
       ['Codex 5h', 0, ''], // expired a minute ago
       ['Codex 7d', 40, '5d'],
-      ['Antigravity 5h', 60, '45m'], // highest 5h across Antigravity groups
-      ['Antigravity 7d', 75, '2d'],
+      ['AGY Gemini 5h', 30, '3h'],
+      ['AGY Gemini 7d', 19, '6d'],
+      ['AGY Claude/GPT 5h', 60, '45m'],
+      ['AGY Claude/GPT 7d', 75, '2d'],
     ]);
   });
 

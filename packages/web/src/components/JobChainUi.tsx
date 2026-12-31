@@ -41,6 +41,7 @@ import type {
   StoredMessage,
   ThinkingMode,
   Workspace,
+  ChainPlanLink,
 } from '../types';
 import type { ParsedJob } from '../utils/job-blocks';
 import {
@@ -69,6 +70,8 @@ import {
   type AvailableChainModels,
   type JobDraft,
 } from '../utils/job-chains';
+import { PlanBadge } from './PlanBadge';
+import { projectPlanApi } from '../utils/project-plan-api';
 import { fallbackPatch } from '../utils/dashboard';
 import { classifyModel, resolveAntigravityEffortVariant, resolveModelForBackend } from '../utils/model-matching';
 import { CliModelPicker } from './CliModelPicker';
@@ -118,7 +121,9 @@ export const JobSettingsEditor: React.FC<{
   draft: ChainJobSettings;
   localModels: ModelInfo[];
   onChange: (patch: Partial<ChainJobSettings>) => void;
-}> = ({ draft, localModels, onChange }) => (
+  /** For chats that only read, where approvals don't apply. */
+  hideApproval?: boolean;
+}> = ({ draft, localModels, onChange, hideApproval }) => (
   <div className="chain-job-settings">
     <select
       className="select-control"
@@ -169,18 +174,20 @@ export const JobSettingsEditor: React.FC<{
         </option>
       ))}
     </select>
-    <div className="segmented" role="group" aria-label="Approval mode">
-      {(['ask', 'auto-edit', 'auto-all'] as ApprovalMode[]).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          className={draft.approvalMode === mode ? 'active' : ''}
-          onClick={() => onChange({ approvalMode: mode })}
-        >
-          {APPROVAL_LABELS[mode]}
-        </button>
-      ))}
-    </div>
+    {!hideApproval && (
+      <div className="segmented" role="group" aria-label="Approval mode">
+        {(['ask', 'auto-edit', 'auto-all'] as ApprovalMode[]).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className={draft.approvalMode === mode ? 'active' : ''}
+            onClick={() => onChange({ approvalMode: mode })}
+          >
+            {APPROVAL_LABELS[mode]}
+          </button>
+        ))}
+      </div>
+    )}
   </div>
 );
 
@@ -284,6 +291,22 @@ export const RunAsChainDialog: React.FC<{
   const startAfter = waitForChains
     ? ahead.filter((a) => pickedAhead[a.chain.id] ?? a.ticked).map((a) => a.chain.id)
     : [];
+  // From a phase's job-list chat: the daemon links the chain, this only says so
+  const [planLink, setPlanLink] = useState<ChainPlanLink | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    projectPlanApi
+      .chat(source.id)
+      .then((res) => {
+        if (!cancelled) setPlanLink(res.chat?.planLink ?? null);
+      })
+      .catch(() => {
+        // Only the notice is lost
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source.id]);
   const [claudeModels, setClaudeModels] = useState<CliModelOption[]>([]);
   const [antigravityModels, setAntigravityModels] = useState<CliModelOption[]>([]);
   const [codexModels, setCodexModels] = useState<CliModelOption[]>([]);
@@ -452,6 +475,11 @@ export const RunAsChainDialog: React.FC<{
         </div>
         <div className="modal-content scroll">
           {error && <div className="toast-banner error">{error}</div>}
+          {planLink && (
+            <p className="chain-plan-note">
+              This chain is linked to <PlanBadge link={planLink} />
+            </p>
+          )}
           <p className="field-help">
             {allowParallel
               ? 'Each ticked job runs in its own new chat. Independent jobs run concurrently in isolated git worktrees and merge back automatically when they end with '
@@ -623,7 +651,7 @@ export const RunAsChainDialog: React.FC<{
                       checked={pickedAhead[chain.id] ?? ticked}
                       onChange={(e) => setPickedAhead((prev) => ({ ...prev, [chain.id]: e.target.checked }))}
                     />
-                    {chain.title} ({chain.status})
+                    {chain.title} ({chain.status}) <PlanBadge link={chain.planLink} />
                   </label>
                 ))}
             </>
@@ -783,6 +811,7 @@ export const JobChainPanel: React.FC<{
           <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             <ListOrdered size={15} /> {chain.title}
           </h3>
+          <PlanBadge link={chain.planLink} workspaceId={chain.workspaceId} onClick={onClose} />
           <span className={`chain-pill ${progress.tone}`} title={progress.title}>
             {progress.label}
           </span>
@@ -1088,6 +1117,7 @@ export const ChainNoteCard: React.FC<{
       <div className="chain-note-head">
         <ListOrdered size={14} />
         <span>Job chain summary</span>
+        <PlanBadge link={chain?.planLink} workspaceId={chain?.workspaceId} />
         <span className="chain-note-time" title="This summary does not update; open the chain for its live status">
           snapshot at {formatTime(message.createdAt)}
         </span>
