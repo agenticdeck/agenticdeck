@@ -26,11 +26,13 @@ import {
   orderWarnings,
   defaultFallbackAgents,
   isResolvingConflict,
+  heldBackJob,
   jobStatusLabel,
   chainsToStartAfter,
   releasedChainsWarning,
   findWebBrowsingMcpNames,
   autoAllWebBrowsingMcpNames,
+  waitingChainJobForSession,
 } from '../src/utils/job-chains';
 
 const session = (id: string, extra: Partial<Session> = {}): Session =>
@@ -234,6 +236,54 @@ describe('chain progress', () => {
     expect(paused).toMatchObject({ label: 'paused', tone: 'paused' });
     expect(paused.title).toContain('usage limit');
     expect(chainProgress(chain('c', 'done', [job('a', 'done')])).label).toBe('done');
+  });
+
+  it('shows waiting tone (not running) when held back by another chat in the folder', () => {
+    const waitingJob: ChainJob = { ...job('b', 'pending', 'sess_b'), continueInChat: true, reason: 'usage_limit' };
+    const waitingChain: JobChain = {
+      ...chain('c', 'running', [job('a', 'done', 'sess_a'), waitingJob, job('c', 'pending')]),
+      waitingForChat: true,
+    };
+    const p = chainProgress(waitingChain);
+    expect(p).toMatchObject({ label: '2/3 waiting', tone: 'waiting' });
+    expect(p.title).toContain('waiting for another chat');
+    expect(jobStatusLabel(waitingJob, true)).toBe('waiting for another chat');
+    expect(jobStatusLabel(waitingJob, false)).toBe('pending');
+    expect(heldBackJob(waitingChain)).toBe(waitingJob);
+
+    // Match the resumed child chat waiting for the folder, not unrelated chats or actively running chains
+    expect(waitingChainJobForSession([waitingChain], 'sess_b')).toMatchObject({
+      chain: waitingChain,
+      job: waitingJob,
+      jobNumber: 2,
+      total: 3,
+    });
+    expect(waitingChainJobForSession([waitingChain], 'sess_a')).toBeNull();
+    expect(waitingChainJobForSession([{ ...waitingChain, waitingForChat: false }], 'sess_b')).toBeNull();
+
+    // If a sibling job IS actively running, the chain pill stays running
+    const runningSibling: JobChain = {
+      ...chain('c', 'running', [job('a', 'running', 'sess_a'), waitingJob]),
+      waitingForChat: true,
+    };
+    expect(chainProgress(runningSibling).tone).toBe('running');
+    expect(waitingChainJobForSession([runningSibling], 'sess_b')).toBeNull();
+  });
+
+  it('names the held back job even before it has a chat', () => {
+    const fresh = job('a', 'pending');
+    const held: JobChain = { ...chain('c', 'running', [fresh]), waitingForChat: true };
+    expect(chainProgress(held)).toMatchObject({ label: '1/1 waiting', tone: 'waiting' });
+    expect(heldBackJob(held)).toBe(fresh);
+    expect(jobStatusLabel(fresh, true)).toBe('waiting for another chat');
+
+    expect(heldBackJob({ ...held, waitingForChat: false })).toBeNull();
+    expect(heldBackJob({ ...held, status: 'paused' })).toBeNull();
+    expect(heldBackJob({ ...held, jobs: [job('z', 'running'), fresh] })).toBeNull();
+
+    // A job behind an unfinished dependency isn't the one waiting for the other chat
+    const blocked: ChainJob = { ...job('b', 'pending'), dependsOn: ['p'] };
+    expect(heldBackJob({ ...held, jobs: [job('p', 'paused'), blocked, fresh] })).toBe(fresh);
   });
 
   it('shows "resolving merge conflict" while a job\'s chat resolves a merge conflict', () => {

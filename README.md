@@ -57,7 +57,19 @@
 
 In a team, you can still deliver a chain's work as a Pull Request, or run chains in your own CI with the headless runner.
 
+## Security at a glance
+
+- **Local daemon with per-launch token:** listens on `127.0.0.1` by default; every HTTP and WebSocket request requires a random secret token created at each launch (`daemon-auth.json`) and rejects cross-origin browser requests.
+- **Workspace trust & Auto-Edit default:** new folders start untrusted (blocking job chains, schedules, Auto-All, repository hooks and repository MCP servers until you trust the folder). New chats start in **Ask**; job chains and schedules start in **Auto-Edit**, and autonomous **Auto-All** requires a separate per-folder opt-in.
+- **Optional OS sandbox (off by default):** per-folder **bubblewrap** (Linux), **Docker** or **Podman** sandbox wrapping agent CLIs, local-model commands and file tools, hooks, verification and worktree setup commands, background processes, `/btw` side questions and stdio MCP servers. Fails closed when enabled; for untrusted code, use a VM or container.
+- **Zero telemetry, encrypted local tokens:** no AgenticDeck account or server. Saved GitHub and API tokens use AES-256-GCM (protected by the OS keychain where available) and GitHub chat sync is end-to-end encrypted. Full threat model and limits: [SECURITY.md](SECURITY.md).
+
 ## Everything in AgenticDeck
+
+AgenticDeck is a single portable desktop app (`.exe` on Windows, `.AppImage` on Linux and Steam Deck) covering multi-agent chats, parallel job chains, usage forecasting, local GGUF models, code review, game/web dev tools and encrypted sync.
+
+<details>
+<summary>Expand the full feature list</summary>
 
 ### Agents and chats
 - **Four kinds of agent:** Local models, Claude Code, Codex and Antigravity, with a model picker for each.
@@ -70,6 +82,7 @@ In a team, you can still deliver a chain's work as a Pull Request, or run chains
 - **Plan first & two-model Approve Plan:** Keep a chat read-only while a strong model asks clarifying questions and proposes a plan, then approve it to start building—optionally routing execution straight to a faster, cheaper or local model.
 
 ### Automation
+- **Plans tab:** Create, save and follow multi-phase project plans (`docs/plans/<name>.md`), launch a phase directly into a chat or job chain, and jump between plans and their chats with clickable plan badges.
 - **Job chains:** Run a list of prompts, each in a new chat with its own agent, model and effort.
 - **Parallel jobs:** Independent jobs run side by side in separate git worktrees and merge back, automatically copying `.env` and any files listed in `.worktreeinclude` so builds and tests work right away.
 - **Verification gates:** Optionally run a check command (such as tests or typecheck) before a job chain finishes, stopping on failure so broken work doesn't land silently.
@@ -130,7 +143,7 @@ In a team, you can still deliver a chain's work as a Pull Request, or run chains
 ### Safety
 - **Workspace trust:** New folders start untrusted: no Auto-All, job chains, schedules, repository hooks or repository MCP servers until you trust them.
 - **Baseline safety rules:** Blocks common destructive commands and access to credential folders for local models, Claude Code and Codex with approval cards. A safety net, not a guarantee.
-- **Optional sandbox:** Run agent CLIs and local-model commands in bubblewrap (Linux), Docker or Podman. Off by default. [What it covers](SECURITY.md#sandbox).
+- **Optional sandbox:** Per-folder bubblewrap (Linux), Docker or Podman sandbox (off by default) covering agent CLIs, local-model commands and file tools, hooks, verification/setup commands, background processes, `/btw` and stdio MCP servers. [What it covers](SECURITY.md#sandbox).
 
 ### Keeping track
 - **Usage meter:** 5-hour and weekly plan limits with reset times.
@@ -148,6 +161,8 @@ In a team, you can still deliver a chain's work as a Pull Request, or run chains
 - **Approvals:** Choose how much agents may do alone. Allow or deny commands and paths per folder.
 - **Project rulesets & path-scoped rules:** Write your working rules once and sync them into every repo, with path-scoped rules that activate only for matching folders and concise-reply defaults.
 - **Custom instructions:** System prompt presets for the app, and separate settings for each chat.
+
+</details>
 
 ## Quick start
 
@@ -168,19 +183,24 @@ Your data is stored in `local_code_data/` next to the AppImage.
 2. Right-click it and choose **Add to Steam**.
 3. Go back to Gaming Mode and start AgenticDeck from your library, under **Non-Steam**. Open the keyboard with **STEAM + X**.
 
-> **Steam Deck real-world notes**
->
-> Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.
->
-> - **App memory, idle:** 326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.
-> - **Voice input:** the Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.
-> - **1280×800:** the start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.
-> - **Chat model:** Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.
-> - **Gaming Mode (as a Non-Steam Game):** works from 0.13.5 on, including the on-screen keyboard, local models, and your GitHub and Antigravity logins. In 0.13.4, GitHub and Antigravity work only in Desktop Mode. If you gave your KDE wallet a password, those two logins stay locked in Gaming Mode (nothing is lost): use them in Desktop Mode. The speeds above were measured in Desktop Mode, not in Gaming Mode.
->
-> <img src="docs/assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="640">
->
-> AgenticDeck 0.12.2 on a Steam Deck in Desktop Mode, in a simulated 1280×800 window with an empty data folder.
+**Measured on a Steam Deck:** ~330 MiB idle, Qwen3.5 4B at 18–20 tok/s on Vulkan in ~4.8 GiB total RAM, and Gaming Mode supported from 0.13.5.
+
+<details>
+<summary>Steam Deck real-world notes &amp; benchmarks (27 December 2026)</summary>
+
+Measured on 27 December 2026: AgenticDeck 0.12.2 on a Steam Deck (AMD Custom APU 0932), SteamOS 3.9.10 (build 20261217.1), Desktop Mode, with other programs running.
+
+- **App memory, idle:** 326–342 MiB (PSS, two starts), with an empty data folder and no model loaded.
+- **Voice input:** the Base voice model (quantized, 60 MB download) on the CPU transcribed a 10-second clip of synthetic English speech in 2.5–3.2 seconds (six runs, model already loaded), with a few small word errors. The whisper.cpp server used 163–165 MiB (RSS). Timed by sending the clip straight to that server, not through the mic button.
+- **1280×800:** the start screen and Settings (Agents, Local models) had no horizontal scrolling in a simulated 1280×800 window.
+- **Chat model:** Qwen3.5 4B, Q4_K_M, 16,384-token context, on llama.cpp b13735 (Vulkan) with a web browser open: it read a prompt of about 2,300 tokens at 146–195 tok/s and wrote 256 tokens at 18–20 tok/s (three runs). Right afterwards the app and llama.cpp together used about 4.8 GiB: 944 MiB of process memory (PSS) plus 3.9 GiB of GPU memory, which on the Deck comes out of the same RAM; another 82 MiB was in swap. The 9B model did not fit: loading it ran the Deck out of memory. AgenticDeck 0.12.2 picks a much larger context by default, which can use up all memory on a Steam Deck: with that version, set Context length to 16,384 before you load a model. Later versions fit it to the free memory.
+- **Gaming Mode (as a Non-Steam Game):** works from 0.13.5 on, including the on-screen keyboard, local models, and your GitHub and Antigravity logins. In 0.13.4, GitHub and Antigravity work only in Desktop Mode. If you gave your KDE wallet a password, those two logins stay locked in Gaming Mode (nothing is lost): use them in Desktop Mode. The speeds above were measured in Desktop Mode, not in Gaming Mode.
+
+<img src="docs/assets/steam-deck-local-models.png" alt="Settings, Local models, on a Steam Deck: the built-in llama.cpp engine detects the AMD integrated GPU and recommends Vulkan" width="640">
+
+AgenticDeck 0.12.2 on a Steam Deck in Desktop Mode, in a simulated 1280×800 window with an empty data folder.
+
+</details>
 
 **If it says `libfuse.so.2` is missing** or that AppImages need FUSE, start it without FUSE:
 ```bash
@@ -312,7 +332,7 @@ They come from the project's former name and are kept for compatibility with exi
 | `daemon` | Local **Hono** HTTP server + **WebSocket** events + **SQLite** storage, bound to 127.0.0.1 |
 | `web` | React + Vite user interface served by the daemon |
 | `desktop` | Electron shell that starts the daemon and opens the UI |
-| `cli` | Command-line access to the same local daemon |
+| `cli` | Headless `local_code run-chain` (for CI/containers) and secondary terminal access to the local daemon |
 
 ## Project
 - [LICENSE](LICENSE): GNU Affero General Public License v3.0 or later.

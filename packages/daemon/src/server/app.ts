@@ -325,7 +325,16 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       if (!check.ok) return c.json({ error: check.error }, 400);
       body.ntfyUrl = check.url;
     }
-    const config = db.setPushNotificationsConfig(body);
+    const patch: Partial<PushNotificationsConfig> = {};
+    if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+    if (typeof body.ntfyUrl === 'string') patch.ntfyUrl = body.ntfyUrl;
+    if (body.ntfyToken !== undefined) patch.ntfyToken = body.ntfyToken;
+    if (typeof body.webPushEnabled === 'boolean') patch.webPushEnabled = body.webPushEnabled;
+    if (typeof body.onApproval === 'boolean') patch.onApproval = body.onApproval;
+    if (typeof body.onChainPause === 'boolean') patch.onChainPause = body.onChainPause;
+    if (typeof body.onTurnError === 'boolean') patch.onTurnError = body.onTurnError;
+    if (typeof body.onPlanAlert === 'boolean') patch.onPlanAlert = body.onPlanAlert;
+    const config = db.setPushNotificationsConfig(patch);
     return c.json({
       config,
       subscriptionCount: db.listWebPushSubscriptions().length,
@@ -1980,6 +1989,11 @@ export function createDaemonApp({ db, sessions, webDistDir, embeddedWebAssets, r
       }
     }
     return c.json({ deleted: true, deletedSessionIds });
+  });
+  app.post('/api/job-chains/:id/job-edit', (c) => chainRoute(c, () => sessions.chains.startJobEdit(c.req.param('id'))));
+  app.put('/api/job-chains/:id/job-edit', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { jobs?: unknown };
+    return chainRoute(c, () => sessions.chains.finishJobEdit(c.req.param('id'), body.jobs as JobInput[]));
   });
   app.put('/api/job-chains/:id/pending-jobs', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { jobs?: unknown };

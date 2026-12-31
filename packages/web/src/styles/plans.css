@@ -19,6 +19,12 @@
   justify-content: space-between;
   gap: 8px;
 }
+.plan-refresh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
 .plans-hint {
   color: var(--text-muted);
   font-size: var(--text-sm);
@@ -200,4 +206,361 @@
   margin: 0 0 8px;
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+/* Phase 17 review settings, approval, verdicts, findings & Needs You */
+.plan-settings-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: var(--text-sm);
+  min-width: 0;
+}
+.plan-setting-check,
+.plan-setting-number {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-threshold-input {
+  width: 4.5em;
+  min-width: 0;
+  padding: 2px 6px;
+  height: var(--control-h-sm);
+}
+.plan-review-section,
+.plan-needs-you {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.plan-approval-box,
+.plan-review-card,
+.plan-needs-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  min-width: 0;
+}
+.plan-approval-box {
+  border-color: var(--amber);
+  background: var(--amber-bg);
+}
+.plan-needs-item.blocking {
+  border-color: var(--rose, var(--amber));
+}
+.plan-review-head,
+.plan-review-meta,
+.plan-review-actions,
+.plan-auto-head,
+.plan-needs-head,
+.plan-attention-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.plan-review-head {
+  justify-content: space-between;
+}
+.plan-review-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: var(--text-md);
+}
+.plan-review-sub {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.plan-review-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-round-pill,
+.plan-reviewer-badge,
+.plan-fallback-badge,
+.plan-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  font-size: var(--text-xs, var(--text-sm));
+  white-space: nowrap;
+}
+.plan-round-pill,
+.plan-reviewer-badge,
+.plan-badge-pill.idle {
+  color: var(--text-secondary);
+}
+.plan-badge-pill.done {
+  color: var(--emerald);
+  border-color: var(--emerald);
+}
+.plan-badge-pill.attention,
+.plan-fallback-badge {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: var(--amber-bg);
+}
+.plan-badge-pill.fail {
+  color: var(--rose, var(--amber));
+  border-color: var(--rose, var(--amber));
+}
+.plan-fallback-note,
+.plan-stop-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-sm);
+  background: var(--amber-bg);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.plan-approval-list,
+.plan-auto-list,
+.plan-verdict-list,
+.plan-findings-list,
+.plan-needs-list,
+.plan-attention-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-approval-item,
+.plan-verdict-item,
+.plan-finding-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.plan-approval-cmd,
+.plan-finding-loc {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+}
+.plan-approval-cmd {
+  display: block;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+.plan-auto-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.plan-output-details {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.plan-output-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.plan-output-pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, var(--text-sm));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plan-verdict-evidence,
+.plan-finding-summary,
+.plan-needs-title {
+  flex: 1 1 14em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-error-text {
+  margin: 0;
+  color: var(--rose, var(--amber));
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.plan-fail-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-default);
+}
+.attention-card.plan.blocking {
+  border-color: var(--rose, var(--amber));
+}
+.attention-card.plan.approval {
+  border-color: var(--amber);
+  background: var(--amber-bg);
+}
+.plan-attention-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle, var(--border-default));
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.plan-attention-item-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.plan-attention-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Phase 18 hands-off bar, continue badge, update proposal card & phase report modal */
+.plan-handsoff-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.plan-handsoff-bar.running {
+  border-color: var(--sky);
+}
+.plan-handsoff-bar.stopped {
+  border-color: var(--amber);
+}
+.plan-handsoff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.plan-handsoff-status,
+.plan-handsoff-actions,
+.plan-handsoff-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.plan-handsoff-metric {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.plan-handsoff-form {
+  background: var(--bg-primary);
+}
+.plan-continue-badge {
+  padding: 1px 7px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs, var(--text-sm));
+  white-space: nowrap;
+}
+.plan-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-sm);
+  background: var(--amber-bg);
+  min-width: 0;
+}
+.plan-proposal-card.invalid {
+  border-color: var(--rose, var(--amber));
+}
+.plan-proposal-diff {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+}
+.plan-report-modal {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.plan-report-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.plan-report-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.plan-report-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: var(--text-sm);
+}
+.plan-report-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-report-section h4 {
+  margin: 0;
+  font-size: var(--text-md);
 }

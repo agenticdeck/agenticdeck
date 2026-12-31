@@ -1110,6 +1110,13 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  startChainJobEdit: (id: string) =>
+    request<{ chain: import('./types').JobChain }>(`/api/job-chains/${encodeURIComponent(id)}/job-edit`, { method: 'POST' }),
+  finishChainJobEdit: (id: string, jobs: ({ id: string } & Partial<import('./types').ChainJobSettings>)[]) =>
+    request<{ chain: import('./types').JobChain }>(`/api/job-chains/${encodeURIComponent(id)}/job-edit`, {
+      method: 'PUT',
+      body: JSON.stringify({ jobs }),
+    }),
   pauseJobChain: (id: string) =>
     request<{ chain: import('./types').JobChain }>(`/api/job-chains/${encodeURIComponent(id)}/pause`, { method: 'POST' }),
   resumeJobChain: (id: string, options: { fromJobId?: string; fresh?: boolean } = {}) =>

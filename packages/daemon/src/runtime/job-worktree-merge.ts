@@ -9,7 +9,14 @@ import { runGit, type GitService } from '@local-code/core';
 
 /** Result of `ChainHost.mergeJobWorktree`. */
 export type JobMergeResult =
-  | { ok: true; commitSha: string | null; /** Files the merge brought into the main checkout. */ changedFiles?: string[] }
+  | {
+      ok: true;
+      commitSha: string | null;
+      /** Files the merge brought into the main checkout. */
+      changedFiles?: string[];
+      /** Commits the merge added to the main checkout (first-parent). */
+      commits?: string[];
+    }
   | {
       ok: false;
       /** The merge itself failed (a conflict, or git refused to merge). False: commit or push failure. */
@@ -23,6 +30,7 @@ export type JobMergeResult =
       unresolved?: boolean;
       /** True when the branch was already merged and the worktree removed (e.g. only the push failed). */
       worktreeRemoved?: boolean;
+      commits?: string[];
       /** Merge commit SHA in the main checkout when the merge succeeded before a push failure. */
       commitSha?: string | null;
       changedFiles?: string[];

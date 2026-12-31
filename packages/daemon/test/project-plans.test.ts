@@ -175,8 +175,15 @@ describe('Phase states', () => {
 
     cli.reply = 'JOB DONE';
     await request(`/api/job-chains/${chain}/resume`, 'POST', {});
-    await vi.waitFor(async () => expect(await state()).toBe('to-check'));
-    expect((await plan()).phases[0].chains).toMatchObject([{ id: chain, status: 'done' }]);
+    // P1 has an unapproved `auto` check, so Phase 17 auto-review starts in `awaiting_approval`
+    await vi.waitFor(async () => expect(await state()).toBe('reviewing'));
+    expect((await plan()).phases[0]).toMatchObject({
+      chains: [{ id: chain, status: 'done' }],
+      review: { status: 'awaiting_approval' },
+      unapprovedCommands: [{ checkId: 'P1-C1', command: 'pnpm test cache' }],
+    });
+    expect((await request(`${base}/offline-mode/phases/P1/review/cancel`, 'POST')).status).toBe(200);
+    expect(await state()).toBe('to-check');
 
     expect((await mark('P1', 'done')).body.plan.phases[0].state).toBe('done');
     expect((await mark('P2', 'skip')).body.plan.phases[1].state).toBe('skipped');
@@ -211,7 +218,8 @@ describe('Phase states', () => {
     expect(derivePhaseState({ ...open, chains: [done, { status: 'paused', createdAt: 5 }] })).toBe('to-check');
     expect(derivePhaseState({ ...open, chains: [done, { status: 'queued', createdAt: 5 }] })).toBe('running');
     expect(derivePhaseState({ ...open, chains: [{ status: 'waiting', createdAt: 5 }] })).toBe('running');
-    expect(derivePhaseState({ ...open, status: { state: 'done' }, chains: [{ status: 'running', createdAt: 5 }] })).toBe('done');
+    expect(derivePhaseState({ ...open, chains: [done], reviewing: true })).toBe('reviewing');
+    expect(derivePhaseState({ ...open, status: { state: 'done' }, chains: [{ status: 'running', createdAt: 5 }], reviewing: true })).toBe('done');
   });
 
   it('starts phases in file order, and none of a plan with errors', async () => {

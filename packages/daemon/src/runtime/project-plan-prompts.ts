@@ -1,8 +1,10 @@
-/** What drafting and job-list chats are told, and how a drafted plan is read back from a reply. */
+/** What drafting, job-list and update-proposal chats are told, and how a drafted plan is read back from a reply. */
 import { parseProjectPlan, type ProjectPlanFile, type ProjectPlanPhase } from '@local-code/core';
 import { planPath } from './project-plan-files.js';
 
 const READ_ONLY = 'This turn is read-only: do not write or edit files, run commands or commit. Reading files is fine.';
+
+export const NO_PLAN_CHANGES_SENTINEL = 'NO PLAN CHANGES';
 
 const PLAN_FORMAT = `The plan goes in one fenced block that starts with \`\`\`\`markdown and ends with \`\`\`\` (four backticks, so code inside it stays intact), in exactly this shape:
 
@@ -119,4 +121,66 @@ export function extractPlanBlock(reply: string): string | null {
     i = end;
   }
   return found;
+}
+
+const MAX_PROPOSAL_PLAN_TEXT = 24_000;
+const MAX_PROPOSAL_SUMMARY_TEXT = 3_000;
+
+export interface PlanUpdateProposalPromptInput {
+  slug: string;
+  planFile: ProjectPlanFile;
+  afterPhaseId: string;
+  startedPhaseIds?: readonly string[];
+  changedSummary?: string | null;
+  openFindingsSummary?: string | null;
+  unverifiedSummary?: string | null;
+}
+
+export function planUpdateProposalPrompt(planTitle: string, afterPhaseId: string): string {
+  return `Review whether unstarted phases of plan "${planTitle}" need updates after ${afterPhaseId}.`;
+}
+
+/** Read-only model note for between-phases plan update proposals (18c). */
+export function planUpdateProposalNote(input: PlanUpdateProposalPromptInput): string {
+  const { slug, planFile, afterPhaseId } = input;
+  const startedSet = new Set(input.startedPhaseIds ?? []);
+  const immutableIds = planFile.plan.phases
+    .filter((p) => p.status.state !== 'open' || startedSet.has(p.id))
+    .map((p) => p.id);
+  const editableIds = planFile.plan.phases
+    .filter((p) => p.status.state === 'open' && !startedSet.has(p.id))
+    .map((p) => p.id);
+
+  const lines: string[] = [
+    '[AgenticDeck: between-phases plan update proposal]',
+    READ_ONLY,
+    `Phase ${afterPhaseId} just finished. Inspect what changed and decide whether any unstarted open phase (${editableIds.join(', ') || 'none'}) in ${planPath(slug)} needs scope, goal, or check adjustments before the next phase starts.`,
+    '',
+    'Strict rules:',
+    `- ONLY suggest edits to unstarted open phases (${editableIds.join(', ') || 'none'}) if genuinely warranted.`,
+    `- NEVER modify, delete, reorder, or insert any phase before finished or already-started phases (${immutableIds.join(', ') || 'none'}). Keep every immutable phase heading, Status line, Goal, Scope, checks, and text identical.`,
+    '- Keep existing phase IDs and check IDs stable; leave every Status line unchanged.',
+    `- If no edits to unstarted phases are needed, reply with ONLY: ${NO_PLAN_CHANGES_SENTINEL}`,
+    '- Otherwise, start with one short sentence summarizing why edits are needed, followed by the FULL updated plan in ONE fenced block starting with ````markdown and ending with ```` (four backticks).',
+  ];
+
+  if (input.changedSummary?.trim()) {
+    lines.push('', `What changed in ${afterPhaseId}:`, capped(input.changedSummary.trim(), MAX_PROPOSAL_SUMMARY_TEXT, slug));
+  }
+  if (input.openFindingsSummary?.trim()) {
+    lines.push('', 'Open findings:', capped(input.openFindingsSummary.trim(), MAX_PROPOSAL_SUMMARY_TEXT, slug));
+  }
+  if (input.unverifiedSummary?.trim()) {
+    lines.push('', 'Unverified items:', capped(input.unverifiedSummary.trim(), MAX_PROPOSAL_SUMMARY_TEXT, slug));
+  }
+
+  lines.push(
+    '',
+    `Current plan file (${planPath(slug)}):`,
+    '',
+    '````markdown',
+    capped(planFile.content.trimEnd(), MAX_PROPOSAL_PLAN_TEXT, slug),
+    '````'
+  );
+  return lines.join('\n');
 }

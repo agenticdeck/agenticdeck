@@ -367,6 +367,33 @@ describe('Job chains', () => {
     expect(done.jobs.map((j) => j.status)).toEqual(['skipped', 'skipped', 'done']);
   });
 
+  it('starts no new job while unstarted jobs are being edited', async () => {
+    const { work } = await makeRepo();
+    const llm = await startMockLlm();
+    const { create, waitStatus, base } = await setup(llm.url, work);
+    const chain = await create([{ title: 'One', prompt: 'Write [ok:one.txt]' }, { title: 'Two', prompt: 'Write [ok:two.txt]' }]);
+    const url = `${base}/api/job-chains/${chain.id}/job-edit`;
+    const save = (jobs: unknown[]) => fetch(url, { method: 'PUT', headers: json, body: JSON.stringify({ jobs }) });
+    const read = async () => ((await (await fetch(`${base}/api/job-chains/${chain.id}`)).json()) as { chain: typeof chain }).chain;
+    expect((await fetch(url, { method: 'POST' })).status).toBe(200);
+    const second = chain.jobs[1]!.id;
+    // The first job may already be running: it finishes, the second is held back
+    let held = await read();
+    for (let i = 0; i < 200 && held.jobs.some((j) => j.status === 'running'); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      held = await read();
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await read()).jobs[1]!.status).toBe('pending');
+    expect((await save([{ id: second, backend: 'nope' }])).status).toBe(400);
+    expect((await read()).editingJobs).toBe(true);
+    expect((await save([{ id: second, thinkingMode: 'high' }])).status).toBe(200);
+    const done = await waitStatus(chain.id, 'done');
+    expect(done.editingJobs).toBeUndefined();
+    expect(done.jobs[1]!.thinkingMode).toBe('high');
+    expect((await save([{ id: second, thinkingMode: 'low' }])).status).toBe(409);
+  });
+
   it('pauses on a push failure from Always push', async () => {
     const { work, root } = await makeRepo(true);
     const llm = await startMockLlm();
@@ -2069,6 +2096,199 @@ describe('job chain deletion and orphan cleanup', () => {
       const finished = runner.get('chain_switch')!;
       expect(finished.status).toBe('done');
       expect(finished.jobs[0]!.status).toBe('done');
+    } finally {
+      runner.dispose();
+      db.close();
+    }
+  });
+
+  it('picks up a manual turn in a resumed job chat that is waiting for another chat in the folder', async () => {
+    const { work } = await makeRepo();
+    const db = new LocalCodeDatabase(':memory:');
+    const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
+    const source = db.createSession({ workspaceId: ws.id, title: 'Main', backend: 'claude-code', modelId: null, approvalMode: 'auto-edit' });
+    const child = db.createSession({
+      workspaceId: ws.id,
+      title: 'Step 1',
+      backend: 'claude-code',
+      modelId: null,
+      approvalMode: 'auto-edit',
+    });
+    const other = db.createSession({ workspaceId: ws.id, title: 'Other', backend: 'claude-code', modelId: null, approvalMode: 'auto-edit' });
+    const now = Date.now();
+    const pausedChain: JobChain = {
+      id: 'chain_wait',
+      workspaceId: ws.id,
+      sourceSessionId: source.id,
+      title: 'Wait chain',
+      status: 'paused',
+      pauseReason: 'usage_limit',
+      pauseMessage: "You've hit your 5-hour limit",
+      resumeAt: null,
+      autoResume: false,
+      allowAgentFallback: false,
+      fallbackAgents: [],
+      allowParallel: false,
+      maxParallel: 3,
+      pauseRequested: false,
+      defaults: {
+        backend: 'claude-code',
+        modelId: null,
+        claudeModel: null,
+        antigravityModel: null,
+        codexModel: null,
+        thinkingMode: 'default',
+        approvalMode: 'auto-edit',
+        enabledMcpServers: [],
+      },
+      jobs: [
+        {
+          id: 'job_1',
+          title: 'Step 1',
+          prompt: 'Do step 1',
+          dependsOn: [],
+          backend: 'claude-code',
+          modelId: null,
+          claudeModel: null,
+          antigravityModel: null,
+          codexModel: null,
+          thinkingMode: 'default',
+          approvalMode: 'auto-edit',
+          enabledMcpServers: [],
+          status: 'paused',
+          sessionId: child.id,
+          turnId: 't_1',
+          commitSha: null,
+          reason: 'usage_limit',
+          message: "You've hit your 5-hour limit",
+          startedAt: now - 5000,
+          finishedAt: now - 1000,
+          attempts: 1,
+        },
+      ],
+      createdAt: now - 5000,
+      updatedAt: now - 1000,
+    };
+    db.saveJobChain(pausedChain);
+
+    let otherRunning = true;
+    const autoStarted: string[] = [];
+    const eventListeners = new Set<(event: any) => void>();
+    const settledListeners = new Set<(info: any) => void>();
+    const host: ChainHost = {
+      subscribe: (fn) => {
+        eventListeners.add(fn);
+        return () => eventListeners.delete(fn);
+      },
+      onTurnSettled: (fn) => {
+        settledListeners.add(fn);
+        return () => settledListeners.delete(fn);
+      },
+      startTurn: async (sid) => {
+        autoStarted.push(sid);
+        return { turnId: `t_auto_${autoStarted.length}` };
+      },
+      abortTurn: () => false,
+      isRunning: () => false,
+      runningSessionIds: () => [],
+      isStopping: false,
+      turnFiles: { inFolder: () => (otherRunning ? [{ sessionId: other.id }] : []) },
+    };
+    const runner = new JobChainRunner(db, host);
+    try {
+      runner.start();
+      // User clicks Resume while another chat is running in the same repo
+      runner.resume(pausedChain.id);
+      await runner.idle();
+
+      const waiting = runner.get(pausedChain.id)!;
+      expect(waiting.status).toBe('running');
+      expect(waiting.waitingForChat).toBe(true);
+      expect(waiting.jobs[0]).toMatchObject({ status: 'pending', continueInChat: true, sessionId: child.id });
+      expect(autoStarted).toEqual([]);
+
+      // User manually tells the child chat to resume: runner picks it up and attaches the job footer
+      const footer = await runner.resumeJobForManualTurn(child, work);
+      expect(footer).toContain('JOB DONE');
+      const active = runner.get(pausedChain.id)!;
+      expect(active.waitingForChat).toBe(false);
+      expect(active.jobs[0]).toMatchObject({ status: 'running', continueInChat: false, reason: null, message: null });
+
+      // Other chat finishes and manual turn finishes with JOB DONE: chain finishes without a duplicate auto-start
+      otherRunning = false;
+      db.insertMessage({
+        id: 'msg_done_wait',
+        sessionId: child.id,
+        turnId: 't_manual_wait',
+        role: 'assistant',
+        content: 'Done.\n\nJOB DONE',
+        createdAt: Date.now(),
+      });
+      for (const fn of eventListeners) {
+        fn({
+          type: 'turn_start',
+          sessionId: child.id,
+          turnId: 't_manual_wait',
+          userMessage: {
+            id: 'msg_u_wait',
+            sessionId: child.id,
+            turnId: 't_manual_wait',
+            role: 'user',
+            content: 'resume please',
+            createdAt: Date.now(),
+          },
+        });
+        fn({ type: 'turn_complete', sessionId: child.id, turnId: 't_manual_wait', status: 'completed' });
+      }
+      for (const fn of settledListeners) {
+        fn({ sessionId: child.id, turnId: 't_manual_wait' });
+      }
+      for (let i = 0; i < 250 && runner.get(pausedChain.id)!.status !== 'done'; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await runner.idle();
+
+      const finished = runner.get(pausedChain.id)!;
+      expect(finished.status).toBe('done');
+      expect(finished.waitingForChat).toBe(false);
+      expect(finished.jobs[0]!.status).toBe('done');
+      expect(autoStarted).toEqual([]);
+    } finally {
+      runner.dispose();
+      db.close();
+    }
+  });
+
+  it('clears waitingForChat when a waiting chain is paused', async () => {
+    const { work } = await makeRepo();
+    const db = new LocalCodeDatabase(':memory:');
+    const ws = db.createOrOpenWorkspace(work);
+    db.updateWorkspaceSecurity(ws.id, { trusted: true, allowAutonomousAutoAll: true });
+    const other = db.createSession({ workspaceId: ws.id, title: 'Other', backend: 'claude-code', modelId: null, approvalMode: 'auto-edit' });
+    const host: ChainHost = {
+      subscribe: () => () => {},
+      onTurnSettled: () => () => {},
+      startTurn: async () => ({ turnId: 't_never' }),
+      abortTurn: () => false,
+      isRunning: () => false,
+      runningSessionIds: () => [],
+      isStopping: false,
+      turnFiles: { inFolder: () => [{ sessionId: other.id }] },
+    };
+    const runner = new JobChainRunner(db, host);
+    try {
+      runner.start();
+      const created = runner.create({
+        workspaceId: ws.id,
+        jobs: [{ title: 'Step 1', prompt: 'Do work' }],
+      });
+      await runner.idle();
+      expect(runner.get(created.id)?.waitingForChat).toBe(true);
+
+      const paused = runner.pause(created.id);
+      expect(paused.status).toBe('paused');
+      expect(paused.waitingForChat).toBe(false);
     } finally {
       runner.dispose();
       db.close();

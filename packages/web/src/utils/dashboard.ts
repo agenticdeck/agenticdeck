@@ -1,4 +1,5 @@
 /** Pure formatting, grouping and action helpers of the Activity and Dashboard tabs. */
+import type { PlanAttentionSummary } from '../../../core/src/plans/views';
 import type {
   ActivityEntry,
   Forecast,
@@ -124,6 +125,15 @@ export type AttentionCard =
       chain: JobChain;
       behind: number;
     }
+  | {
+      kind: 'plan';
+      key: string;
+      sessionId: null;
+      title: string;
+      detail: string;
+      plan: PlanAttentionSummary;
+      priority: 'blocking' | 'approval' | 'waiting';
+    }
   | { kind: 'blocked'; key: string; sessionId: string | null; title: string; detail: string; planLink?: ChainPlanLink };
 
 /** The chat to open for a paused chain: the paused job's, else the one it was started from. */
@@ -132,11 +142,29 @@ export function chainSessionId(chain: JobChain): string | null {
   return job?.sessionId ?? chain.sourceSessionId;
 }
 
+function planAttentionPriority(item: PlanAttentionSummary): 'blocking' | 'approval' | 'waiting' {
+  if (item.blockingCount > 0) return 'blocking';
+  if (item.unapprovedCommandCount > 0) return 'approval';
+  return 'waiting';
+}
+
+const PLAN_PRIORITY_RANK: Record<'blocking' | 'approval' | 'waiting', number> = {
+  blocking: 0,
+  approval: 1,
+  waiting: 2,
+};
+
 /**
- * Chats waiting for approval, then paused (or pausing) chains, then other blocked work.
+ * Chats waiting for approval, then paused (or pausing) chains, then plan attention items
+ * (blocking first, then unapproved auto commands, then waiting Needs You), then other blocked work.
  * Blocked work of a listed chain or chat is counted on its card instead of repeated.
  */
-export function attentionCards(entries: ActivityEntry[], chains: JobChain[], blocked: ForecastBlockedItem[]): AttentionCard[] {
+export function attentionCards(
+  entries: ActivityEntry[],
+  chains: JobChain[],
+  blocked: ForecastBlockedItem[],
+  planAttention: PlanAttentionSummary[] = []
+): AttentionCard[] {
   const cards: AttentionCard[] = [];
   const byChain = new Map<string, Extract<AttentionCard, { behind: number }>>();
   const bySession = new Map<string, Extract<AttentionCard, { behind: number }>>();
@@ -179,6 +207,25 @@ export function attentionCards(entries: ActivityEntry[], chains: JobChain[], blo
     };
     cards.push(card);
     byChain.set(chain.id, card);
+  }
+
+  const sortedPlans = [...planAttention].sort((a, b) => {
+    const rankDiff = PLAN_PRIORITY_RANK[planAttentionPriority(a)] - PLAN_PRIORITY_RANK[planAttentionPriority(b)];
+    if (rankDiff !== 0) return rankDiff;
+    return b.updatedAt - a.updatedAt;
+  });
+  for (const plan of sortedPlans) {
+    const priority = planAttentionPriority(plan);
+    const title = plan.phaseTitle ? `${plan.planTitle} · ${plan.phaseId ?? ''} ${plan.phaseTitle}`.replace(/\s+/g, ' ').trim() : plan.planTitle;
+    cards.push({
+      kind: 'plan',
+      key: `plan:${plan.workspaceId}:${plan.slug}:${plan.phaseId ?? 'all'}`,
+      sessionId: null,
+      title,
+      detail: plan.reason,
+      plan,
+      priority,
+    });
   }
 
   for (const item of blocked) {

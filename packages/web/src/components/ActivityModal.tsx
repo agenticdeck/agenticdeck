@@ -106,7 +106,7 @@ export const ActivityModal: React.FC<ActivityModalProps> = ({
 
         <div className="modal-content scroll activity-tabpanel" id="activity-tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
           {tab === 'activity' ? (
-            <ActivityBoard {...board} data={data} />
+            <ActivityBoard {...board} data={data} onOpenPlan={() => onTabChange('plans')} />
           ) : tab === 'dashboard' ? (
             <DashboardPanel {...board} workspaces={workspaces} data={data} />
           ) : tab === 'schedules' ? (

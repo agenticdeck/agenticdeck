@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MessageSquare, Plus, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { MessageSquare, Plus } from 'lucide-react';
+import { PlanRefreshButton } from './PlanRefreshButton';
 import type { PlanChatRef, ProjectPlanSummary } from '../../../core/src/plans/views';
 import type { JobChain, Session, Workspace } from '../types';
 import { getSelectedPlan, onPlanChanged, onPlanSelected, selectPlan } from '../utils/plan-nav';
@@ -55,15 +56,15 @@ const PlanList: React.FC<PlansPanelProps & { focusKey: string | null }> = ({
 }) => {
   const [creating, setCreating] = useState(false);
   const [folders, setFolders] = useState<Record<string, FolderPlans> | null>(null);
-  const [reload, setReload] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const focused = useRef(false);
   const ids = workspaces.map((w) => w.id).join(',');
 
-  // Also picks up files changed by hand or a pull. `refreshKey`: a turn may have added a drafting chat or a plan
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all(
+  const request = useRef(0);
+
+  const load = useCallback(async () => {
+    const run = ++request.current;
+    const entries = await Promise.all(
       (ids ? ids.split(',') : []).map(async (id): Promise<[string, FolderPlans]> => {
         try {
           return [id, await projectPlanApi.list(id)];
@@ -71,13 +72,17 @@ const PlanList: React.FC<PlansPanelProps & { focusKey: string | null }> = ({
           return [id, { plans: [], drafts: [], error: err instanceof Error ? err.message : String(err) }];
         }
       })
-    ).then((entries) => {
-      if (!cancelled) setFolders(Object.fromEntries(entries));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [ids, reload, refreshKey]);
+    );
+    if (run !== request.current) return null;
+    const next = Object.fromEntries(entries);
+    setFolders(next);
+    return next;
+  }, [ids]);
+
+  // Also picks up files changed by hand or a pull. `refreshKey`: a turn may have added a drafting chat or a plan
+  useEffect(() => {
+    void load();
+  }, [load, refreshKey]);
 
   useEffect(
     () =>
@@ -97,6 +102,13 @@ const PlanList: React.FC<PlansPanelProps & { focusKey: string | null }> = ({
   }, [folders, focusKey]);
 
   if (!folders) return <div className="activity-empty">Loading plans…</div>;
+
+  const refresh = async () => {
+    const before = JSON.stringify(folders);
+    const next = await load();
+    if (!next || Object.values(next).some((f) => f.error)) return null;
+    return JSON.stringify(next) !== before;
+  };
 
   const shown = workspaces.filter((w) => {
     const f = folders[w.id];
@@ -118,9 +130,7 @@ const PlanList: React.FC<PlansPanelProps & { focusKey: string | null }> = ({
         >
           <Plus size={12} /> New plan
         </button>
-        <button type="button" className="btn-secondary dash-btn" onClick={() => setReload((n) => n + 1)}>
-          <RefreshCw size={12} /> Refresh
-        </button>
+        <PlanRefreshButton onRefresh={refresh} />
       </div>
       {creating && (
         <NewPlanForm

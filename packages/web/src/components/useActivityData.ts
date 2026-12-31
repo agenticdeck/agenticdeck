@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PlanAttentionSummary } from '../../../core/src/plans/views';
 import { api } from '../api';
 import type { ActivityEntry, Forecast, JobChain, UsageResponse } from '../types';
 import { mergeUsage } from '../utils/dashboard';
+import { onPlanChanged } from '../utils/plan-nav';
+import { projectPlanApi } from '../utils/project-plan-api';
 
 /** Safety net for missed events; `session_status` and chain updates refresh right away. */
 const POLL_MS = 30_000;
@@ -13,9 +16,11 @@ export interface ActivityData {
   entries: ActivityEntry[] | null;
   forecast: Forecast | null;
   usage: UsageResponse | null;
+  planAttention: PlanAttentionSummary[];
   entriesError: string | null;
   forecastError: string | null;
   usageError: string | null;
+  planAttentionError: string | null;
   antigravityLoading: boolean;
   /** Ticks every second, for elapsed times and countdowns. */
   now: number;
@@ -29,9 +34,11 @@ export function useActivityData(refreshKey: number, jobChains: JobChain[]): Acti
   const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
+  const [planAttention, setPlanAttention] = useState<PlanAttentionSummary[]>([]);
   const [entriesError, setEntriesError] = useState<string | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
+  const [planAttentionError, setPlanAttentionError] = useState<string | null>(null);
   const [antigravityLoading, setAntigravityLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now());
   /** Only the newest request may answer. */
@@ -55,6 +62,14 @@ export function useActivityData(refreshKey: number, jobChains: JobChain[]): Acti
           setForecastError(null);
         },
         (err) => seq === workSeq.current && setForecastError(message(err))
+      ),
+      projectPlanApi.attention().then(
+        (res) => {
+          if (seq !== workSeq.current) return;
+          setPlanAttention(res.attention);
+          setPlanAttentionError(null);
+        },
+        (err) => seq === workSeq.current && setPlanAttentionError(message(err))
       ),
     ]);
   }, []);
@@ -99,10 +114,30 @@ export function useActivityData(refreshKey: number, jobChains: JobChain[]): Acti
     };
   }, [loadWork, loadUsage]);
 
+  useEffect(
+    () =>
+      onPlanChanged(() => {
+        void loadWork();
+      }),
+    [loadWork]
+  );
+
   const reload = useCallback(() => {
     void loadWork();
     void loadUsage(true);
   }, [loadWork, loadUsage]);
 
-  return { entries, forecast, usage, entriesError, forecastError, usageError, antigravityLoading, now, reload };
+  return {
+    entries,
+    forecast,
+    usage,
+    planAttention,
+    entriesError,
+    forecastError,
+    usageError,
+    planAttentionError,
+    antigravityLoading,
+    now,
+    reload,
+  };
 }

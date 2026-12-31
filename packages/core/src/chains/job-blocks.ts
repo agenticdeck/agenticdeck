@@ -265,10 +265,46 @@ function dependencies(note: string | null, earlier: number[], all: Set<number>, 
   return [...new Set([...earlier, ...known])];
 }
 
-/** Every numbered job block in `text`, in order. Fewer than two means "no job list". */
-export function parseJobBlocks(text: string): ParsedJob[] {
+/** Maximum number of jobs allowed in an auto-generated hands-off plan job list. */
+export const MAX_GENERATED_PLAN_JOBS = 12;
+
+export type JobListValidationErrorCode =
+  | 'empty'
+  | 'unclosed-fence'
+  | 'duplicate-job-number'
+  | 'unknown-dependency'
+  | 'self-dependency'
+  | 'circular-dependency'
+  | 'too-many-jobs';
+
+export interface JobListValidationError {
+  code: JobListValidationErrorCode;
+  message: string;
+  jobNumber?: number;
+  dependency?: number;
+}
+
+export type JobListValidationResult =
+  | { ok: true; jobs: ParsedJob[] }
+  | { ok: false; errors: JobListValidationError[] };
+
+interface ScannedJobBlocks {
+  jobs: ParsedJob[];
+  unclosedJobFences: Array<{ number: number; title: string }>;
+}
+
+/** Extracts raw job numbers referenced in a dependency note (without filtering to known IDs). */
+function extractReferencedJobNumbers(note: string | null): number[] {
+  if (!note || NO_PREREQUISITES.test(note)) return [];
+  const m = NUMBER_WORDS.exec(expandRanges(note).replace(/:/g, ' '));
+  if (!m) return [];
+  return [...new Set(m[1]!.match(/\d+/g)!.map(Number))];
+}
+
+function scanJobBlocks(text: string): ScannedJobBlocks {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const jobs: ParsedJob[] = [];
+  const unclosedJobFences: Array<{ number: number; title: string }> = [];
   let lastText: string | null = null; // last non-blank line outside a code block
   let metaLines: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -294,15 +330,22 @@ export function parseJobBlocks(text: string): ParsedJob[] {
     }
     const indent = /^ */.exec(line)![0].length;
     const body: string[] = [];
+    let closed = false;
     let j = i + 1;
     for (; j < lines.length; j++) {
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[j]!);
-      if (close && close[1]![0] === fence[0] && close[1]!.length >= fence.length) break;
+      if (close && close[1]![0] === fence[0] && close[1]!.length >= fence.length) {
+        closed = true;
+        break;
+      }
       body.push(indent > 0 ? lines[j]!.replace(new RegExp(`^ {0,${indent}}`), '') : lines[j]!);
     }
     const title = lastText ? titleText(lastText) : null;
     const number = title ? jobNumber(title.whole, title.bold) : null;
     const prompt = body.join('\n').trim();
+    if (title && number !== null && !closed) {
+      unclosedJobFences.push({ number, title: cleanTitle(title.bold, number) });
+    }
     if (title && number !== null && prompt) {
       const note = dependencyNote(title.whole);
       const fromTitle = titleModelEffort(title.whole);
@@ -333,7 +376,144 @@ export function parseJobBlocks(text: string): ParsedJob[] {
     const earlier = [...new Set(jobs.slice(0, i).map((other) => other.number))].filter((n) => n !== job.number);
     job.after = dependencies(job.afterNote, earlier, all, annotated);
   });
-  return jobs;
+  return { jobs, unclosedJobFences };
+}
+
+/** Every numbered job block in `text`, in order. Fewer than two means "no job list". */
+export function parseJobBlocks(text: string): ParsedJob[] {
+  return scanJobBlocks(text).jobs;
+}
+
+/**
+ * Strictly validates an auto-generated job list for hands-off plan execution.
+ * Rejects unreadable/empty lists, unclosed job fences, duplicate job numbers,
+ * unknown or self dependencies, dependency cycles, and lists exceeding `maxJobs`.
+ */
+export function validateGeneratedJobList(
+  text: string,
+  options?: { maxJobs?: number }
+): JobListValidationResult {
+  const maxJobs =
+    typeof options?.maxJobs === 'number' && Number.isFinite(options.maxJobs) && options.maxJobs >= 1
+      ? Math.floor(options.maxJobs)
+      : MAX_GENERATED_PLAN_JOBS;
+
+  const { jobs, unclosedJobFences } = scanJobBlocks(text);
+  const errors: JobListValidationError[] = [];
+
+  for (const unclosed of unclosedJobFences) {
+    errors.push({
+      code: 'unclosed-fence',
+      jobNumber: unclosed.number,
+      message: `Job ${unclosed.number} ("${unclosed.title}") has an unclosed code block fence.`,
+    });
+  }
+
+  if (jobs.length === 0) {
+    if (errors.length === 0) {
+      errors.push({
+        code: 'empty',
+        message: 'No readable job blocks were found in the generated reply.',
+      });
+    }
+    return { ok: false, errors };
+  }
+
+  if (jobs.length > maxJobs) {
+    errors.push({
+      code: 'too-many-jobs',
+      message: `Generated job list has ${jobs.length} jobs, exceeding the limit of ${maxJobs}.`,
+    });
+  }
+
+  const seenNumbers = new Set<number>();
+  const duplicateNumbers = new Set<number>();
+  for (const job of jobs) {
+    if (seenNumbers.has(job.number)) {
+      if (!duplicateNumbers.has(job.number)) {
+        duplicateNumbers.add(job.number);
+        errors.push({
+          code: 'duplicate-job-number',
+          jobNumber: job.number,
+          message: `Duplicate job number: Job ${job.number}.`,
+        });
+      }
+    } else {
+      seenNumbers.add(job.number);
+    }
+  }
+
+  // Validate raw dependency references so unknown IDs (e.g. "after Job 99") are never silently rewritten
+  const knownNumbers = seenNumbers;
+  for (const job of jobs) {
+    const rawRefs = extractReferencedJobNumbers(job.afterNote);
+    for (const dep of rawRefs) {
+      if (dep === job.number) {
+        errors.push({
+          code: 'self-dependency',
+          jobNumber: job.number,
+          dependency: dep,
+          message: `Job ${job.number} depends on itself.`,
+        });
+      } else if (!knownNumbers.has(dep)) {
+        errors.push({
+          code: 'unknown-dependency',
+          jobNumber: job.number,
+          dependency: dep,
+          message: `Job ${job.number} depends on unknown Job ${dep}.`,
+        });
+      }
+    }
+  }
+
+  // DFS cycle detection across known, non-self dependencies
+  const depsByNumber = new Map<number, number[]>();
+  for (const job of jobs) {
+    if (depsByNumber.has(job.number)) continue;
+    const rawRefs = extractReferencedJobNumbers(job.afterNote);
+    const merged = rawRefs.length > 0 ? rawRefs : job.after;
+    depsByNumber.set(
+      job.number,
+      merged.filter((dep) => dep !== job.number && knownNumbers.has(dep))
+    );
+  }
+
+  const state = new Map<number, 1 | 2>(); // 1 = visiting, 2 = visited
+  const stack: number[] = [];
+  const reportedCycles = new Set<string>();
+
+  const visit = (num: number): void => {
+    state.set(num, 1);
+    stack.push(num);
+    for (const dep of depsByNumber.get(num) ?? []) {
+      const depState = state.get(dep);
+      if (depState === 1) {
+        const start = stack.indexOf(dep);
+        const cycle = [...stack.slice(start), dep];
+        const key = [...new Set(cycle)].sort((a, b) => a - b).join(',');
+        if (!reportedCycles.has(key)) {
+          reportedCycles.add(key);
+          errors.push({
+            code: 'circular-dependency',
+            jobNumber: num,
+            dependency: dep,
+            message: `Circular dependency detected: ${cycle.map((n) => `Job ${n}`).join(' -> ')}.`,
+          });
+        }
+      } else if (!depState) {
+        visit(dep);
+      }
+    }
+    stack.pop();
+    state.set(num, 2);
+  };
+
+  for (const num of depsByNumber.keys()) {
+    if (!state.get(num)) visit(num);
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, jobs };
 }
 
 /** True when the reply holds a job list worth a "Run as chain" button. */

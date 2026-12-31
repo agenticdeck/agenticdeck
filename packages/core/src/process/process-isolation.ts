@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { canUseSystemdScope } from '../native/systemd-scope.js';
+import { withFlatpakShimEnv } from './flatpak-shim.js';
 
 export interface IsolatedSpawnOptions {
   /** Human-readable description for Linux systemd transient scopes. */
@@ -18,6 +19,8 @@ export interface IsolatedSpawnOptions {
   platform?: NodeJS.Platform;
   /** Override systemd-run availability (for tests). */
   useSystemdScope?: boolean;
+  /** Disable the Linux `flatpak` PATH shim (default: true on Linux when flatpak is installed). */
+  useFlatpakShim?: boolean;
   /** Optional cleanup hook invoked when the process tree is terminated (e.g. removing a sandbox container). */
   onTerminate?: () => Promise<void> | void;
 }
@@ -270,10 +273,13 @@ export async function spawnIsolatedProcess(
   const label = options.label ?? 'AgenticDeck agent process';
   const safePrefix = (options.scopePrefix ?? 'turn').replace(/[^a-zA-Z0-9_-]/g, '') || 'turn';
 
+  const spawnEnv =
+    options.useFlatpakShim === false ? options.env : withFlatpakShimEnv(options.env, { platform });
+
   const canScope =
     options.useSystemdScope !== undefined ? options.useSystemdScope : await canUseSystemdScope(platform);
   const shouldWrapScope =
-    platform === 'linux' && canScope && (options.shell ? true : canResolvePosixBinary(command, options.env));
+    platform === 'linux' && canScope && (options.shell ? true : canResolvePosixBinary(command, spawnEnv));
 
   let scopeUnit: string | null = null;
   let spawnCmd: string;
@@ -307,7 +313,7 @@ export async function spawnIsolatedProcess(
 
   const spawnOpts: SpawnOptions = {
     cwd: options.cwd,
-    env: options.env,
+    env: spawnEnv,
     stdio: options.stdio ?? ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     shell: spawnShell,

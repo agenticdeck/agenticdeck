@@ -1474,6 +1474,8 @@ export interface ChainPlanLink {
 }
 
 export interface JobChain {
+  /** The user is editing unstarted jobs: no new job starts until they finish. */
+  editingJobs?: boolean;
   id: string;
   workspaceId: string;
   sourceSessionId: string | null;
@@ -1673,6 +1675,7 @@ export interface PushNotificationsConfig {
   onApproval: boolean;
   onChainPause: boolean;
   onTurnError: boolean;
+  onPlanAlert?: boolean;
 }
 
 export interface PushDispatchResult {

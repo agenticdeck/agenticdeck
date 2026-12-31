@@ -142,9 +142,13 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
           body: chain.pauseMessage || pausedJob?.message || `Job chain paused (${reason}).`,
         });
       });
+      const unsubPlanAlerts = sessions.projectPlans.subscribeNotifications((event) => {
+        listener(event);
+      });
       return () => {
         unsubSessions();
         unsubChains();
+        unsubPlanAlerts();
       };
     },
   });
@@ -409,6 +413,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Run
       client.ws.send(payload);
     }
   });
+  void sessions.projectPlans.start();
 
   // Agent CLI updates: every window reads the state again when it changes
   const unsubscribeCliUpdates = sessions.cliUpdates.subscribe(() => {

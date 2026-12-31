@@ -2,6 +2,18 @@
 
 What changed for users in each release, written by hand. Releases before 0.13.0 are described on the [releases page](https://github.com/agenticdeck/agenticdeck/releases).
 
+## 0.19.0
+
+### New
+- **Automatic phase review:** when a plan phase finishes its job chain, AgenticDeck can run approved `auto` checks, test the result in a throwaway worktree, have another agent review the diff against every check, run fix rounds on failures, and surface manual or unverified items under **Needs you** and Activity attention cards.
+- **Hands-off plans:** plans can advance automatically between phases (`when-clean`, `wait`, or `always`) with per-plan job and time limits, between-phase plan update proposals shown as a diff before you accept or dismiss them, phase reports, revert-based **Undo phase**, and push alerts when a plan finishes or needs you.
+- **Edit unstarted chain jobs:** change the agent, model, or effort of pending jobs inside a running chain while new jobs wait until you finish editing.
+
+### Fixed
+- **Chain waiting visibility:** jobs held back until another chat in the same folder finishes now show their waiting state in the sidebar and chain panel, and resumed chains pick up manual turns cleanly.
+- **Plans refresh feedback:** clicking **Refresh** in the Plans tab now confirms when plans were re-read even if nothing changed.
+- **Linux Flatpak sandboxes:** prevents orphaned Flatpak sandbox processes on Linux by wrapping them with `--die-with-parent`.
+
 ## 0.18.0
 
 No downloads were published for 0.15.0 to 0.17.0, so their changes (listed below under 0.17.0 and 0.16.1) arrive with this release too.

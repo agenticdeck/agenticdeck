@@ -96,7 +96,10 @@ describe('normalizePushConfig', () => {
       onApproval: false,
       onChainPause: true,
       onTurnError: false,
+      onPlanAlert: true,
     });
+
+    expect(normalizePushConfig({ onPlanAlert: false }).onPlanAlert).toBe(false);
   });
 
   it('omits empty ntfyToken', () => {
@@ -522,5 +525,104 @@ describe('PushNotificationService', () => {
 
     service.dispose();
     expect(listeners.size).toBe(0);
+  });
+
+  it('dispatches plan_needs_you and plan_finished alerts with expected priority, tags, dedupe, and onPlanAlert toggle', async () => {
+    const { service, config, fetchMock, advance } = setup({
+      webPushEnabled: false,
+      onPlanAlert: false,
+    });
+
+    // Disabled when onPlanAlert is false
+    expect(
+      await service.handleEvent({
+        kind: 'plan_needs_you',
+        workspaceId: 'ws_1',
+        slug: 'offline-mode',
+        reason: 'phase_wait',
+        planTitle: 'Offline mode',
+        phaseId: 'P1',
+      }),
+    ).toEqual([]);
+    expect(
+      await service.handleEvent({
+        kind: 'plan_finished',
+        workspaceId: 'ws_1',
+        slug: 'offline-mode',
+        planTitle: 'Offline mode',
+      }),
+    ).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Enable plan alerts
+    config.onPlanAlert = true;
+    const needsRes = await service.handleEvent({
+      kind: 'plan_needs_you',
+      workspaceId: 'ws_1',
+      slug: 'offline-mode',
+      reason: 'phase_wait',
+      planTitle: 'Offline mode',
+      phaseId: 'P1',
+      body: 'P1 finished; confirm before P2.',
+    });
+    expect(needsRes).toHaveLength(1);
+    expect(needsRes[0]?.ok).toBe(true);
+    const needsHeaders = fetchMock.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(needsHeaders.Priority).toBe('4');
+    expect(needsHeaders.Tags).toBe('warning,memo');
+    expect(needsHeaders.Title).toContain('Offline mode');
+
+    // Duplicate within dedupe window is suppressed
+    expect(
+      await service.handleEvent({
+        kind: 'plan_needs_you',
+        workspaceId: 'ws_1',
+        slug: 'offline-mode',
+        reason: 'phase_wait',
+        phaseId: 'P1',
+      }),
+    ).toEqual([]);
+
+    // Different reason for the same plan is NOT suppressed
+    const diffReason = await service.handleEvent({
+      kind: 'plan_needs_you',
+      workspaceId: 'ws_1',
+      slug: 'offline-mode',
+      reason: 'merge_failed',
+      phaseId: 'P1',
+    });
+    expect(diffReason).toHaveLength(1);
+
+    // plan_finished has priority 3 and white_check_mark,memo tags
+    const finRes = await service.handleEvent({
+      kind: 'plan_finished',
+      workspaceId: 'ws_1',
+      slug: 'offline-mode',
+      planTitle: 'Offline mode',
+    });
+    expect(finRes).toHaveLength(1);
+    const finHeaders = fetchMock.mock.calls[2]![1]?.headers as Record<string, string>;
+    expect(finHeaders.Priority).toBe('3');
+    expect(finHeaders.Tags).toBe('white_check_mark,memo');
+    expect(finHeaders.Title).toContain('Offline mode');
+
+    // Duplicate plan_finished within window is suppressed
+    expect(
+      await service.handleEvent({
+        kind: 'plan_finished',
+        workspaceId: 'ws_1',
+        slug: 'offline-mode',
+      }),
+    ).toEqual([]);
+
+    // Allowed again after dedupe window expires
+    advance(30_001);
+    expect(
+      await service.handleEvent({
+        kind: 'plan_finished',
+        workspaceId: 'ws_1',
+        slug: 'offline-mode',
+      }),
+    ).toHaveLength(1);
   });
 });

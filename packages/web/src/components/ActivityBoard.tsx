@@ -1,6 +1,7 @@
 import React from 'react';
-import { GitBranch, ListChecks, ListOrdered, Loader2, MessageSquare, PauseCircle, ShieldAlert, TriangleAlert } from 'lucide-react';
+import { GitBranch, ListChecks, ListOrdered, Loader2, Map as PlansIcon, MessageSquare, PauseCircle, ShieldAlert, TriangleAlert } from 'lucide-react';
 import type { JobChain } from '../types';
+import { PlanAttentionCard } from './PlanAttentionCard';
 import { PlanBadge } from './PlanBadge';
 import {
   CONFIDENCE_LABELS,
@@ -26,6 +27,7 @@ export interface ActivityBoardProps {
   /** Chats that can be opened. */
   sessionIds: Set<string>;
   onOpenChat: (sessionId: string) => void;
+  onOpenPlan?: () => void;
   onChainChanged: (chain: JobChain) => void;
   onClose: () => void;
 }
@@ -33,6 +35,7 @@ export interface ActivityBoardProps {
 const CARD_ICONS: Record<AttentionCard['kind'], React.ReactNode> = {
   approval: <ShieldAlert size={14} />,
   chain: <PauseCircle size={14} />,
+  plan: <PlansIcon size={14} />,
   blocked: <TriangleAlert size={14} />,
 };
 
@@ -50,11 +53,12 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
   jobChains,
   sessionIds,
   onOpenChat,
+  onOpenPlan,
   onChainChanged,
   onClose,
   data,
 }) => {
-  const { entries, forecast, usage, entriesError, forecastError, usageError, now } = data;
+  const { entries, forecast, usage, planAttention, entriesError, forecastError, usageError, planAttentionError, now } = data;
   const open = (sessionId: string) => {
     onOpenChat(sessionId);
     onClose();
@@ -71,7 +75,7 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
   const finish = forecast?.finish ? formatFinish(forecast.finish, now) : null;
   const quota = quotaByAgent(usage, forecast?.agents ?? [], now).filter((q) => q.highest);
   const outlookLines = quotaOutlookLines(quota, now);
-  const attention = attentionCards(entries ?? [], jobChains, forecast?.blocked ?? []);
+  const attention = attentionCards(entries ?? [], jobChains, forecast?.blocked ?? [], planAttention);
   const risky = quota.flatMap((q) => {
     const risk = agentRisk(forecast?.quota?.windows ?? [], q.backend);
     return risk ? [`${q.label}: ${risk === 'likely' ? RISK_LABELS.likely : 'tight'}`] : [];
@@ -131,6 +135,7 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
       {entriesError && <div className="toast-banner error">Running chats: {entriesError}</div>}
       {forecastError && <div className="toast-banner error">Planned work: {forecastError}</div>}
       {usageError && <div className="toast-banner error">Quota: {usageError}</div>}
+      {planAttentionError && <div className="toast-banner error">Plan attention: {planAttentionError}</div>}
 
       {forecast && (
         <QuotaWarnings
@@ -153,6 +158,17 @@ export const ActivityBoard: React.FC<ActivityBoardProps & { data: ActivityData }
           <h4 className="dash-heading">Needs attention</h4>
           <ul className="activity-list">
             {attention.map((card) => {
+              if (card.kind === 'plan') {
+                return (
+                  <PlanAttentionCard
+                    key={card.key}
+                    plan={card.plan}
+                    priority={card.priority}
+                    onOpenPlan={onOpenPlan}
+                    onChanged={data.reload}
+                  />
+                );
+              }
               const openButton = card.sessionId && sessionIds.has(card.sessionId) && (
                 <button type="button" className="btn-secondary dash-btn" onClick={() => open(card.sessionId!)}>
                   <MessageSquare size={12} /> Open chat

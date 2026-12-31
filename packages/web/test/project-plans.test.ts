@@ -14,6 +14,7 @@ import {
   planChainSignature,
   planProgress,
   statusDetail,
+  refreshMessage,
 } from '../src/utils/project-plans';
 
 const summary = (slug: string, states: ProjectPlanPhaseState[] = []): ProjectPlanSummary => ({
@@ -172,5 +173,14 @@ describe('phaseStart', () => {
     const broken = { ...plan('jobs-ready'), errors: [{}] };
     expect(phaseStart(broken, 0).review?.disabled).toContain('errors');
     expect(phaseStart(broken, 0).start?.disabled).toContain('errors');
+  });
+});
+
+describe('refreshMessage', () => {
+  it('says whether anything changed, with the time', () => {
+    const at = new Date(2026, 0, 1, 14, 32, 10);
+    const time = at.toLocaleTimeString();
+    expect(refreshMessage(false, at)).toBe(`Already up to date · ${time}`);
+    expect(refreshMessage(true, at)).toBe(`Updated · ${time}`);
   });
 });

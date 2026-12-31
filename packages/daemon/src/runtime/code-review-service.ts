@@ -172,6 +172,7 @@ export class CodeReviewService {
       const { chain } = event;
       if (chain.status !== 'done' || this.reviewedChains.has(chain.id)) return;
       this.reviewedChains.add(chain.id);
+      if (chain.planLink) return;
       void this.onChainDone(chain);
     });
     sessions.github.onPullRequestCreated((created) => void this.onPrCreated(created));
@@ -726,7 +727,8 @@ export class CodeReviewService {
     }
   }
 
-  async onChainDone(chain: Pick<JobChain, 'workspaceId' | 'jobs'>): Promise<void> {
+  async onChainDone(chain: Pick<JobChain, 'workspaceId' | 'jobs' | 'planLink'>): Promise<void> {
+    if (chain.planLink) return;
     const settings = this.getAutoReview(chain.workspaceId);
     if (!settings.onChain) return;
     // Skipped jobs were never carried out

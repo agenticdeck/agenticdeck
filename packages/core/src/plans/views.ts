@@ -3,13 +3,25 @@
  * so the web app can import them straight from this file.
  */
 import type { ProjectPlanIssue, ProjectPlanPhase } from './types.js';
+import type { ProjectPlanRun, ProjectPlanUpdateProposal } from './hands-off-types.js';
+import type {
+  NeedsYouItem,
+  NextPhaseGate,
+  PhaseReviewRun,
+  ProjectPlanSettings,
+  UnapprovedPlanCommand,
+} from './review-types.js';
 
-/** Derived every time from the plan file, the phase's chats and its chains; never stored. */
+export * from './hands-off-types.js';
+export * from './review-types.js';
+
+/** Derived every time from the plan file, the phase's chats, chains and active review; never stored. */
 export type ProjectPlanPhaseState =
   | 'open'
   | 'drafting-jobs'
   | 'jobs-ready'
   | 'running'
+  | 'reviewing'
   | 'paused'
   | 'to-check'
   | 'done'
@@ -52,6 +64,14 @@ export interface ProjectPlanPhaseView extends ProjectPlanPhase {
   jobList: { sessionId: string; messageId: string } | null;
   /** Chains started from this phase, newest first. */
   chains: PlanChainRef[];
+  /** Latest automatic review run for this phase, if any. */
+  review?: PhaseReviewRun | null;
+  /** `auto` commands in this phase that still need user approval by exact hash. */
+  unapprovedCommands?: UnapprovedPlanCommand[];
+  /** "Needs you" items belonging to this phase. */
+  needsYou?: NeedsYouItem[];
+  /** True when this phase is the latest finished phase and can be reverted via Undo. */
+  canUndo?: boolean;
 }
 
 export interface ProjectPlanDetail extends Omit<ProjectPlanSummary, 'phases'> {
@@ -60,6 +80,18 @@ export interface ProjectPlanDetail extends Omit<ProjectPlanSummary, 'phases'> {
   notes: string;
   phases: ProjectPlanPhaseView[];
   draftChats: PlanChatRef[];
+  /** Per-plan review settings. */
+  settings?: ProjectPlanSettings;
+  /** All "Needs you" items across this plan. */
+  needsYou?: NeedsYouItem[];
+  /** Whether the next phase is currently held back by "Needs you" items. */
+  nextPhaseGate?: NextPhaseGate;
+  /** Current or most recent hands-off run for this plan. */
+  run?: ProjectPlanRun | null;
+  /** Between-phases plan update proposals for this plan. */
+  proposals?: ProjectPlanUpdateProposal[];
+  /** Phase ID of the latest finished (`done`) phase eligible for Undo, or null. */
+  latestDonePhaseId?: string | null;
 }
 
 /** What a chat that the plan service opened is for: GET /api/sessions/:id/project-plan. */

@@ -9,25 +9,45 @@ import {
   runGit,
   setProjectPlanPhaseStatus,
   type AgentEvent,
+  type ApprovedPlanCommand,
+  type CliModelOption,
   type GitService,
+  type MessageAttachment,
+  type ModelInfo,
+  type NeedsYouItem,
+  type PhaseReviewRun,
+  type PlanAttentionSummary,
   type PlanGitResult,
   type PlanPhaseAction,
   type ProjectPlanChangedEvent,
   type ProjectPlanDetail,
+  type ProjectPlanRun,
+  type ProjectPlanRunAgent,
+  type ProjectPlanSettings,
   type ProjectPlanSummary,
+  type ProjectPlanUpdateProposal,
   type PlanChatRef,
   type ProjectPlanChatView as SharedPlanChatView,
   type ProjectPlanFile,
   type ProjectPlanStatus,
+  type SandboxConfig,
   type Session,
+  type SessionBackend,
   type StoredMessage,
   type TurnFileRegistry,
+  type UnapprovedPlanCommand,
   type Workspace,
 } from '@local-code/core';
 import type { LocalCodeDatabase, ProjectPlanChat } from '../db/database.js';
 import { createAgentChat, type ChatAgent } from './agent-chat.js';
 import { sanitizeChainPlanLink, type ChainPlanLink } from './chain-plan-link.js';
-import type { JobChain, JobChainEvent, TurnSettled } from './job-chains.js';
+import { ChainError, type CreateChainInput, type JobChain, type JobChainEvent, type TurnSettled } from './job-chains.js';
+import { findUnapprovedAutoChecks } from './project-plan-auto-checks.js';
+import {
+  ProjectPlanAutoRunner,
+  type ProjectPlanAutoRunnerOptions,
+  type StartHandsOffInput,
+} from './project-plan-auto-runner.js';
 import {
   commitPlan,
   findPlanFile,
@@ -39,41 +59,138 @@ import {
   staleError,
   writePlan,
 } from './project-plan-files.js';
+import {
+  answerNeedsYouItem,
+  getNextPhaseGate,
+  listPlanAttention,
+  NeedsYouError,
+  type NeedsYouAction,
+} from './project-plan-needs-you.js';
 import { DRAFT_PLAN_NOTE, draftPrompt, extractPlanBlock, jobListNote, jobListPrompt, savedPlanNote } from './project-plan-prompts.js';
+import { buildPhaseReport, type BuiltPhaseReport } from './project-plan-report.js';
+import {
+  ProjectPlanReviewRunner,
+  type ProjectPlanReviewRunnerOptions,
+} from './project-plan-review-runner.js';
+import { undoLatestFinishedPhase, type BuiltPhaseUndoResult } from './project-plan-undo.js';
+import { ProjectPlanUpdateService } from './project-plan-updates.js';
 import { ProjectPlanViews } from './project-plan-views.js';
+import type { PushAlertEvent } from './push-notifications.js';
 
 export type ProjectPlanChatView = ProjectPlanChat & SharedPlanChatView;
 
-export type { PlanPhaseAction, ProjectPlanChangedEvent };
+export type {
+  BuiltPhaseReport,
+  BuiltPhaseUndoResult,
+  NeedsYouAction,
+  PlanPhaseAction,
+  ProjectPlanChangedEvent,
+  StartHandsOffInput,
+};
 
 /** What the service needs from `SessionManager` (kept narrow to avoid an import cycle). */
 export interface ProjectPlanHost {
   readonly git: GitService;
   readonly credentials: { getGitHubToken(): Promise<string | null> };
   readonly turnFiles: Pick<TurnFileRegistry, 'inFolder'>;
+  readonly processes: {
+    list(workspacePath?: string): Array<{ id: string }>;
+    stop(id: string): boolean;
+  };
   readonly chains: {
     list(workspaceId?: string): JobChain[];
+    get(id: string): JobChain | null;
+    create(input: CreateChainInput): JobChain;
+    cancel(id: string): JobChain;
     subscribe(listener: (event: JobChainEvent) => void): () => void;
   };
   withGitLock<T>(key: string, fn: () => Promise<T>): Promise<T>;
+  isBackendAvailable(backend: SessionBackend): Promise<boolean>;
+  listModelsForBackend(backend: SessionBackend): Promise<CliModelOption[] | ModelInfo[]>;
+  getReadyWorkspaceSandbox(workspaceId: string): Promise<SandboxConfig | undefined>;
   isRunning(sessionId: string): boolean;
+  abortTurn(sessionId: string): boolean;
   subscribe(listener: (event: AgentEvent) => void): () => void;
   onTurnSettled(listener: (s: TurnSettled) => void): () => void;
-  startTurn(sessionId: string, prompt: string): Promise<{ turnId: string; userMessage: StoredMessage }>;
+  startTurn(
+    sessionId: string,
+    prompt: string,
+    overrideModelId?: string,
+    attachments?: MessageAttachment[],
+    options?: { modelNote?: string; readOnly?: boolean; cwd?: string }
+  ): Promise<{ turnId: string; userMessage: StoredMessage }>;
+  readonly isStopping?: boolean;
 }
 
 export class ProjectPlanService {
   private readonly listeners = new Set<(event: ProjectPlanChangedEvent) => void>();
+  private readonly notificationListeners = new Set<(event: PushAlertEvent) => void>();
+  private readonly reviewChangeListeners = new Set<(workspaceId: string, slug: string) => void>();
   /** Last state told to the windows, per workspace and plan: only compared, never read as state. */
   private readonly told = new Map<string, Map<string, string>>();
 
   private readonly views: ProjectPlanViews;
+  readonly reviews: ProjectPlanReviewRunner;
+  readonly updates: ProjectPlanUpdateService;
+  readonly autoRunner: ProjectPlanAutoRunner;
 
   constructor(
     private readonly db: LocalCodeDatabase,
-    private readonly host: ProjectPlanHost
+    private readonly host: ProjectPlanHost,
+    reviewOptions?: Omit<ProjectPlanReviewRunnerOptions, 'onChanged'>,
+    autoRunnerOptions?: Omit<ProjectPlanAutoRunnerOptions, 'onChanged' | 'onPushAlert' | 'proposeBetweenPhases'>
   ) {
     this.views = new ProjectPlanViews(db, host);
+    this.reviews = new ProjectPlanReviewRunner(db, host, {
+      ...reviewOptions,
+      onChanged: (workspaceId, slug) => {
+        this.emitReviewChanged(workspaceId, slug);
+        this.notifyPlanChanged(workspaceId, slug);
+      },
+    });
+    this.updates = new ProjectPlanUpdateService(db, host, {
+      onChanged: (workspaceId, slug) => this.notifyPlanChanged(workspaceId, slug),
+    });
+    this.autoRunner = new ProjectPlanAutoRunner(
+      db,
+      {
+        chains: host.chains,
+        cancelReview: (workspaceId, slug, phaseId) => this.reviews.cancelReview(workspaceId, slug, phaseId),
+        subscribe: (listener) => host.subscribe(listener),
+        onTurnSettled: (listener) => host.onTurnSettled(listener),
+        isRunning: (sessionId) => host.isRunning(sessionId),
+        abortTurn: (sessionId) => host.abortTurn(sessionId),
+        startJobList: (workspaceId, slug, phaseId, agent) =>
+          this.startJobList(workspaceId, slug, phaseId, agent),
+        markPhaseDone: (workspaceId, slug, phaseId, revision) =>
+          this.setPhase(workspaceId, slug, phaseId, 'done', revision),
+        listModelsForBackend: (backend) => host.listModelsForBackend(backend),
+        subscribeReviewChanges: (listener) => {
+          this.reviewChangeListeners.add(listener);
+          return () => {
+            this.reviewChangeListeners.delete(listener);
+          };
+        },
+        get isStopping() {
+          return host.isStopping;
+        },
+      },
+      {
+        ...autoRunnerOptions,
+        onChanged: (workspaceId, slug) => this.notifyPlanChanged(workspaceId, slug),
+        onPushAlert: (event) => this.emitNotification(event),
+        proposeBetweenPhases: async ({ workspaceId, slug, afterPhaseId, run, planFile, review }) => {
+          const result = await this.updates.proposeUpdates(workspaceId, slug, {
+            afterPhaseId,
+            agent: runAgentToChatAgent(run.agent),
+            runId: run.id,
+            planFile,
+            review,
+          });
+          return result.proposal;
+        },
+      }
+    );
     host.subscribe((event) => {
       if (event.type !== 'session_status') return;
       const chat = this.db.getProjectPlanChat(event.sessionId);
@@ -90,10 +207,34 @@ export class ProjectPlanService {
     });
   }
 
+  /**
+   * Recovers interrupted phase reviews first (cleaning up orphaned tester worktrees),
+   * then resumes active hands-off plan runs without double-starting phases or reviews.
+   */
+  async start(): Promise<void> {
+    await this.reviews.start();
+    await this.autoRunner.start();
+  }
+
+  /** Stops hands-off timers, in-flight update checks, and active phase reviews/testers cleanly. */
+  async dispose(): Promise<void> {
+    this.autoRunner.dispose();
+    this.updates.dispose();
+    await this.reviews.dispose();
+  }
+
   subscribe(listener: (event: ProjectPlanChangedEvent) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  /** Subscribes to plan push alerts (`plan_needs_you`, `plan_finished`) emitted by the hands-off runner. */
+  subscribeNotifications(listener: (event: PushAlertEvent) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => {
+      this.notificationListeners.delete(listener);
     };
   }
 
@@ -261,10 +402,211 @@ export class ProjectPlanService {
     if (phase.state === 'done' || phase.state === 'skipped') throw refuse(`${phaseId} is already ${phase.state}. Reopen it first.`);
     if (phase.state === 'drafting-jobs') throw refuse(`A chat is already writing the jobs of ${phaseId}.`);
     if (phase.state === 'running' || phase.state === 'paused') throw refuse(`${phaseId} already has a job chain that is ${phase.state}.`);
+    if (phase.state === 'reviewing') throw refuse(`${phaseId} is currently being reviewed. Wait for the review or cancel it first.`);
     const earlier = plan.phases.slice(0, plan.phases.indexOf(phase)).find((p) => p.state !== 'done' && p.state !== 'skipped');
     if (earlier) throw refuse(`Phases run in order: finish or skip ${earlier.id} first.`);
+    const gate = plan.nextPhaseGate ?? getNextPhaseGate(this.db, workspaceId, slug);
+    if (gate.blocked) throw refuse(gate.reasons.join(' '));
     const title = `Jobs: ${oneLine(plan.title)} · ${phaseId}`;
     return this.openChat(workspaceId, agent, title, jobListPrompt(oneLine(plan.title), phase), { kind: 'jobs', slug, phaseId });
+  }
+
+  // ---- Phase 17 settings, reviews & "Needs you" ----
+
+  getSettings(workspaceId: string, slug: string): ProjectPlanSettings {
+    const workspace = this.views.workspace(workspaceId);
+    this.views.requirePlan(workspace, slug);
+    return this.db.getProjectPlanSettings(workspaceId, slug);
+  }
+
+  updateSettings(
+    workspaceId: string,
+    slug: string,
+    patch: Partial<ProjectPlanSettings>
+  ): { settings: ProjectPlanSettings; plan: ProjectPlanDetail } {
+    const workspace = this.views.workspace(workspaceId);
+    this.views.requirePlan(workspace, slug);
+    const settings = this.db.setProjectPlanSettings(workspaceId, slug, patch);
+    this.notifyPlanChanged(workspaceId, slug);
+    return { settings, plan: this.get(workspaceId, slug) };
+  }
+
+  approveCommands(
+    workspaceId: string,
+    slug: string,
+    phaseId: string,
+    commands?: readonly string[]
+  ): { approved: ApprovedPlanCommand[]; plan: ProjectPlanDetail } {
+    const { approved } = this.reviews.approveCommands(workspaceId, slug, phaseId, commands);
+    return { approved, plan: this.get(workspaceId, slug) };
+  }
+
+  startReview(
+    workspaceId: string,
+    slug: string,
+    phaseId: string
+  ): { review: PhaseReviewRun; plan: ProjectPlanDetail } {
+    const review = this.reviews.startReview(workspaceId, slug, phaseId);
+    return { review, plan: this.get(workspaceId, slug) };
+  }
+
+  async cancelReview(
+    workspaceId: string,
+    slug: string,
+    phaseId: string
+  ): Promise<{ review: PhaseReviewRun; plan: ProjectPlanDetail }> {
+    const review = await this.reviews.cancelReview(workspaceId, slug, phaseId);
+    return { review, plan: this.get(workspaceId, slug) };
+  }
+
+  answerNeedsYou(
+    workspaceId: string,
+    slug: string,
+    itemId: string,
+    action: NeedsYouAction,
+    note?: string
+  ): { item: NeedsYouItem; chain: JobChain | null; plan: ProjectPlanDetail } {
+    const workspace = this.views.workspace(workspaceId);
+    this.views.requirePlan(workspace, slug);
+    let result;
+    try {
+      result = answerNeedsYouItem(this.db, workspaceId, slug, itemId, action, note);
+    } catch (err) {
+      if (err instanceof NeedsYouError) throw new ProjectPlanError(err.message, err.status);
+      throw err;
+    }
+
+    let item = result.item;
+    let chain: JobChain | null = null;
+    if (result.fixJobSpec) {
+      try {
+        const created = this.reviews.createFixChainForNeedsYou(workspaceId, slug, item, result.fixJobSpec);
+        item = created.item;
+        chain = created.chain;
+      } catch (err) {
+        if (err instanceof ChainError) throw new ProjectPlanError(err.message, err.status);
+        throw err;
+      }
+    }
+
+    this.notifyPlanChanged(workspaceId, slug);
+    return { item, chain, plan: this.get(workspaceId, slug) };
+  }
+
+  listAttention(): PlanAttentionSummary[] {
+    const workspaces = this.db.listWorkspaces();
+    return listPlanAttention(this.db, workspaces, (workspace) => {
+      const awaiting = this.db.listProjectPlanReviews({
+        workspaceId: workspace.id,
+        status: 'awaiting_approval',
+      });
+      const bySlug: Record<string, UnapprovedPlanCommand[]> = {};
+      for (const review of awaiting) {
+        try {
+          const file = readPlan(workspace.path, review.slug);
+          const phase = file?.plan.phases.find((p) => p.id === review.phaseId);
+          if (!phase) continue;
+          const cmds = findUnapprovedAutoChecks(this.db, workspace.id, review.slug, phase.checks, phase.id);
+          if (cmds.length > 0) {
+            bySlug[review.slug] = [...(bySlug[review.slug] ?? []), ...cmds];
+          }
+        } catch {
+          // Folder or plan file unavailable
+        }
+      }
+      return bySlug;
+    });
+  }
+
+  // ---- Phase 18 hands-off runs, update proposals, reports & Undo ----
+
+  startHandsOff(
+    workspaceId: string,
+    slug: string,
+    input: StartHandsOffInput
+  ): { run: ProjectPlanRun; plan: ProjectPlanDetail } {
+    const run = this.autoRunner.startHandsOff(workspaceId, slug, input);
+    return { run, plan: this.get(workspaceId, slug) };
+  }
+
+  stopHandsOff(
+    workspaceId: string,
+    slug: string,
+    reason?: string
+  ): { run: ProjectPlanRun; plan: ProjectPlanDetail } {
+    const run = this.autoRunner.stopHandsOff(workspaceId, slug, reason);
+    return { run, plan: this.get(workspaceId, slug) };
+  }
+
+  async requestUpdateProposal(
+    workspaceId: string,
+    slug: string,
+    input: { afterPhaseId: string; agent: ChatAgent }
+  ): Promise<{
+    proposal: ProjectPlanUpdateProposal | null;
+    hasChanges: boolean;
+    rejectionReason?: string;
+    plan: ProjectPlanDetail;
+  }> {
+    const result = await this.updates.proposeUpdates(workspaceId, slug, input);
+    return { ...result, plan: this.get(workspaceId, slug) };
+  }
+
+  async acceptUpdateProposal(
+    workspaceId: string,
+    slug: string,
+    proposalId: string,
+    revision: string
+  ): Promise<{ proposal: ProjectPlanUpdateProposal; plan: ProjectPlanDetail; git: PlanGitResult }> {
+    const { proposal, git } = await this.updates.acceptProposal(workspaceId, slug, proposalId, revision);
+    return { proposal, plan: this.get(workspaceId, slug), git };
+  }
+
+  rejectUpdateProposal(
+    workspaceId: string,
+    slug: string,
+    proposalId: string
+  ): { proposal: ProjectPlanUpdateProposal; plan: ProjectPlanDetail } {
+    const proposal = this.updates.rejectProposal(workspaceId, slug, proposalId);
+    return { proposal, plan: this.get(workspaceId, slug) };
+  }
+
+  getPhaseReport(workspaceId: string, slug: string, phaseId: string): Promise<BuiltPhaseReport> {
+    return buildPhaseReport({
+      db: this.db,
+      workspaceId,
+      slug,
+      phaseId,
+      chains: this.host.chains.list(workspaceId),
+      isRunning: (sessionId) => this.host.isRunning(sessionId),
+    });
+  }
+
+  async undoPhase(
+    workspaceId: string,
+    slug: string,
+    phaseId: string,
+    revision: string
+  ): Promise<{ result: BuiltPhaseUndoResult; plan: ProjectPlanDetail }> {
+    const activeRuns = this.db.listProjectPlanRuns({ workspaceId, slug, activeOnly: true });
+    if (activeRuns.length > 0) {
+      throw new ProjectPlanError(
+        'A hands-off run is currently active for this plan. Stop it before undoing a phase.',
+        409
+      );
+    }
+    const result = await undoLatestFinishedPhase({
+      db: this.db,
+      host: this.host,
+      workspaceId,
+      slug,
+      phaseId,
+      revision,
+    });
+    if (result.ok) {
+      this.notifyPlanChanged(workspaceId, slug);
+    }
+    return { result, plan: this.get(workspaceId, slug) };
   }
 
   private async openChat(
@@ -287,10 +629,12 @@ export class ProjectPlanService {
   }
 
   /**
-   * How a turn of this chat runs, or null for an ordinary chat. A job-list chat is always
-   * read-only, a drafting chat until its plan is saved.
+   * How a turn of this chat runs, or null for an ordinary chat. A job-list or update-proposal chat
+   * is always read-only, a drafting chat until its plan is saved.
    */
   turnRules(sessionId: string): { readOnly: boolean; note: string } | null {
+    const proposalRule = this.updates.turnRules(sessionId);
+    if (proposalRule) return proposalRule;
     const link = this.db.getProjectPlanChat(sessionId);
     if (!link) return null;
     if (link.kind === 'draft') {
@@ -327,6 +671,20 @@ export class ProjectPlanService {
     }
   }
 
+  /** Emits a change event for one plan even when only review / Needs You / settings details changed. */
+  notifyPlanChanged(workspaceId: string, slug: string): void {
+    let plans: ProjectPlanSummary[];
+    try {
+      plans = this.views.summaries(this.views.workspace(workspaceId));
+    } catch {
+      return;
+    }
+    const now = new Map(plans.map((plan) => [plan.slug, JSON.stringify(plan)]));
+    this.told.set(workspaceId, now);
+    const plan = plans.find((p) => p.slug === slug) ?? null;
+    this.emit({ type: 'project_plan_changed', workspaceId, slug, plan });
+  }
+
   /** A chat or chain was deleted or restored: its phase may have changed. */
   refreshKnown(): void {
     for (const workspaceId of [...this.told.keys()]) this.refresh(workspaceId);
@@ -341,6 +699,42 @@ export class ProjectPlanService {
       }
     }
   }
+
+  private emitNotification(event: PushAlertEvent): void {
+    for (const listener of this.notificationListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Ignore broken listener
+      }
+    }
+  }
+
+  private emitReviewChanged(workspaceId: string, slug: string): void {
+    for (const listener of this.reviewChangeListeners) {
+      try {
+        listener(workspaceId, slug);
+      } catch {
+        // Ignore broken listener
+      }
+    }
+  }
+}
+
+function runAgentToChatAgent(agent: ProjectPlanRunAgent): ChatAgent {
+  const model =
+    agent.backend === 'lmstudio'
+      ? agent.modelId
+      : agent.backend === 'claude-code'
+        ? agent.claudeModel
+        : agent.backend === 'antigravity'
+          ? agent.antigravityModel
+          : agent.codexModel;
+  return {
+    backend: agent.backend,
+    model: model ?? null,
+    effort: agent.thinkingMode ?? 'default',
+  };
 }
 
 interface Change {

@@ -376,6 +376,14 @@ export const RemotePanel: React.FC = () => {
             />{' '}
             Turn error
           </label>
+          <label className="field-help">
+            <input
+              type="checkbox"
+              checked={pushConfig.onPlanAlert !== false}
+              onChange={(e) => setPushConfig({ ...pushConfig, onPlanAlert: e.target.checked })}
+            />{' '}
+            Plan needs you / finished
+          </label>
 
           <div className="prompt-preset-row">
             <button

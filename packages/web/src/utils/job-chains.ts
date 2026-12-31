@@ -1,12 +1,11 @@
-import type { ChainFallbackAgent,
+import type {
+  ChainFallbackAgent,
   ApprovalMode,
   ChainJob,
   ChainJobSettings,
   ChainPauseReason,
-  CliModelOption,
   JobChain,
   McpServerConfig,
-  ModelInfo,
   Session,
   SessionBackend,
   StoredMessage,
@@ -14,15 +13,10 @@ import type { ChainFallbackAgent,
   Workspace,
 } from '../types';
 import type { ParsedJob } from './job-blocks';
-import { resolveAntigravityEffortVariant, resolveModelForBackend } from './model-matching';
+import { type AvailableChainModels, resolveJobProposalSettings } from './model-matching';
 import { newChatSettingsFrom } from './new-chat-from';
 
-export interface AvailableChainModels {
-  claudeModels?: CliModelOption[];
-  antigravityModels?: CliModelOption[];
-  codexModels?: CliModelOption[];
-  localModels?: ModelInfo[];
-}
+export type { AvailableChainModels };
 
 /** One job in the "Run as chain" dialog, before the chain is created. */
 export interface JobDraft extends ChainJobSettings {
@@ -108,36 +102,11 @@ export function jobDefaultsFrom(source: Session | null | undefined, workspace?: 
 
 /** Applies a draft's proposed model & effort for its current backend using the available model lists. */
 export function applyProposalToDraft(draft: JobDraft, available?: AvailableChainModels): JobDraft {
-  const thinkingMode = draft.proposedEffort ?? draft.thinkingMode;
-  if (!draft.proposedModel) {
-    if (draft.backend === 'antigravity' && draft.antigravityModel && thinkingMode !== 'default') {
-      const variant = resolveAntigravityEffortVariant(
-        draft.antigravityModel,
-        thinkingMode,
-        available?.antigravityModels ?? []
-      );
-      if (variant) {
-        return { ...draft, thinkingMode, antigravityModel: variant };
-      }
-    }
-    return thinkingMode === draft.thinkingMode ? draft : { ...draft, thinkingMode };
-  }
-  const resolved = resolveModelForBackend({
-    backend: draft.backend,
-    proposedModel: draft.proposedModel,
-    effort: thinkingMode,
-    claudeModels: available?.claudeModels,
-    antigravityModels: available?.antigravityModels,
-    codexModels: available?.codexModels,
-    localModels: available?.localModels,
-  });
-  if (!resolved) {
-    return thinkingMode === draft.thinkingMode ? draft : { ...draft, thinkingMode };
-  }
-  if (draft.backend === 'claude-code') return { ...draft, thinkingMode, claudeModel: resolved };
-  if (draft.backend === 'antigravity') return { ...draft, thinkingMode, antigravityModel: resolved };
-  if (draft.backend === 'codex') return { ...draft, thinkingMode, codexModel: resolved };
-  return { ...draft, thinkingMode, modelId: resolved };
+  return resolveJobProposalSettings(
+    draft,
+    { proposedModel: draft.proposedModel, proposedEffort: draft.proposedEffort },
+    available
+  );
 }
 
 export function jobDraftsFrom(
@@ -398,6 +367,13 @@ function baseChainProgress(chain: JobChain): { label: string; tone: PillTone; ti
           ? { label: 'CI', tone: 'running', title: 'All jobs done; waiting for CI checks on the Pull Request' }
           : { label: 'PR', tone: 'running', title: 'All jobs done; opening the Pull Request' };
       }
+      if (chain.waitingForChat && runningCount === 0) {
+        return {
+          label: `${current}/${total} waiting`,
+          tone: 'waiting',
+          title: `Job ${current} of ${total} waiting for another chat in this folder to finish`,
+        };
+      }
       if (runningCount > 1) {
         return {
           label: `${runningCount} parallel · ${finished}/${total}`,
@@ -459,13 +435,51 @@ export function isResolvingConflict(job: ChainJob): boolean {
   return Boolean(job.mergeConflict) && (job.status === 'running' || job.status === 'pending');
 }
 
-export function jobStatusLabel(job: ChainJob): string {
+/**
+ * The next job of a chain that can't start (or resume) yet because another chat is working in the
+ * same folder (`chain.waitingForChat`). A job that never ran has no chat until then.
+ */
+export function heldBackJob(chain: JobChain): ChainJob | null {
+  if (chain.status !== 'running' || !chain.waitingForChat) return null;
+  if (chain.jobs.some((j) => j.status === 'running')) return null;
+  const over = new Set(chain.jobs.filter((j) => j.status === 'done' || j.status === 'skipped').map((j) => j.id));
+  const known = new Set(chain.jobs.map((j) => j.id));
+  return (
+    chain.jobs.find(
+      (j) => j.status === 'pending' && (j.dependsOn ?? []).every((id) => over.has(id) || !known.has(id))
+    ) ?? null
+  );
+}
+
+export function jobStatusLabel(job: ChainJob, waitingForChat = false): string {
   if (isResolvingConflict(job)) return 'resolving merge conflict';
+  if (waitingForChat && job.status === 'pending') return 'waiting for another chat';
   if (job.status === 'paused' && job.reason) return `paused: ${reasonLabel(job.reason)}`;
   if ((job.status === 'running' || job.status === 'pending') && (job.verifyAttempts ?? 0) > 0) {
     return `${job.status} (verify retry ${job.verifyAttempts})`;
   }
   return job.status;
+}
+
+/**
+ * When `sessionId` is a job chat resumed by its chain that is currently held back because another
+ * chat is working in the same folder (`chain.waitingForChat`), returns that chain and job.
+ */
+export function waitingChainJobForSession(
+  chains: JobChain[],
+  sessionId: string
+): { chain: JobChain; job: ChainJob; jobNumber: number; total: number } | null {
+  for (const chain of chains) {
+    if (chain.status !== 'running' || !chain.waitingForChat) continue;
+    if (chain.jobs.some((j) => j.status === 'running')) continue;
+    const index = chain.jobs.findIndex(
+      (j) => j.status === 'pending' && j.continueInChat && j.sessionId === sessionId
+    );
+    if (index >= 0) {
+      return { chain, job: chain.jobs[index]!, jobNumber: index + 1, total: chain.jobs.length };
+    }
+  }
+  return null;
 }
 
 /** Jobs the user can restart the chain from (paused chains only): any job that isn't finished. */

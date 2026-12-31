@@ -32,7 +32,13 @@ let turnListener: (e: AgentEvent) => void;
 let settleListener: (s: { sessionId: string; turnId: string; push: { status: string; message: string } | null }) => void;
 let chainListener: (e: {
   type: string;
-  chain: { id: string; status: string; workspaceId: string; jobs?: Array<{ title: string; prompt: string; status: string }> };
+  chain: {
+    id: string;
+    status: string;
+    workspaceId: string;
+    planLink?: { slug: string; phaseId: string; planTitle: string };
+    jobs?: Array<{ title: string; prompt: string; status: string }>;
+  };
 }) => void;
 let github: GitHubService;
 const running = new Set<string>();
@@ -205,6 +211,24 @@ describe('code review service', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(started).toHaveLength(1);
     expect(db.getSession(started[0].sessionId)?.backend).toBe('codex');
+
+    // Plan-linked chains are reviewed by ProjectPlanReviewRunner, not workspace CodeReviewService auto-review
+    chainListener({
+      type: 'job_chain_updated',
+      chain: {
+        id: 'c_plan',
+        status: 'done',
+        workspaceId,
+        planLink: { slug: 'offline-mode', phaseId: 'P1', planTitle: 'Offline mode' },
+      },
+    });
+    await service.onChainDone({
+      workspaceId,
+      jobs: [],
+      planLink: { slug: 'offline-mode', phaseId: 'P1', planTitle: 'Offline mode' },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(started).toHaveLength(1);
   });
 
   it('auto-reviews a PR AgenticDeck created in that repository', async () => {

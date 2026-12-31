@@ -1,10 +1,13 @@
 import React from 'react';
-import { ListOrdered, MessageSquare } from 'lucide-react';
+import { FileBarChart2, ListOrdered, MessageSquare, Undo2 } from 'lucide-react';
 import type { PlanChatRef, PlanPhaseAction, ProjectPlanPhaseView } from '../../../core/src/plans/views';
 import type { JobChain } from '../types';
+import type { NeedsYouAction } from '../utils/project-plan-api';
 import {
   ACTION_LABELS,
+  canShowPhaseReport,
   checkKindLabel,
+  CONTINUE_MODE_LABELS,
   currentChain,
   liveChains,
   phaseActions,
@@ -12,6 +15,8 @@ import {
   statusDetail,
   type PhaseStart,
 } from '../utils/project-plans';
+import { PlanNeedsYouList } from './PlanNeedsYouList';
+import { PlanReviewSection } from './PlanReviewSection';
 
 /** Text with `backticks` shown as code. */
 const withCode = (text: string) => text.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
@@ -47,14 +52,40 @@ export const PlanPhaseCard: React.FC<{
   jobChains: JobChain[];
   sessionIds: Set<string>;
   busy: boolean;
+  canUndo: boolean;
   onAction: (action: PlanPhaseAction) => void;
+  onOpenReport: () => void;
+  onUndo: () => void;
+  onApproveCommands: (commands: string[]) => void;
+  onStartReview: () => void;
+  onCancelReview: () => void;
+  onAnswerNeedsYou: (itemId: string, action: NeedsYouAction, note?: string) => void;
   onOpenChat: (sessionId: string) => void;
   onOpenChain: (chainId: string) => void;
   start: PhaseStart;
   onStart: () => void;
   onReview: () => void;
   startForm: React.ReactNode;
-}> = ({ phase, jobChains, sessionIds, busy, onAction, onOpenChat, onOpenChain, start, onStart, onReview, startForm }) => {
+}> = ({
+  phase,
+  jobChains,
+  sessionIds,
+  busy,
+  canUndo,
+  onAction,
+  onOpenReport,
+  onUndo,
+  onApproveCommands,
+  onStartReview,
+  onCancelReview,
+  onAnswerNeedsYou,
+  onOpenChat,
+  onOpenChain,
+  start,
+  onStart,
+  onReview,
+  startForm,
+}) => {
   const state = PHASE_STATES[phase.state];
   const chains = liveChains(phase.chains, jobChains);
   const current = currentChain(chains);
@@ -83,6 +114,12 @@ export const PlanPhaseCard: React.FC<{
           {phase.id}: {phase.title}
         </h4>
         <span className={`plan-state ${state.tone}`}>{state.label}</span>
+        <span
+          className="plan-continue-badge"
+          title={CONTINUE_MODE_LABELS[phase.continueMode].description}
+        >
+          {CONTINUE_MODE_LABELS[phase.continueMode].label}
+        </span>
         {detail && <span className="plans-hint">{detail}</span>}
       </div>
 
@@ -160,8 +197,47 @@ export const PlanPhaseCard: React.FC<{
             {ACTION_LABELS[action]}
           </button>
         ))}
+        {canShowPhaseReport(phase) && (
+          <button
+            type="button"
+            className="btn-secondary dash-btn"
+            aria-label={`Report: ${phase.id}`}
+            onClick={onOpenReport}
+          >
+            <FileBarChart2 size={12} /> Report
+          </button>
+        )}
+        {canUndo && (
+          <button
+            type="button"
+            className="btn-secondary dash-btn"
+            disabled={busy}
+            aria-label={`Undo phase: ${phase.id}`}
+            onClick={onUndo}
+          >
+            <Undo2 size={12} /> Undo phase
+          </button>
+        )}
         {blocked && <span className="plans-hint">{blocked}</span>}
       </div>
+      <PlanReviewSection
+        phase={phase}
+        jobChains={jobChains}
+        sessionIds={sessionIds}
+        busy={busy}
+        onApproveCommands={onApproveCommands}
+        onStartReview={onStartReview}
+        onCancelReview={onCancelReview}
+        onOpenChat={onOpenChat}
+        onOpenChain={onOpenChain}
+      />
+      <PlanNeedsYouList
+        items={phase.needsYou ?? []}
+        jobChains={jobChains}
+        busy={busy}
+        onAnswer={onAnswerNeedsYou}
+        onOpenChain={onOpenChain}
+      />
       {startForm}
     </li>
   );

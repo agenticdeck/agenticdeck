@@ -5,6 +5,7 @@ import type { PrChecksStatus } from '@local-code/core';
 import {
   askCliSideQuestion,
   CheckpointManager,
+  CLAUDE_CODE_MODELS,
   cleanupAllScopes,
   cleanupScopesForPath,
   compactHistory,
@@ -13,9 +14,13 @@ import {
   detectAntigravityCli,
   detectAvailableSandboxes,
   detectClaudeCli,
+  isCloudBackend,
+  listProviderModels,
   SandboxUnavailableError,
   validateSandboxExtraReadOnlyPaths,
+  type CliModelOption,
   type EnvHygieneOptions,
+  type ModelInfo,
   type SandboxAvailability,
   type SandboxConfig,
   getLocalCodeHome,
@@ -130,6 +135,7 @@ import { CodeReviewService } from './code-review-service.js';
 import { ChatSyncService } from './chat-sync.js';
 import { buildWorkspaceState } from './git-state.js';
 import { APPROVE_PLAN_PROMPT, PLAN_FIRST_NOTE, PlanApprovalError } from './plan-first.js';
+import { listAddedCommits } from './project-plan-commits.js';
 
 const MAX_TEXT_PREVIEW_BYTES = 48 * 1024;
 const TEXT_MIME_PREFIXES = ['text/', 'application/json', 'application/xml', 'application/javascript', 'application/typescript'];
@@ -440,6 +446,36 @@ export class SessionManager {
     return false;
   }
 
+  /**
+   * Lists available models for `backend` so the hands-off runner can resolve proposed job models.
+   * Skips live network/CLI probes when `LOCAL_CODE_SKIP_USAGE_PROBE` or `LOCAL_CODE_SKIP_MODEL_FETCH` is set.
+   */
+  async listModelsForBackend(backend: SessionBackend): Promise<CliModelOption[] | ModelInfo[]> {
+    if (backend === 'lmstudio') {
+      try {
+        if (this.db.getSettings().localProvider === 'native') {
+          return (await this.native.listModelInfos()).models;
+        }
+        const llm = await this.createLLMClient();
+        return (await llm.listModels()).models;
+      } catch {
+        return [];
+      }
+    }
+    if (process.env.LOCAL_CODE_SKIP_MODEL_FETCH || process.env.LOCAL_CODE_SKIP_USAGE_PROBE) {
+      return backend === 'claude-code' ? [...CLAUDE_CODE_MODELS] : [];
+    }
+    if (isCloudBackend(backend)) {
+      try {
+        const res = await listProviderModels(backend, false);
+        return res.models;
+      } catch {
+        return backend === 'claude-code' ? [...CLAUDE_CODE_MODELS] : [];
+      }
+    }
+    return [];
+  }
+
   /** Current plan windows of an agent, from what the app already reads for the usage meter. */
   private async readPlanUsage(backend: SessionBackend): Promise<UsageSnapshot | null> {
     if (backend === 'claude-code') return this.db.getMeta<UsageSnapshot>('claudeUsage');
@@ -650,6 +686,7 @@ export class SessionManager {
             .then((r) => r.stdout.split('\n').filter(Boolean))
             .catch(() => [])
         : [];
+      const commits = await listAddedCommits(workspace.path, headBefore, commitSha);
       await cleanupWorktree();
 
       if (workspace.autoPush && workspace.workBranch) {
@@ -669,12 +706,13 @@ export class SessionManager {
             worktreeRemoved: true,
             commitSha,
             changedFiles,
+            commits,
           };
         }
         commitSha = res.commitSha ?? commitSha;
       }
 
-      return { ok: true as const, commitSha, changedFiles };
+      return { ok: true as const, commitSha, changedFiles, commits };
     });
   }
 
@@ -1487,12 +1525,14 @@ export class SessionManager {
     this.stopping = true;
     this.chains.dispose();
     this.schedules.dispose();
+    const plansDispose = this.projectPlans.dispose();
     for (const run of this.activeRuns.values()) run.controller.abort();
     for (const check of this.godotChecks.values()) check.abort();
     const deadline = Date.now() + timeoutMs;
     while ((this.activeRuns.size > 0 || this.syncsRunning > 0) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
     }
+    await plansDispose.catch(() => {});
     await cleanupAllScopes({ graceMs: 1000 }).catch(() => {});
     // A slow usage reading must not hold up shutting down
     await Promise.race([this.runSamples.idle(), new Promise((r) => setTimeout(r, 2000).unref())]);

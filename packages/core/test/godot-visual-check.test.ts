@@ -8,6 +8,7 @@ import {
   captureGodotFrames,
   cleanGodotLog,
   pickFrameIndices,
+  resolveGodotLaunchCommand,
   resolveGodotScene,
   type CaptureGodotOptions,
 } from '../src/godot/visual-check.js';
@@ -190,5 +191,33 @@ describe('Godot visual check', () => {
     expect(log.startsWith('first')).toBe(true);
     expect(log.endsWith('last')).toBe(true);
     expect(log.length).toBeLessThan(21_000);
+  });
+
+  it('rewrites Linux Flatpak exported Godot launchers to flatpak run --die-with-parent', () => {
+    const exported = '/home/deck/.local/share/flatpak/exports/bin/org.godotengine.Godot';
+    expect(
+      resolveGodotLaunchCommand(exported, ['--path', '/proj'], { platform: 'linux', hasFlatpak: true })
+    ).toEqual({
+      file: 'flatpak',
+      args: ['run', '--die-with-parent', 'org.godotengine.Godot', '--path', '/proj'],
+    });
+    expect(
+      resolveGodotLaunchCommand(exported, ['--path', '/proj'], { platform: 'linux', hasFlatpak: false })
+    ).toEqual({
+      file: exported,
+      args: ['--path', '/proj'],
+    });
+    expect(
+      resolveGodotLaunchCommand('/usr/bin/godot4', ['--path', '/proj'], { platform: 'linux', hasFlatpak: true })
+    ).toEqual({
+      file: '/usr/bin/godot4',
+      args: ['--path', '/proj'],
+    });
+    expect(
+      resolveGodotLaunchCommand(exported, ['--path', '/proj'], { platform: 'win32', hasFlatpak: true })
+    ).toEqual({
+      file: exported,
+      args: ['--path', '/proj'],
+    });
   });
 });

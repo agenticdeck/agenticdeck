@@ -1,13 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, FileText, RefreshCw } from 'lucide-react';
-import type { PlanPhaseAction, ProjectPlanDetail } from '../../../core/src/plans/views';
+import { ArrowLeft, FileText, GitPullRequest } from 'lucide-react';
+import { PlanRefreshButton } from './PlanRefreshButton';
+import type {
+  PlanPhaseAction,
+  ProjectPlanDetail,
+  ProjectPlanRunAgent,
+  ProjectPlanRunChainOptions,
+  ProjectPlanSettings,
+} from '../../../core/src/plans/views';
 import { api } from '../api';
+import { confirmDialog } from '../utils/app-dialog';
+import { jobDefaultsFrom } from '../utils/job-chains';
 import { onPlanChanged, selectPlan, type PlanTarget } from '../utils/plan-nav';
-import { projectPlanApi } from '../utils/project-plan-api';
-import { gitNotice, isUncommitted, phaseStart, planChainSignature } from '../utils/project-plans';
+import { projectPlanApi, type NeedsYouAction } from '../utils/project-plan-api';
+import {
+  canUndoPhase,
+  formatNeedsYouGateReason,
+  gitNotice,
+  isUncommitted,
+  phaseStart,
+  planChainSignature,
+  proposalSuggestTarget,
+  visibleProposals,
+} from '../utils/project-plans';
+import { PlanHandsOffBar } from './PlanHandsOffBar';
 import { PlanChatLinks, PlanPhaseCard } from './PlanPhaseCard';
+import { PlanPhaseReportModal } from './PlanPhaseReportModal';
 import type { PlansPanelProps } from './PlansPanel';
 import { StartPhaseForm } from './PlanStartForms';
+import { PlanUpdateProposalCard } from './PlanUpdateProposalCard';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -37,6 +58,7 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
   const [reload, setReload] = useState(0);
   const [showFile, setShowFile] = useState(false);
   const [fileLine, setFileLine] = useState<{ line: number } | null>(null);
+  const [reportPhase, setReportPhase] = useState<{ id: string; title: string } | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const request = useRef(0);
   const movedTo = useRef<PlanTarget | null>(null);
@@ -49,6 +71,7 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
       if (id !== request.current) return;
       setPlan(res.plan);
       setLoadError(null);
+      return res.plan;
     } catch (err) {
       if (id !== request.current) return;
       setLoadError(errorText(err));
@@ -128,6 +151,209 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
     }
   };
 
+  const runPlanMutation = async (fn: () => Promise<{ plan: ProjectPlanDetail }>, successText?: string) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await fn();
+      request.current++;
+      setPlan(res.plan);
+      if (successText) setNotice({ tone: 'success', text: successText });
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateSettings = (patch: Partial<ProjectPlanSettings>) =>
+    runPlanMutation(() => projectPlanApi.updateSettings(workspaceId, slug, patch));
+
+  const approveCommands = (id: string, commands: string[]) =>
+    runPlanMutation(
+      () => projectPlanApi.approveCommands(workspaceId, slug, id, commands),
+      `Approved ${commands.length} auto command${commands.length === 1 ? '' : 's'} for ${id}.`
+    );
+
+  const startReview = (id: string) =>
+    runPlanMutation(() => projectPlanApi.startReview(workspaceId, slug, id));
+
+  const cancelReview = (id: string) =>
+    runPlanMutation(() => projectPlanApi.cancelReview(workspaceId, slug, id));
+
+  const answerNeedsYou = async (itemId: string, action: NeedsYouAction, note?: string) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.answerNeedsYou(workspaceId, slug, itemId, action, note);
+      request.current++;
+      setPlan(res.plan);
+      if (res.chain) {
+        setNotice({ tone: 'success', text: `Created fix chain "${res.chain.title}".` });
+      }
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startHandsOff = async (body: {
+    agent: ProjectPlanRunAgent;
+    chainOptions?: ProjectPlanRunChainOptions;
+  }) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.startHandsOff(workspaceId, slug, body);
+      request.current++;
+      setPlan(res.plan);
+      setNotice({ tone: 'success', text: 'Hands-off plan run started.' });
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stopHandsOff = async () => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.stopHandsOff(workspaceId, slug, 'Stopped from Plans tab.');
+      request.current++;
+      setPlan(res.plan);
+      setNotice({ tone: 'warn', text: 'Hands-off plan run stopped.' });
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const suggestUpdates = async (afterPhaseId: string) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const defaults = jobDefaultsFrom(source);
+      const model = {
+        lmstudio: defaults.modelId,
+        'claude-code': defaults.claudeModel,
+        antigravity: defaults.antigravityModel,
+        codex: defaults.codexModel,
+      }[defaults.backend];
+      const res = await projectPlanApi.requestProposal(workspaceId, slug, {
+        afterPhaseId,
+        agent: {
+          backend: defaults.backend,
+          model,
+          effort: defaults.thinkingMode === 'default' ? null : defaults.thinkingMode,
+        },
+      });
+      request.current++;
+      setPlan(res.plan);
+      if (res.proposal?.status === 'invalid') {
+        setActionError(res.rejectionReason || res.proposal.error || 'Proposed plan update was rejected as invalid.');
+      } else if (res.hasChanges && res.proposal) {
+        setNotice({ tone: 'warn', text: 'Plan update proposed below. Review the diff before accepting.' });
+      } else {
+        setNotice({ tone: 'success', text: 'No updates suggested for the remaining unstarted phases.' });
+      }
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const acceptProposal = async (proposalId: string) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.acceptProposal(workspaceId, slug, proposalId, plan.revision);
+      request.current++;
+      setPlan(res.plan);
+      setNotice(gitNotice(res.git));
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rejectProposal = async (proposalId: string) => {
+    if (!plan || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.rejectProposal(workspaceId, slug, proposalId);
+      request.current++;
+      setPlan(res.plan);
+      setNotice({ tone: 'success', text: 'Plan update proposal dismissed.' });
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const undoPhase = async (id: string, title: string) => {
+    if (!plan || busy) return;
+    const confirmed = await confirmDialog(
+      `Undo ${id}: ${title}?\n\nThis creates new revert commits without rewriting git history and reopens ${id}. If a conflict occurs, Undo aborts cleanly and leaves the repository unchanged.`,
+      { confirmLabel: 'Undo phase', danger: true }
+    );
+    if (!confirmed) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const res = await projectPlanApi.undoPhase(workspaceId, slug, id, plan.revision);
+      request.current++;
+      setPlan(res.plan);
+      if (res.result.ok) {
+        const shas = res.result.revertCommitShas.map((s) => s.slice(0, 7)).join(', ');
+        setNotice({
+          tone: 'success',
+          text: `${res.result.message}${shas ? ` (revert commits: ${shas})` : ''}`,
+        });
+      } else {
+        const conflicts =
+          res.result.conflicts.length > 0
+            ? ` Conflicts: ${res.result.conflicts.map((c) => `${c.path} (${c.reason})`).join('; ')}`
+            : '';
+        setActionError(
+          `${res.result.message}${conflicts}${res.result.unchanged ? ' Nothing in git was changed.' : ''}`
+        );
+      }
+    } catch (err) {
+      setActionError(errorText(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const review = async (jobList: { sessionId: string; messageId: string }) => {
     setActionError(null);
     try {
@@ -135,6 +361,12 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
     } catch (err) {
       setActionError(errorText(err));
     }
+  };
+
+  const refresh = async () => {
+    const before = JSON.stringify(plan);
+    const next = await load();
+    return next ? JSON.stringify(next) !== before : null;
   };
 
   const folder = workspaces.find((w) => w.id === workspaceId)?.name;
@@ -149,9 +381,7 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
         <button type="button" className="btn-secondary dash-btn" onClick={() => selectPlan(null)}>
           <ArrowLeft size={12} /> All plans
         </button>
-        <button type="button" className="btn-secondary dash-btn" onClick={() => setReload((n) => n + 1)}>
-          <RefreshCw size={12} /> Refresh
-        </button>
+        <PlanRefreshButton onRefresh={refresh} />
       </div>
 
       <h3 className="plan-title" data-plan-heading tabIndex={-1}>
@@ -205,10 +435,126 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
 
           {plan.intro && <p className="plan-text">{plan.intro}</p>}
 
+          {plan.nextPhaseGate?.blocked && (
+            <div className="toast-banner warn" role="status">
+              Next phase is held back: {formatNeedsYouGateReason(plan.nextPhaseGate)}
+            </div>
+          )}
+
+          <PlanHandsOffBar
+            plan={plan}
+            source={source}
+            localModels={localModels}
+            busy={busy}
+            onStart={startHandsOff}
+            onStop={stopHandsOff}
+          />
+
+          {plan.settings && (
+            <div className="plan-settings-bar" role="region" aria-label="Plan review and hands-off settings">
+              <label className="plan-setting-check">
+                <input
+                  type="checkbox"
+                  checked={plan.settings.testerEnabled}
+                  disabled={busy}
+                  onChange={(e) => void updateSettings({ testerEnabled: e.target.checked })}
+                />
+                <span>
+                  Run optional tester in throwaway worktree
+                  <span className="plans-hint"> (changes are discarded after the check)</span>
+                </span>
+              </label>
+              <label className="plan-setting-check">
+                <input
+                  type="checkbox"
+                  checked={plan.settings.proposePlanUpdates ?? true}
+                  disabled={busy}
+                  onChange={(e) => void updateSettings({ proposePlanUpdates: e.target.checked })}
+                />
+                <span>Check for plan updates between phases</span>
+              </label>
+              <label className="plan-setting-number">
+                <span>Hold next phase when waiting items exceed</span>
+                <input
+                  type="number"
+                  className="input plan-threshold-input"
+                  min={1}
+                  step={1}
+                  disabled={busy}
+                  value={plan.settings.needsYouThreshold}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      void updateSettings({ needsYouThreshold: parsed });
+                    }
+                  }}
+                />
+              </label>
+              <label className="plan-setting-number">
+                <span>Max jobs per plan</span>
+                <input
+                  type="number"
+                  className="input plan-threshold-input"
+                  min={1}
+                  step={1}
+                  disabled={busy}
+                  value={plan.settings.maxJobs ?? 40}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      void updateSettings({ maxJobs: parsed });
+                    }
+                  }}
+                />
+              </label>
+              <label className="plan-setting-number">
+                <span>Max running time (min)</span>
+                <input
+                  type="number"
+                  className="input plan-threshold-input"
+                  min={1}
+                  step={1}
+                  disabled={busy}
+                  value={plan.settings.maxRunningMinutes ?? 240}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(parsed) && parsed >= 1) {
+                      void updateSettings({ maxRunningMinutes: parsed });
+                    }
+                  }}
+                />
+              </label>
+            </div>
+          )}
+
+          {visibleProposals(plan.proposals).map((proposal) => (
+            <PlanUpdateProposalCard
+              key={proposal.id}
+              proposal={proposal}
+              busy={busy}
+              onAccept={(proposalId) => void acceptProposal(proposalId)}
+              onReject={(proposalId) => void rejectProposal(proposalId)}
+            />
+          ))}
+
           <div className="plan-links">
             <button type="button" className="btn-secondary dash-btn" aria-expanded={showFile} onClick={() => setShowFile((v) => !v)}>
               <FileText size={12} /> {showFile ? 'Hide file' : 'Show file'}
             </button>
+            {(() => {
+              const suggestAfter = proposalSuggestTarget(plan);
+              if (!suggestAfter) return null;
+              return (
+                <button
+                  type="button"
+                  className="btn-secondary dash-btn"
+                  disabled={busy || plan.run?.status === 'running'}
+                  onClick={() => void suggestUpdates(suggestAfter)}
+                >
+                  <GitPullRequest size={12} /> Suggest plan updates
+                </button>
+              );
+            })()}
             <PlanChatLinks label="Drafting chats:" chats={plan.draftChats} sessionIds={sessionIds} onOpenChat={onOpenChat} />
           </div>
 
@@ -232,7 +578,14 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
                 jobChains={jobChains}
                 sessionIds={sessionIds}
                 busy={busy}
+                canUndo={canUndoPhase(plan, phase)}
                 onAction={(action) => void act(phase.id, action)}
+                onOpenReport={() => setReportPhase({ id: phase.id, title: phase.title })}
+                onUndo={() => void undoPhase(phase.id, phase.title)}
+                onApproveCommands={(commands) => void approveCommands(phase.id, commands)}
+                onStartReview={() => void startReview(phase.id)}
+                onCancelReview={() => void cancelReview(phase.id)}
+                onAnswerNeedsYou={(itemId, action, note) => void answerNeedsYou(itemId, action, note)}
                 onOpenChat={onOpenChat}
                 onOpenChain={onOpenChain}
                 start={phaseStart(plan, i)}
@@ -254,6 +607,16 @@ export const PlanView: React.FC<PlansPanelProps & { target: PlanTarget }> = ({
               />
             ))}
           </ol>
+
+          {reportPhase && (
+            <PlanPhaseReportModal
+              workspaceId={workspaceId}
+              slug={slug}
+              phaseId={reportPhase.id}
+              phaseTitle={reportPhase.title}
+              onClose={() => setReportPhase(null)}
+            />
+          )}
         </>
       )}
     </div>

@@ -1,0 +1,44 @@
+# AgenticDeck
+
+> AgenticDeck – local-first agentic coding studio. A free, AGPL-3.0-or-later portable desktop app (Windows `.exe`, Linux / Steam Deck `.AppImage`) for one developer running multiple coding CLIs (Claude Code, Codex, Antigravity) and native local GGUF models on their own machine—with job chains, quota forecasting, backup-agent failover, mid-chat handover, code review and Pull Request delivery.
+
+## Who it's for
+- **Good fit:** One developer using several coding agents or local models on their own Windows or Linux computer (including Steam Deck) who wants chats, parallel worktree job chains, usage-limit handling and code review in one place with no telemetry or lock-in.
+- **Not built for:**
+  - Team control planes (no shared accounts, RBAC, SSO or central audit server; each person runs their own copy).
+  - Hosted agent frameworks or ops-glue platforms (not a substitute for LangGraph, CrewAI, cloud agent runtimes or n8n).
+  - Out-of-the-box OS isolation for untrusted code (agents run as your user unless you enable the optional sandbox or run in a VM/container).
+- **Teams can still use:** Pull Request delivery with CI check watching, audit bundle export, and the headless `local_code run-chain` CLI/Docker runner for CI.
+
+## Core workflows (what makes it different from a raw CLI)
+- **Job chains & parallel worktrees:** Queue ordered or parallel prompts; independent jobs run in isolated git worktrees (auto-copying `.env` and `.worktreeinclude` files) and merge back automatically.
+- **Usage-limit forecast & failover:** Estimates 5-hour and weekly quota burn and finish times on the Dashboard from past runs (no extra model calls). When a limit hits, a chain waits for the reset or hands off to up to 3 backup agents in your chosen order.
+- **One-click mid-chat handover & zero lock-in:** Switch between Claude Code, Codex, Antigravity and local models mid-task with conversation, branch, changed files and recent commits—or click **Continue in terminal** to drop back into the vendor CLI anytime. Code stays in plain git repos.
+- **Plans & two-model Approve Plan:** Track multi-phase project plans (`docs/plans/<name>.md`) in the Plans tab, launch phases straight into chats or chains, or plan read-only with a strong model and approve directly into a faster or local model.
+- **Checks, review & PR delivery:** Optional per-job verification gate (tests/typecheck before merge, up to 2 retries), automatic pause on sensitive file edits (CI workflows, hooks, `package.json` scripts), hunk-by-hunk diff review, read-only AI code review (branch/PR/turn with optional fix loop), and PR delivery with CI wait.
+- **Native local models:** Built-in llama.cpp engine (CUDA, Vulkan, CPU) with Hugging Face GGUF downloads, LM Studio model discovery, `q8_0` KV-cache default, Mixture-of-Experts GPU/RAM split, speculative decoding, repo map, LSP diagnostics/navigation, hash-anchored editing and per-turn git checkpoints. Also connects to Ollama, LM Studio, vLLM or OpenRouter.
+- **Steam Deck, voice & multi-device:** Single portable AppImage (Desktop Mode and Gaming Mode), offline whisper.cpp voice input, encrypted GitHub chat sync (`localcode-chats` branch), optional LAN/Tailscale phone remote (PWA), and one-click Godot (including frame-sequence visual checks), Blender, Playwright and Context7 MCP setups.
+
+## Security & trust model (current)
+- **Local daemon authentication:** Listens on `127.0.0.1` by default. Every HTTP API and WebSocket request requires a random per-launch secret token stored in `daemon-auth.json` (user-only permissions) and rejects cross-origin browser requests and DNS rebinding.
+- **Workspace trust:** New folders start **untrusted** (blocking job chains, schedules, Auto-All, repository hooks and repository MCP servers until you explicitly trust the folder).
+- **Approval defaults:** New chats start in **Ask** (or copy the current chat's mode). Job chains and schedules start in **Auto-Edit**. Autonomous **Auto-All** requires a trusted folder plus a separate per-folder **Allow autonomous Auto-All** opt-in.
+- **Baseline safety rules & env hygiene:** Built-in deny rules (on by default) guard common destructive commands and credential folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `.git/hooks`), and secret-like env vars are stripped before spawning agents/tools.
+- **Optional OS sandbox (off by default):** Per-folder **bubblewrap** (Linux), **Docker** or **Podman** sandbox (fails closed when enabled) wrapping agent CLIs, local-model shell commands and file tools (with symlink-escape guards), hooks, job-chain verification commands, trusted worktree setup commands, background processes, `/btw` side questions and stdio MCP servers. Language servers and Godot visual checks remain outside the OS sandbox.
+- **Zero telemetry & encrypted local storage:** No AgenticDeck account or server. Saved GitHub/API tokens and sync passphrases use AES-256-GCM (protected by OS keychain where available). CLI logins stay with the official CLIs (`claude`, `codex`, `agy`).
+
+## Architecture & distribution
+- Distributed as a single portable desktop app (`AgenticDeck-win-x64.exe` and `AgenticDeck-x86_64.AppImage`) with SHA-256 checksums, GitHub build provenance attestations, and VirusTotal scan links on every release. No macOS build; no Flatpak.
+- Monorepo packages: `packages/core` (agents, CLI runners, git, MCP, native engine), `packages/daemon` (local Hono HTTP/WebSocket API + SQLite `state.db`), `packages/web` (React/Vite UI), `packages/desktop` (Electron shell bundling daemon + web), `packages/cli` (headless `local_code run-chain` for CI/containers + secondary terminal access).
+- Development happens in a private repo and each release is exported as one commit with full source to `agenticdeck/agenticdeck`.
+
+## Canonical links
+- Landing page: https://agenticdeck.dev/
+- Repository & README: https://github.com/agenticdeck/agenticdeck
+- Raw README: https://raw.githubusercontent.com/agenticdeck/agenticdeck/main/README.md
+- Security model: https://github.com/agenticdeck/agenticdeck/blob/main/SECURITY.md
+- Raw Security model: https://raw.githubusercontent.com/agenticdeck/agenticdeck/main/SECURITY.md
+- Changelog: https://github.com/agenticdeck/agenticdeck/blob/main/CHANGELOG.md
+- Latest release & downloads: https://github.com/agenticdeck/agenticdeck/releases/latest
+- Headless CI runner: https://github.com/agenticdeck/agenticdeck/blob/main/dev-docs/HEADLESS_RUNNER.md
+- Encrypted chat sync: https://github.com/agenticdeck/agenticdeck/blob/main/dev-docs/CHAT_SYNC.md

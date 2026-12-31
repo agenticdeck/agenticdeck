@@ -6,8 +6,10 @@ import { createRequire } from 'node:module';
 import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_SETTINGS,
+  normalizeProjectPlanSettings,
   normalizeVoiceLanguage,
   getLocalCodeHome,
+  type ApprovedPlanCommand,
   type CodeIndexStore,
   normalizePromptSettings,
   normalizeRulesetSettings,
@@ -22,8 +24,17 @@ import {
   type McpServerConfig,
   type MessageAttachment,
   type MessageImage,
+  type NeedsYouItem,
+  type NeedsYouKind,
+  type NeedsYouStatus,
   type PermissionRule,
+  type PhaseReviewRun,
+  type PhaseReviewStatus,
   type PlanItem,
+  type PlanUpdateProposalStatus,
+  type ProjectPlanRun,
+  type ProjectPlanSettings,
+  type ProjectPlanUpdateProposal,
   type Session,
   type SessionBackend,
   type StoredMessage,
@@ -149,6 +160,17 @@ export interface ProjectPlanChat {
   /** Null for a draft that was not saved yet. */
   slug: string | null;
   phaseId: string | null;
+  createdAt: number;
+}
+
+/** Tracks an active throwaway tester worktree so crash/restart recovery always cleans it up. */
+export interface ProjectPlanTesterRun {
+  id: string;
+  workspaceId: string;
+  reviewId: string;
+  worktreePath: string;
+  tempDataDir: string;
+  branchName: string;
   createdAt: number;
 }
 
@@ -292,6 +314,111 @@ export class LocalCodeDatabase {
         phase_id TEXT,
         created_at INTEGER NOT NULL
       );
+
+      -- Approved auto check commands per workspace+plan, keyed by exact SHA-256 hash of command text
+      CREATE TABLE IF NOT EXISTS project_plan_approved_commands (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        command_hash TEXT NOT NULL,
+        command_text TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, slug, command_hash)
+      );
+
+      -- Per-plan review settings (tester toggle, Needs You threshold)
+      CREATE TABLE IF NOT EXISTS project_plan_settings (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, slug)
+      );
+
+      -- Phase 17 automatic phase review runs, stored as one JSON document per run
+      CREATE TABLE IF NOT EXISTS project_plan_reviews (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        phase_id TEXT NOT NULL,
+        trigger_chain_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        review_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_plan_reviews_plan
+        ON project_plan_reviews(workspace_id, slug, phase_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_project_plan_reviews_trigger
+        ON project_plan_reviews(trigger_chain_id);
+      CREATE INDEX IF NOT EXISTS idx_project_plan_reviews_status
+        ON project_plan_reviews(status);
+
+      -- Active throwaway tester worktrees tracked for crash/restart cleanup
+      CREATE TABLE IF NOT EXISTS project_plan_tester_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        review_id TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        temp_data_dir TEXT NOT NULL,
+        branch_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_plan_tester_runs_workspace
+        ON project_plan_tester_runs(workspace_id, created_at);
+
+      -- "Needs you" items (you checks, unverified review checks, stopped reviews)
+      CREATE TABLE IF NOT EXISTS project_plan_needs_you (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        phase_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        check_id TEXT,
+        review_id TEXT,
+        title TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        blocking INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        note TEXT,
+        fix_chain_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_plan_needs_you_plan
+        ON project_plan_needs_you(workspace_id, slug, phase_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_project_plan_needs_you_status
+        ON project_plan_needs_you(workspace_id, status);
+
+      -- Phase 18 hands-off plan runs, stored as one JSON document per run
+      CREATE TABLE IF NOT EXISTS project_plan_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        status TEXT NOT NULL,
+        run_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_plan_runs_plan
+        ON project_plan_runs(workspace_id, slug, status);
+
+      -- Phase 18 between-phases plan update proposals, stored as one JSON document per proposal
+      CREATE TABLE IF NOT EXISTS project_plan_proposals (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        status TEXT NOT NULL,
+        proposal_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_project_plan_proposals_plan
+        ON project_plan_proposals(workspace_id, slug, status);
 
       -- Run samples: how long each turn / chain job took and the quota it used (Forecast)
       CREATE TABLE IF NOT EXISTS run_samples (
@@ -651,7 +778,11 @@ export class LocalCodeDatabase {
 
   setPushNotificationsConfig(patch: Partial<PushNotificationsConfig>): PushNotificationsConfig {
     const prev = this.getPushNotificationsConfig();
-    const merged: Record<string, unknown> = { ...prev, ...patch };
+    const definedPatch: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) definedPatch[k] = v;
+    }
+    const merged: Record<string, unknown> = { ...prev, ...definedPatch };
     if (patch.ntfyToken === '' || (patch.ntfyToken as unknown) === null) {
       delete merged.ntfyToken;
     }
@@ -1973,6 +2104,558 @@ export class LocalCodeDatabase {
       phaseId: r.phase_id == null ? null : String(r.phase_id),
       createdAt: Number(r.created_at),
     };
+  }
+
+  // ---- Project plan approved commands (per computer, keyed by exact hash) ----
+
+  listApprovedPlanCommands(workspaceId: string, slug?: string): ApprovedPlanCommand[] {
+    const rows = (
+      slug !== undefined
+        ? this.db
+            .prepare(
+              `SELECT workspace_id, slug, command_hash, command_text, approved_at
+               FROM project_plan_approved_commands
+               WHERE workspace_id = ? AND slug = ?
+               ORDER BY approved_at ASC, command_hash ASC`
+            )
+            .all(workspaceId, slug)
+        : this.db
+            .prepare(
+              `SELECT workspace_id, slug, command_hash, command_text, approved_at
+               FROM project_plan_approved_commands
+               WHERE workspace_id = ?
+               ORDER BY slug ASC, approved_at ASC, command_hash ASC`
+            )
+            .all(workspaceId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      workspaceId: String(r.workspace_id),
+      slug: String(r.slug),
+      commandHash: String(r.command_hash),
+      commandText: String(r.command_text),
+      approvedAt: Number(r.approved_at),
+    }));
+  }
+
+  approvePlanCommand(
+    entry: Omit<ApprovedPlanCommand, 'approvedAt'> & { approvedAt?: number }
+  ): ApprovedPlanCommand {
+    const approvedAt = entry.approvedAt ?? Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_approved_commands (workspace_id, slug, command_hash, command_text, approved_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, slug, command_hash) DO UPDATE SET
+           command_text = excluded.command_text,
+           approved_at = excluded.approved_at`
+      )
+      .run(entry.workspaceId, entry.slug, entry.commandHash, entry.commandText, approvedAt);
+    return {
+      workspaceId: entry.workspaceId,
+      slug: entry.slug,
+      commandHash: entry.commandHash,
+      commandText: entry.commandText,
+      approvedAt,
+    };
+  }
+
+  isPlanCommandApproved(workspaceId: string, slug: string, commandHash: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM project_plan_approved_commands
+         WHERE workspace_id = ? AND slug = ? AND command_hash = ?`
+      )
+      .get(workspaceId, slug, commandHash);
+    return Boolean(row);
+  }
+
+  // ---- Project plan settings ----
+
+  getProjectPlanSettings(workspaceId: string, slug: string): ProjectPlanSettings {
+    const row = this.db
+      .prepare('SELECT settings_json FROM project_plan_settings WHERE workspace_id = ? AND slug = ?')
+      .get(workspaceId, slug) as { settings_json: string } | undefined;
+    if (!row) return normalizeProjectPlanSettings(null);
+    try {
+      const parsed = JSON.parse(row.settings_json) as Partial<ProjectPlanSettings>;
+      return normalizeProjectPlanSettings(parsed);
+    } catch {
+      return normalizeProjectPlanSettings(null);
+    }
+  }
+
+  setProjectPlanSettings(
+    workspaceId: string,
+    slug: string,
+    patch: Partial<ProjectPlanSettings>,
+    updatedAt = Date.now()
+  ): ProjectPlanSettings {
+    const current = this.getProjectPlanSettings(workspaceId, slug);
+    const next = normalizeProjectPlanSettings({ ...current, ...patch });
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_settings (workspace_id, slug, settings_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(workspace_id, slug) DO UPDATE SET
+           settings_json = excluded.settings_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(workspaceId, slug, JSON.stringify(next), updatedAt);
+    return next;
+  }
+
+  // ---- Project plan phase reviews ----
+
+  saveProjectPlanReview(review: PhaseReviewRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_reviews
+          (id, workspace_id, slug, phase_id, trigger_chain_id, status, review_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           review_json = excluded.review_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        review.id,
+        review.workspaceId,
+        review.slug,
+        review.phaseId,
+        review.triggerChainId,
+        review.status,
+        JSON.stringify(review),
+        review.createdAt,
+        review.updatedAt
+      );
+  }
+
+  getProjectPlanReview(id: string): PhaseReviewRun | null {
+    const row = this.db
+      .prepare('SELECT review_json FROM project_plan_reviews WHERE id = ?')
+      .get(id) as { review_json: string } | undefined;
+    return row ? this.parseProjectPlanReview(row.review_json) : null;
+  }
+
+  getProjectPlanReviewByTriggerChain(triggerChainId: string): PhaseReviewRun | null {
+    const row = this.db
+      .prepare(
+        `SELECT review_json FROM project_plan_reviews
+         WHERE trigger_chain_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get(triggerChainId) as { review_json: string } | undefined;
+    return row ? this.parseProjectPlanReview(row.review_json) : null;
+  }
+
+  listProjectPlanReviews(
+    filter: {
+      workspaceId?: string;
+      slug?: string;
+      phaseId?: string;
+      activeOnly?: boolean;
+      status?: PhaseReviewStatus | PhaseReviewStatus[];
+    } = {}
+  ): PhaseReviewRun[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.workspaceId !== undefined) {
+      clauses.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.slug !== undefined) {
+      clauses.push('slug = ?');
+      params.push(filter.slug);
+    }
+    if (filter.phaseId !== undefined) {
+      clauses.push('phase_id = ?');
+      params.push(filter.phaseId);
+    }
+    if (filter.activeOnly) {
+      clauses.push("status NOT IN ('clean', 'stopped')");
+    }
+    if (filter.status !== undefined) {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (statuses.length === 0) return [];
+      clauses.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT review_json FROM project_plan_reviews ${where} ORDER BY created_at DESC, rowid DESC`)
+      .all(...params) as Array<{ review_json: string }>;
+    const out: PhaseReviewRun[] = [];
+    for (const r of rows) {
+      const parsed = this.parseProjectPlanReview(r.review_json);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  private parseProjectPlanReview(raw: string): PhaseReviewRun | null {
+    try {
+      const parsed = JSON.parse(raw) as PhaseReviewRun;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Project plan throwaway tester runs ----
+
+  insertPlanTesterRun(run: ProjectPlanTesterRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_tester_runs
+          (id, workspace_id, review_id, worktree_path, temp_data_dir, branch_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           worktree_path = excluded.worktree_path,
+           temp_data_dir = excluded.temp_data_dir,
+           branch_name = excluded.branch_name`
+      )
+      .run(
+        run.id,
+        run.workspaceId,
+        run.reviewId,
+        run.worktreePath,
+        run.tempDataDir,
+        run.branchName,
+        run.createdAt
+      );
+  }
+
+  deletePlanTesterRun(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM project_plan_tester_runs WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  listPlanTesterRuns(filter: { workspaceId?: string; reviewId?: string } = {}): ProjectPlanTesterRun[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.workspaceId !== undefined) {
+      clauses.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.reviewId !== undefined) {
+      clauses.push('review_id = ?');
+      params.push(filter.reviewId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT id, workspace_id, review_id, worktree_path, temp_data_dir, branch_name, created_at
+         FROM project_plan_tester_runs ${where}
+         ORDER BY created_at ASC, rowid ASC`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      reviewId: String(r.review_id),
+      worktreePath: String(r.worktree_path),
+      tempDataDir: String(r.temp_data_dir),
+      branchName: String(r.branch_name),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  // ---- Project plan "Needs you" items ----
+
+  upsertPlanNeedsYouItem(item: NeedsYouItem): NeedsYouItem {
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_needs_you
+          (id, workspace_id, slug, phase_id, kind, check_id, review_id, title, steps, blocking, status, note, fix_chain_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind,
+           check_id = excluded.check_id,
+           review_id = excluded.review_id,
+           title = excluded.title,
+           steps = excluded.steps,
+           blocking = excluded.blocking,
+           status = excluded.status,
+           note = excluded.note,
+           fix_chain_id = excluded.fix_chain_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        item.id,
+        item.workspaceId,
+        item.slug,
+        item.phaseId,
+        item.kind,
+        item.checkId,
+        item.reviewId,
+        item.title,
+        item.steps,
+        item.blocking ? 1 : 0,
+        item.status,
+        item.note,
+        item.fixChainId,
+        item.createdAt,
+        item.updatedAt
+      );
+    return item;
+  }
+
+  getPlanNeedsYouItem(id: string): NeedsYouItem | null {
+    const row = this.db
+      .prepare('SELECT * FROM project_plan_needs_you WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapPlanNeedsYouRow(row) : null;
+  }
+
+  listPlanNeedsYouItems(
+    filter: {
+      workspaceId?: string;
+      slug?: string;
+      phaseId?: string;
+      status?: NeedsYouStatus | NeedsYouStatus[];
+      unresolvedOnly?: boolean;
+    } = {}
+  ): NeedsYouItem[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.workspaceId !== undefined) {
+      clauses.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.slug !== undefined) {
+      clauses.push('slug = ?');
+      params.push(filter.slug);
+    }
+    if (filter.phaseId !== undefined) {
+      clauses.push('phase_id = ?');
+      params.push(filter.phaseId);
+    }
+    if (filter.unresolvedOnly) {
+      clauses.push("status != 'passed'");
+    }
+    if (filter.status !== undefined) {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (statuses.length === 0) return [];
+      clauses.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM project_plan_needs_you ${where} ORDER BY created_at ASC, rowid ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapPlanNeedsYouRow(r));
+  }
+
+  updatePlanNeedsYouStatus(
+    id: string,
+    update: { status: NeedsYouStatus; note?: string | null; fixChainId?: string | null; updatedAt?: number }
+  ): NeedsYouItem | null {
+    const existing = this.getPlanNeedsYouItem(id);
+    if (!existing) return null;
+    const note = update.note !== undefined ? update.note : existing.note;
+    const fixChainId = update.fixChainId !== undefined ? update.fixChainId : existing.fixChainId;
+    const updatedAt = update.updatedAt ?? Date.now();
+    this.db
+      .prepare(
+        `UPDATE project_plan_needs_you
+         SET status = ?, note = ?, fix_chain_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(update.status, note, fixChainId, updatedAt, id);
+    return {
+      ...existing,
+      status: update.status,
+      note,
+      fixChainId,
+      updatedAt,
+    };
+  }
+
+  deletePlanNeedsYouForPhase(workspaceId: string, slug: string, phaseId: string): number {
+    const res = this.db
+      .prepare('DELETE FROM project_plan_needs_you WHERE workspace_id = ? AND slug = ? AND phase_id = ?')
+      .run(workspaceId, slug, phaseId);
+    return Number(res.changes);
+  }
+
+  private mapPlanNeedsYouRow(r: Record<string, unknown>): NeedsYouItem {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      slug: String(r.slug),
+      phaseId: String(r.phase_id),
+      kind: r.kind as NeedsYouKind,
+      checkId: r.check_id == null ? null : String(r.check_id),
+      reviewId: r.review_id == null ? null : String(r.review_id),
+      title: String(r.title),
+      steps: String(r.steps),
+      blocking: Boolean(r.blocking),
+      status: r.status as NeedsYouStatus,
+      note: r.note == null ? null : String(r.note),
+      fixChainId: r.fix_chain_id == null ? null : String(r.fix_chain_id),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  // ---- Project plan hands-off runs ----
+
+  saveProjectPlanRun(run: ProjectPlanRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_runs
+          (id, workspace_id, slug, status, run_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           run_json = excluded.run_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        run.id,
+        run.workspaceId,
+        run.slug,
+        run.status,
+        JSON.stringify(run),
+        run.startedAt,
+        run.updatedAt
+      );
+  }
+
+  getProjectPlanRun(id: string): ProjectPlanRun | null {
+    const row = this.db
+      .prepare('SELECT run_json FROM project_plan_runs WHERE id = ?')
+      .get(id) as { run_json: string } | undefined;
+    return row ? this.parseProjectPlanRun(row.run_json) : null;
+  }
+
+  getLatestProjectPlanRun(workspaceId: string, slug: string): ProjectPlanRun | null {
+    const row = this.db
+      .prepare(
+        `SELECT run_json FROM project_plan_runs
+         WHERE workspace_id = ? AND slug = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get(workspaceId, slug) as { run_json: string } | undefined;
+    return row ? this.parseProjectPlanRun(row.run_json) : null;
+  }
+
+  listProjectPlanRuns(
+    filter: {
+      workspaceId?: string;
+      slug?: string;
+      activeOnly?: boolean;
+    } = {}
+  ): ProjectPlanRun[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.workspaceId !== undefined) {
+      clauses.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.slug !== undefined) {
+      clauses.push('slug = ?');
+      params.push(filter.slug);
+    }
+    if (filter.activeOnly) {
+      clauses.push("status = 'running'");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT run_json FROM project_plan_runs ${where} ORDER BY created_at DESC, rowid DESC`)
+      .all(...params) as Array<{ run_json: string }>;
+    const out: ProjectPlanRun[] = [];
+    for (const r of rows) {
+      const parsed = this.parseProjectPlanRun(r.run_json);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  private parseProjectPlanRun(raw: string): ProjectPlanRun | null {
+    try {
+      const parsed = JSON.parse(raw) as ProjectPlanRun;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Project plan update proposals ----
+
+  saveProjectPlanProposal(proposal: ProjectPlanUpdateProposal): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_plan_proposals
+          (id, workspace_id, slug, status, proposal_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           proposal_json = excluded.proposal_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        proposal.id,
+        proposal.workspaceId,
+        proposal.slug,
+        proposal.status,
+        JSON.stringify(proposal),
+        proposal.createdAt,
+        proposal.updatedAt
+      );
+  }
+
+  getProjectPlanProposal(id: string): ProjectPlanUpdateProposal | null {
+    const row = this.db
+      .prepare('SELECT proposal_json FROM project_plan_proposals WHERE id = ?')
+      .get(id) as { proposal_json: string } | undefined;
+    return row ? this.parseProjectPlanProposal(row.proposal_json) : null;
+  }
+
+  listProjectPlanProposals(
+    filter: {
+      workspaceId?: string;
+      slug?: string;
+      status?: PlanUpdateProposalStatus | PlanUpdateProposalStatus[];
+    } = {}
+  ): ProjectPlanUpdateProposal[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.workspaceId !== undefined) {
+      clauses.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.slug !== undefined) {
+      clauses.push('slug = ?');
+      params.push(filter.slug);
+    }
+    if (filter.status !== undefined) {
+      const statuses = Array.isArray(filter.status) ? filter.status : [filter.status];
+      if (statuses.length === 0) return [];
+      clauses.push(`status IN (${statuses.map(() => '?').join(', ')})`);
+      params.push(...statuses);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT proposal_json FROM project_plan_proposals ${where} ORDER BY created_at DESC, rowid DESC`)
+      .all(...params) as Array<{ proposal_json: string }>;
+    const out: ProjectPlanUpdateProposal[] = [];
+    for (const r of rows) {
+      const parsed = this.parseProjectPlanProposal(r.proposal_json);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  private parseProjectPlanProposal(raw: string): ProjectPlanUpdateProposal | null {
+    try {
+      const parsed = JSON.parse(raw) as ProjectPlanUpdateProposal;
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
   }
 
   // ---- Job chains (stored as one JSON document per chain) ----

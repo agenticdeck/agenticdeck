@@ -31,6 +31,7 @@ import type { LocalCodeDatabase } from '../db/database.js';
 import { sanitizeChainPlanLink, type ChainPlanLink } from './chain-plan-link.js';
 import { expireUsageWindows } from './usage-windows.js';
 import type { JobMergeResult } from './job-worktree-merge.js';
+import { listAddedCommits } from './project-plan-commits.js';
 import { repoWorkspaceIds } from './repo-group.js';
 import { buildAuditBundle, recordAuditEvent } from './audit-log.js';
 import {
@@ -118,6 +119,8 @@ export interface ChainJob extends ChainJobSettings {
   turnId: string | null;
   /** Commit of the job: the turn-end push commit, else HEAD when it moved during the job. */
   commitSha: string | null;
+  /** Every commit the job added to the main checkout, over all its attempts (for Undo phase). */
+  commits?: string[];
   reason: ChainPauseReason | null;
   message: string | null;
   startedAt: number | null;
@@ -214,6 +217,8 @@ export interface JobChain {
   exhaustedBackends?: Partial<Record<SessionBackend, number>>;
   /** Pause requested while a job runs: pause once it is over. */
   pauseRequested: boolean;
+  /** The user is editing unstarted jobs: no new job starts until they finish. Not kept across restarts. */
+  editingJobs?: boolean;
   /** The next job waits until another chat stops working in the folder. Not stored across restarts. */
   waitingForChat?: boolean;
   /** While `queued`: chains of the same repo that must finish before this one starts. */
@@ -895,6 +900,11 @@ export class JobChainRunner {
     if (this.started) return;
     this.started = true;
     for (const chain of [...this.chains.values()]) {
+      // No editor survives a restart
+      if (chain.editingJobs) {
+        delete chain.editingJobs;
+        this.save(chain);
+      }
       if (chain.status === 'running' || chain.status === 'waiting') {
         for (const job of chain.jobs.filter((j) => j.status === 'running')) {
           await this.recoverJob(chain, job);
@@ -1207,18 +1217,21 @@ export class JobChainRunner {
   }
 
   /**
-   * Called when the user manually starts a normal turn inside a paused job's chat (for example,
-   * after switching its agent because of a quota limit). Transitions the job and chain back to
-   * `running`, syncs the chat's agent/model onto the job, and returns the hidden `jobFooter` so
-   * the turn settles and advances (or finishes) the chain when it completes.
+   * Called when the user manually starts a normal turn inside a paused (or resumed-but-waiting)
+   * job's chat (for example, after switching its agent because of a quota limit, or resuming while
+   * another chat holds the folder). Transitions the job and chain back to `running`, syncs the
+   * chat's agent/model onto the job, and returns the hidden `jobFooter` so the turn settles and
+   * advances (or finishes) the chain when it completes.
    */
   async resumeJobForManualTurn(session: Session, effectiveCwd: string): Promise<string | null> {
     if (this.disposed || this.host.isStopping) return null;
+    const isResumable = (j: ChainJob) =>
+      j.status === 'paused' || (j.status === 'pending' && Boolean(j.continueInChat));
     let found: { chain: JobChain; job: ChainJob; index: number } | null = null;
     for (const chain of this.chains.values()) {
       if (chain.status !== 'paused' && chain.status !== 'running' && chain.status !== 'waiting') continue;
       const index = chain.jobs.findIndex(
-        (j) => j.status === 'paused' && j.sessionId === session.id && !this.startingJobs.has(j.id)
+        (j) => isResumable(j) && j.sessionId === session.id && !this.startingJobs.has(j.id)
       );
       if (index >= 0) {
         found = { chain, job: chain.jobs[index]!, index };
@@ -1229,63 +1242,68 @@ export class JobChainRunner {
     const { chain, job, index } = found;
     const workspace = this.db.getWorkspace(chain.workspaceId);
     if (!workspace?.trusted) return null;
-    const baseSha = await headSha(effectiveCwd);
-    if (
-      this.disposed ||
-      this.host.isStopping ||
-      job.status !== 'paused' ||
-      (chain.status !== 'paused' && chain.status !== 'running' && chain.status !== 'waiting')
-    ) {
-      return null;
-    }
+    this.startingJobs.add(job.id);
+    try {
+      const baseSha = await headSha(effectiveCwd);
+      if (
+        this.disposed ||
+        this.host.isStopping ||
+        !isResumable(job) ||
+        (chain.status !== 'paused' && chain.status !== 'running' && chain.status !== 'waiting')
+      ) {
+        return null;
+      }
 
-    this.syncJobFromSession(job, session);
-    if (job.reason === 'verify_failed') {
-      job.verifyAttempts = 0;
+      this.syncJobFromSession(job, session);
+      if (job.reason === 'verify_failed') {
+        job.verifyAttempts = 0;
+        job.verifyFailure = null;
+      }
+      if (job.reason === 'merge_conflict') {
+        job.mergeAttempts = 0;
+      }
+      if (job.reason === 'sensitive_changes') {
+        job.pendingSensitiveFinalize = false;
+        job.sensitiveApproved = false;
+        job.sensitiveFiles = undefined;
+      }
+      const isLast = chain.jobs.every((j) => j.id === job.id || j.status === 'done' || j.status === 'skipped');
+      chain.waitingForChat = false;
+      job.status = 'running';
+      job.turnId = null;
+      job.reason = null;
+      job.message = null;
+      job.continueInChat = false;
       job.verifyFailure = null;
+      job.startedAt = Date.now();
+      job.finishedAt = null;
+      job.attempts += 1;
+      job.baseSha = baseSha;
+      if (chain.status === 'paused') {
+        chain.status = 'running';
+        chain.pauseReason = null;
+        chain.pauseMessage = null;
+        chain.resumeAt = null;
+        chain.pauseRequested = false;
+        this.userPausing.delete(chain.id);
+        this.clearTimer(chain.id);
+      } else if (
+        chain.pauseRequested &&
+        !this.userPausing.has(chain.id) &&
+        !chain.jobs.some((j) => j.status === 'paused')
+      ) {
+        chain.pauseRequested = false;
+      }
+      this.outcomes.delete(session.id);
+      this.changed(chain);
+      return jobFooter(index + 1, chain.jobs.length, job.title, {
+        worktreeBranch: job.worktreeBranch ?? null,
+        isLast,
+        commitForPr: chain.deliveryMode === 'pr' && !workspace.autoPush,
+      });
+    } finally {
+      this.startingJobs.delete(job.id);
     }
-    if (job.reason === 'merge_conflict') {
-      job.mergeAttempts = 0;
-    }
-    if (job.reason === 'sensitive_changes') {
-      job.pendingSensitiveFinalize = false;
-      job.sensitiveApproved = false;
-      job.sensitiveFiles = undefined;
-    }
-    const isLast = chain.jobs.every((j) => j.id === job.id || j.status === 'done' || j.status === 'skipped');
-    chain.waitingForChat = false;
-    job.status = 'running';
-    job.turnId = null;
-    job.reason = null;
-    job.message = null;
-    job.continueInChat = false;
-    job.verifyFailure = null;
-    job.startedAt = Date.now();
-    job.finishedAt = null;
-    job.attempts += 1;
-    job.baseSha = baseSha;
-    if (chain.status === 'paused') {
-      chain.status = 'running';
-      chain.pauseReason = null;
-      chain.pauseMessage = null;
-      chain.resumeAt = null;
-      chain.pauseRequested = false;
-      this.userPausing.delete(chain.id);
-      this.clearTimer(chain.id);
-    } else if (
-      chain.pauseRequested &&
-      !this.userPausing.has(chain.id) &&
-      !chain.jobs.some((j) => j.status === 'paused')
-    ) {
-      chain.pauseRequested = false;
-    }
-    this.outcomes.delete(session.id);
-    this.changed(chain);
-    return jobFooter(index + 1, chain.jobs.length, job.title, {
-      worktreeBranch: job.worktreeBranch ?? null,
-      isLast,
-      commitForPr: chain.deliveryMode === 'pr' && !workspace.autoPush,
-    });
   }
 
   private syncJobFromSession(job: ChainJob, session: Session): void {
@@ -1418,6 +1436,7 @@ export class JobChainRunner {
     chain.pauseMessage = null;
     chain.resumeAt = null;
     chain.pauseRequested = false;
+    chain.waitingForChat = false;
     delete chain.ciStatus;
     this.userPausing.delete(chain.id);
     this.clearTimer(chain.id);
@@ -1439,6 +1458,7 @@ export class JobChainRunner {
     this.deliveries.stop(chain.id);
     delete chain.startAfter;
     chain.pauseRequested = false;
+    chain.waitingForChat = false;
     chain.resumeAt = null;
     this.userPausing.delete(chain.id);
     this.clearTimer(chain.id);
@@ -1520,6 +1540,38 @@ export class JobChainRunner {
     return publicChain(chain);
   }
 
+  /** Holds back new jobs while the user edits the ones that haven't started. Running jobs go on. */
+  startJobEdit(id: string): JobChain {
+    const chain = this.require(id);
+    if (chain.status === 'done' || chain.status === 'cancelled') throw new ChainError(`The chain is ${chain.status}.`, 409);
+    chain.editingJobs = true;
+    this.changed(chain);
+    return publicChain(chain);
+  }
+
+  /** Applies agent/model/effort changes to unstarted jobs (all or none) and releases the hold. An empty list discards. */
+  finishJobEdit(id: string, edits: JobInput[]): JobChain {
+    const chain = this.require(id);
+    if (!Array.isArray(edits)) throw new ChainError('jobs must be a list.');
+    const updates = edits.map((edit) => {
+      const index = chain.jobs.findIndex((j) => j.id === edit?.id);
+      const job = chain.jobs[index];
+      if (!job || job.status !== 'pending' || job.sessionId || this.startingJobs.has(job.id)) {
+        throw new ChainError(`${job ? `“${job.title}”` : 'That job'} has already started or is gone.`, 409);
+      }
+      const { backend, modelId, claudeModel, antigravityModel, codexModel, thinkingMode } = edit;
+      const changes = stripUndefined({ backend, modelId, claudeModel, antigravityModel, codexModel, thinkingMode });
+      // `buildJob` validates; a null model means "the chat's default model"
+      const built = buildJob({ ...changes, prompt: job.prompt }, pickSettings(job), index);
+      return { job, settings: pickSettings(built) };
+    });
+    for (const { job, settings } of updates) Object.assign(job, settings);
+    delete chain.editingJobs;
+    this.changed(chain);
+    this.schedule();
+    return publicChain(chain);
+  }
+
   /** Runs `tick` soon, one at a time. */
   schedule(): void {
     if (this.tickScheduled || this.disposed || !this.started) return;
@@ -1575,6 +1627,8 @@ export class JobChainRunner {
         }
         continue;
       }
+
+      if (chain.editingJobs && chain.jobs.some((j) => j.status === 'pending')) continue;
 
       // Finalize any jobs that paused for sensitive-path review and have now been approved via Resume
       const approvedSensitive = chain.jobs.filter(
@@ -1750,6 +1804,8 @@ export class JobChainRunner {
     useWorktree: boolean,
     allowMainFallback = false
   ): Promise<boolean> {
+    // Checked here too: an edit can begin while the tick is starting several jobs
+    if (chain.editingJobs || this.startingJobs.has(job.id) || job.status !== 'pending') return false;
     if (job.mergeConflict && job.worktreeBranch && (await this.conflictJobSettled(chain, job))) return false;
     let session = job.continueInChat && job.sessionId ? this.db.getSession(job.sessionId) : null;
     if (session) this.syncJobFromSession(job, session);
@@ -1831,7 +1887,11 @@ export class JobChainRunner {
     let createdNewBranch = false;
 
     const haltedBeforeStart = () =>
-      this.disposed || this.host.isStopping || (chain.status !== 'running' && chain.status !== 'waiting') || chain.pauseRequested;
+      this.disposed ||
+      this.host.isStopping ||
+      job.status !== 'pending' ||
+      (chain.status !== 'running' && chain.status !== 'waiting') ||
+      chain.pauseRequested;
 
     if (!session) {
       pendingSessionId = `sess_${crypto.randomUUID().slice(0, 10)}`;
@@ -2101,6 +2161,7 @@ export class JobChainRunner {
       } else {
         const head = workspace ? await headSha(workspace.path) : null;
         job.commitSha = head && head !== job.baseSha ? head : null;
+        if (workspace) await this.addJobCommits(job, workspace.path, job.commitSha);
       }
       job.status = 'done';
       job.finishedAt = Date.now();
@@ -2183,6 +2244,9 @@ export class JobChainRunner {
     const headCwd = job.worktreePath || workspace?.path || null;
     const head = headCwd ? await headSha(headCwd) : null;
     job.commitSha = s.push?.commitSha ?? (head && head !== job.baseSha ? head : null);
+    // A worktree job's commits are recorded when its branch merges into the main checkout.
+    // shortcut: if a rejected push was rebased, pulled commits are counted too; record them in the push itself if that bites
+    if (!job.worktreePath && headCwd) await this.addJobCommits(job, headCwd, job.commitSha);
     if (job.status !== 'running') return; // cancelled meanwhile
 
     let reason: ChainPauseReason | null = null;
@@ -2517,6 +2581,7 @@ export class JobChainRunner {
     if (job.status !== 'running') return { kind: 'gone' };
     if (merged.ok) {
       job.commitSha = merged.commitSha ?? job.commitSha;
+      this.addMergedCommits(job, merged);
       this.recordMergeCommit(chain, job, merged);
       job.worktreePath = null;
       job.mergeConflict = null;
@@ -2533,6 +2598,7 @@ export class JobChainRunner {
     if (!merged.conflict) {
       if (merged.worktreeRemoved) {
         job.commitSha = merged.commitSha ?? job.commitSha;
+        this.addMergedCommits(job, merged);
         this.recordMergeCommit(chain, job, merged);
         job.worktreePath = null;
         job.mergeConflict = null;
@@ -2711,6 +2777,7 @@ export class JobChainRunner {
       return;
     }
     chain.status = 'done';
+    chain.waitingForChat = false;
     this.finishWithNote(chain);
   }
 
@@ -2721,12 +2788,23 @@ export class JobChainRunner {
     chain.pauseReason = reason;
     chain.pauseMessage = message;
     chain.pauseRequested = false;
+    chain.waitingForChat = false;
     if (reason !== 'usage_limit') chain.resumeAt = null;
     this.armTimer(chain);
     this.finishWithNote(chain);
   }
 
   /** Audits the commit a parallel job's merge put on the work branch (serial jobs commit per turn). */
+  private async addJobCommits(job: ChainJob, cwd: string, head: string | null): Promise<void> {
+    const added = await listAddedCommits(cwd, job.baseSha, head);
+    job.commits = [...new Set([...(job.commits ?? []), ...added])];
+  }
+
+  private addMergedCommits(job: ChainJob, merged: { commitSha?: string | null; commits?: string[] }): void {
+    const added = merged.commits ?? (merged.commitSha ? [merged.commitSha] : []);
+    job.commits = [...new Set([...(job.commits ?? []), ...added])];
+  }
+
   private recordMergeCommit(chain: JobChain, job: ChainJob, merged: JobMergeResult): void {
     const { commitSha, changedFiles = [] } = merged;
     if (!commitSha) return;
@@ -3163,6 +3241,7 @@ function sanitizeChain(raw: unknown): JobChain | null {
       sessionId: j.sessionId ?? null,
       turnId: j.turnId ?? null,
       commitSha: j.commitSha ?? null,
+      ...(Array.isArray(j.commits) ? { commits: j.commits.filter((c): c is string => typeof c === 'string') } : {}),
       reason: j.reason ?? null,
       message: j.message ?? null,
       startedAt: j.startedAt ?? null,

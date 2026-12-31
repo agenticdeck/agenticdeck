@@ -8,17 +8,9 @@ import { runGit, GitService } from '../git/git-service.js';
 import { findGhBinary } from '../github/gh-setup.js';
 import { getAugmentedEnv } from '../config/env.js';
 import type { SessionBackend } from '../types/index.js';
+import type { ReviewFinding, ReviewSeverity } from './types.js';
 
-export type ReviewSeverity = 'critical' | 'major' | 'minor' | 'nit';
-
-export interface ReviewFinding {
-  /** Repository-relative path, forward slashes. */
-  file: string;
-  /** Line in the new version of the file; null when the finding is about the whole file. */
-  line: number | null;
-  severity: ReviewSeverity;
-  summary: string;
-}
+export type { ReviewFinding, ReviewSeverity } from './types.js';
 
 export type ReviewTarget =
   | { kind: 'branch'; branch?: string; base?: string }

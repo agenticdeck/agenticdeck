@@ -15,7 +15,13 @@ export const DEFAULT_VAPID_SUBJECT = 'mailto:noreply@agenticdeck.local';
 export const MAX_DEDUPE_ENTRIES = 500;
 const RECORD_SIZE = 4096;
 
-export type PushEventKind = 'approval' | 'chain_pause' | 'turn_error' | 'test';
+export type PushEventKind =
+  | 'approval'
+  | 'chain_pause'
+  | 'turn_error'
+  | 'plan_needs_you'
+  | 'plan_finished'
+  | 'test';
 
 export interface PushNotificationsConfig {
   enabled: boolean;
@@ -25,6 +31,7 @@ export interface PushNotificationsConfig {
   onApproval: boolean;
   onChainPause: boolean;
   onTurnError: boolean;
+  onPlanAlert: boolean;
 }
 
 export const DEFAULT_PUSH_CONFIG: PushNotificationsConfig = {
@@ -34,6 +41,7 @@ export const DEFAULT_PUSH_CONFIG: PushNotificationsConfig = {
   onApproval: true,
   onChainPause: true,
   onTurnError: true,
+  onPlanAlert: true,
 };
 
 export interface WebPushSubscriptionKeys {
@@ -64,6 +72,8 @@ export interface PushPayload {
   url?: string;
   sessionId?: string;
   chainId?: string;
+  planSlug?: string;
+  phaseId?: string;
   tag?: string;
   timestamp?: number;
 }
@@ -98,6 +108,26 @@ export type PushAlertEvent =
   | {
       kind: 'turn_error';
       sessionId: string;
+      title?: string;
+      body?: string;
+      url?: string;
+    }
+  | {
+      kind: 'plan_needs_you';
+      workspaceId: string;
+      slug: string;
+      reason: string;
+      planTitle?: string;
+      phaseId?: string;
+      title?: string;
+      body?: string;
+      url?: string;
+    }
+  | {
+      kind: 'plan_finished';
+      workspaceId: string;
+      slug: string;
+      planTitle?: string;
       title?: string;
       body?: string;
       url?: string;
@@ -136,6 +166,7 @@ export function normalizePushConfig(raw: unknown): PushNotificationsConfig {
     onApproval: typeof obj.onApproval === 'boolean' ? obj.onApproval : true,
     onChainPause: typeof obj.onChainPause === 'boolean' ? obj.onChainPause : true,
     onTurnError: typeof obj.onTurnError === 'boolean' ? obj.onTurnError : true,
+    onPlanAlert: typeof obj.onPlanAlert === 'boolean' ? obj.onPlanAlert : true,
   };
   if (ntfyToken) config.ntfyToken = ntfyToken;
   return config;
@@ -473,6 +504,8 @@ export async function sendWebPushNotification(
       url: payload.url,
       sessionId: payload.sessionId,
       chainId: payload.chainId,
+      ...(payload.planSlug ? { planSlug: payload.planSlug } : {}),
+      ...(payload.phaseId ? { phaseId: payload.phaseId } : {}),
       timestamp: payload.timestamp ?? Date.now(),
     });
     body = encryptWebPushPayload(json, subscription.keys);
@@ -588,6 +621,38 @@ function buildPayloadFromEvent(event: PushAlertEvent, now: number): PushPayload 
         url: event.url || `/?session=${encodeURIComponent(event.sessionId)}`,
         timestamp: now,
       };
+    case 'plan_needs_you': {
+      const label = event.planTitle?.trim() || event.slug;
+      const defaultBody = event.phaseId
+        ? `${event.phaseId} paused (${event.reason}).`
+        : `Plan stopped (${event.reason}).`;
+      return {
+        title: event.title || `Plan needs you: ${label}`,
+        body: event.body || defaultBody,
+        kind: 'plan_needs_you',
+        priority: 4,
+        tags: ['warning', 'memo'],
+        planSlug: event.slug,
+        phaseId: event.phaseId,
+        tag: `plan_needs_you:${event.workspaceId}:${event.slug}:${event.reason}`,
+        url: event.url || '/',
+        timestamp: now,
+      };
+    }
+    case 'plan_finished': {
+      const label = event.planTitle?.trim() || event.slug;
+      return {
+        title: event.title || `Plan finished: ${label}`,
+        body: event.body || `All phases of "${label}" are done.`,
+        kind: 'plan_finished',
+        priority: 3,
+        tags: ['white_check_mark', 'memo'],
+        planSlug: event.slug,
+        tag: `plan_finished:${event.workspaceId}:${event.slug}`,
+        url: event.url || '/',
+        timestamp: now,
+      };
+    }
   }
 }
 
@@ -599,6 +664,10 @@ function dedupeKeyForEvent(event: PushAlertEvent): string {
       return `chain_pause:${event.chainId}:${event.reason}`;
     case 'turn_error':
       return `turn_error:${event.sessionId}`;
+    case 'plan_needs_you':
+      return `plan_needs_you:${event.workspaceId}:${event.slug}:${event.reason}`;
+    case 'plan_finished':
+      return `plan_finished:${event.workspaceId}:${event.slug}`;
   }
 }
 
@@ -611,6 +680,9 @@ function isEventEnabled(config: PushNotificationsConfig, event: PushAlertEvent):
       return config.onChainPause;
     case 'turn_error':
       return config.onTurnError;
+    case 'plan_needs_you':
+    case 'plan_finished':
+      return config.onPlanAlert;
   }
 }
 

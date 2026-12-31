@@ -62,6 +62,7 @@ import {
   hasParallelOpportunity,
   jobDraftsFrom,
   jobInputsFrom,
+  heldBackJob,
   jobStatusLabel,
   moveDraft,
   orderWarnings,
@@ -74,6 +75,7 @@ import { PlanBadge } from './PlanBadge';
 import { projectPlanApi } from '../utils/project-plan-api';
 import { fallbackPatch } from '../utils/dashboard';
 import { classifyModel, resolveAntigravityEffortVariant, resolveModelForBackend } from '../utils/model-matching';
+import { ChainJobEditBar, isUnstartedJob, useChainJobEdit } from './JobChainEdit';
 import { CliModelPicker } from './CliModelPicker';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -794,6 +796,8 @@ export const JobChainPanel: React.FC<{
     }
   };
 
+  const jobEdit = useChainJobEdit(chain, run);
+
   const audit = async (fn: () => Promise<void>) => {
     setError(null);
     setCopied(false);
@@ -939,8 +943,16 @@ export const JobChainPanel: React.FC<{
             </>
           )}
 
+          <ChainJobEditBar chain={chain} edit={jobEdit} busy={busy} />
+
           <div className="chain-job-list">
-            {chain.jobs.map((job, i) => (
+            {chain.jobs.map((job, i) => {
+              const jobWaiting = heldBackJob(chain)?.id === job.id;
+              const jobMessage =
+                jobWaiting && !job.mergeConflict && !(job.verifyAttempts ?? 0)
+                  ? `Waiting for another chat in this folder to finish before ${job.continueInChat ? 'resuming' : 'starting'}.`
+                  : job.message;
+              return (
               <div key={job.id} className={`chain-job-row status-${job.status}`}>
                 <div className="chain-job-head">
                   <span className="chain-job-num">{i + 1}</span>
@@ -965,9 +977,9 @@ export const JobChainPanel: React.FC<{
                     </span>
                   )}
                   <span className="chain-job-summary">{AGENT_LABELS[job.backend]}</span>
-                  <span className={`chain-status ${job.status}`}>
+                  <span className={`chain-status ${jobWaiting ? 'waiting' : job.status}`}>
                     {job.status === 'running' && <Loader2 size={10} className="spin" />}
-                    {jobStatusLabel(job)}
+                    {jobStatusLabel(job, jobWaiting)}
                   </span>
                   {job.commitSha && <code className="chain-commit">{job.commitSha.slice(0, 7)}</code>}
                   {job.sessionId && (
@@ -1008,9 +1020,18 @@ export const JobChainPanel: React.FC<{
                     </button>
                   )}
                 </div>
-                {job.message && <div className="chain-job-message">{job.message}</div>}
+                {jobMessage && <div className="chain-job-message">{jobMessage}</div>}
+                {jobEdit.editing && isUnstartedJob(job) && (
+                  <JobSettingsEditor
+                    draft={jobEdit.draft(job)}
+                    localModels={localModels}
+                    onChange={(change) => jobEdit.patch(job.id, change)}
+                    hideApproval
+                  />
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
         <div className="modal-footer" style={{ flexWrap: 'wrap' }}>

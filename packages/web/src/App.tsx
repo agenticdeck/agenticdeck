@@ -6,6 +6,7 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   Folder,
   FolderPlus,
@@ -220,6 +221,8 @@ import {
   sidebarItemKey,
   sortSessionsForSidebar,
   toggleCollapsedChain,
+  heldBackJob,
+  waitingChainJobForSession,
   type SidebarItem,
 } from './utils/job-chains';
 import { parseJobBlocks, type ParsedJob } from './utils/job-blocks';
@@ -688,6 +691,10 @@ export const App: React.FC = () => {
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId]
+  );
+  const activeWaitingChainJob = useMemo(
+    () => (activeSessionId ? waitingChainJobForSession(jobChains, activeSessionId) : null),
+    [jobChains, activeSessionId]
   );
 
   // Looked up again after each turn: the agent may have just created project.godot
@@ -3063,14 +3070,21 @@ export const App: React.FC = () => {
       ) : sidebarSessionStatus(sess) === 'running' ? (
         <Loader2 size={13} className="session-running-spinner" />
       ) : null}
-      {queuedByChat.has(sess.id) && (
+      {queuedByChat.has(sess.id) ? (
         <span
           className="session-queued-badge"
           title="A message is queued: it is sent when no other chat is running in this folder"
         >
           Queued
         </span>
-      )}
+      ) : sidebarSessionStatus(sess) === null && waitingChainJobForSession(jobChains, sess.id) ? (
+        <span
+          className="session-waiting-badge"
+          title="Waiting for another chat in this folder to finish before resuming automatically"
+        >
+          Waiting
+        </span>
+      ) : null}
       <span className="session-item-actions">
         {editingSessionId !== sess.id && (
           <button
@@ -3180,6 +3194,9 @@ export const App: React.FC = () => {
 
     const renderChainBranch = (chain: JobChain, childSessions: Session[], showHeadPill: boolean) => {
       const chainCollapsed = collapsedChains.includes(chain.id);
+      const heldBack = heldBackJob(chain);
+      // Its chat is only created when it starts; a resumed job's own row already shows the wait
+      const chatlessJob = heldBack && !childSessions.some((s) => s.id === heldBack.sessionId) ? heldBack : null;
       return (
         <div key={chain.id} className={`chain-branch${chainCollapsed ? ' collapsed' : ''}`}>
           <div
@@ -3221,8 +3238,21 @@ export const App: React.FC = () => {
             </button>
             {showHeadPill && <ChainPill chain={chain} onClick={() => setChainPanelId(chain.id)} />}
           </div>
-          {!chainCollapsed && childSessions.length > 0 && (
-            <div className="chain-group-items">{childSessions.map((s) => renderSessionRow(s))}</div>
+          {!chainCollapsed && (childSessions.length > 0 || chatlessJob) && (
+            <div className="chain-group-items">
+              {childSessions.map((s) => renderSessionRow(s))}
+              {chatlessJob && (
+                <button
+                  type="button"
+                  className="chain-held-job"
+                  title={`"${chatlessJob.title}" has no chat yet: it starts when the other chat working in this folder finishes (open the chain panel)`}
+                  onClick={() => setChainPanelId(chain.id)}
+                >
+                  <Clock size={12} aria-hidden="true" />
+                  <span>Starts when another chat finishes</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       );
@@ -4428,6 +4458,23 @@ export const App: React.FC = () => {
               notices={turnNotices[activeSessionId]!}
               onDismiss={(id) => setTurnNotices((prev) => dismissNotice(prev, activeSessionId, id))}
             />
+          )}
+          {activeWaitingChainJob && (
+            <div className="chain-warning chain-waiting-banner" role="status">
+              <Clock size={13} />
+              <span>
+                Job {activeWaitingChainJob.jobNumber} of {activeWaitingChainJob.total} of{' '}
+                <strong>{activeWaitingChainJob.chain.title}</strong> is waiting for another chat in this folder to
+                finish, and will resume here automatically.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setChainPanelId(activeWaitingChainJob.chain.id)}
+              >
+                Open chain
+              </button>
+            </div>
           )}
           {folderBusy && (
             <FolderBusyCard

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getAugmentedEnv } from '../config/env.js';
 import { findGodotBinary } from '../mcp/godot-setup.js';
+import { findRealFlatpak } from '../process/flatpak-shim.js';
 import { spawnIsolatedProcess } from '../process/process-isolation.js';
 import { decodePng, encodePng, shrinkImage } from './png.js';
 
@@ -135,6 +136,34 @@ function tmpRootFor(godotPath: string, env: NodeJS.ProcessEnv): string {
   return path.join(env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'agenticdeck');
 }
 
+const FLATPAK_EXPORT_RE = /(?:^|\/)flatpak\/exports\/bin\/([A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)$/;
+
+/**
+ * Rewrites a Linux Flatpak exported launcher (`.../flatpak/exports/bin/<appId>`) to
+ * `flatpak run --die-with-parent <appId> ...` so `spawnIsolatedProcess`'s Flatpak shim
+ * keeps the sandbox bound to the check's lifetime on timeout or cancel.
+ */
+export function resolveGodotLaunchCommand(
+  godotPath: string,
+  godotArgs: string[],
+  options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; hasFlatpak?: boolean } = {}
+): { file: string; args: string[] } {
+  const platform = options.platform ?? process.platform;
+  if (platform === 'linux') {
+    const match = FLATPAK_EXPORT_RE.exec(godotPath.split(path.sep).join('/'));
+    if (match) {
+      const hasFlatpak = options.hasFlatpak ?? Boolean(findRealFlatpak(options.env));
+      if (hasFlatpak) {
+        return {
+          file: 'flatpak',
+          args: ['run', '--die-with-parent', match[1], ...godotArgs],
+        };
+      }
+    }
+  }
+  return { file: godotPath, args: godotArgs };
+}
+
 interface RunResult {
   output: string;
   code: number | null;
@@ -231,7 +260,10 @@ export async function captureGodotFrames(options: CaptureGodotOptions): Promise<
       String(GODOT_CHECK_FPS * GODOT_CHECK_SECONDS),
     ];
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const run = await runProcess(godotPath, args, { cwd: projectDir, env, timeoutMs, signal: options.signal });
+    const launch = options.command
+      ? { file: godotPath, args }
+      : resolveGodotLaunchCommand(godotPath, args, { platform: options.platform, env });
+    const run = await runProcess(launch.file, launch.args, { cwd: projectDir, env, timeoutMs, signal: options.signal });
     if (options.signal?.aborted) throw new GodotCheckError('cancelled', 'Visual check cancelled.');
     if (run.spawnError) {
       throw new GodotCheckError('godot_missing', `Godot could not be started (${godotPath}): ${run.spawnError}`);

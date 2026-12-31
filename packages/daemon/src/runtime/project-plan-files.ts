@@ -23,7 +23,7 @@ export const MAX_PLAN_BYTES = 512 * 1024;
 export class ProjectPlanError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 400,
+    readonly status: 400 | 403 | 404 | 409 = 400,
     /** `stale`: the file changed since the caller read it. */
     readonly code?: 'stale'
   ) {
